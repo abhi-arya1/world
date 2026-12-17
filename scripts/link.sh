@@ -44,7 +44,7 @@ install -m 755 world "$HOME/.local/bin/world"
 echo "Installed: $("$HOME/.local/bin/world" --version) -> $HOME/.local/bin/world"
 if ! command -v world >/dev/null 2>&1; then
     echo ""
-    echo "Tip: add ~/.local/bin to your PATH so you can just run `world`:"
+    echo "Tip: add ~/.local/bin to your PATH so you can run 'world' directly:"
     echo '  echo '''export PATH="$HOME/.local/bin:$PATH"''' >> ~/.zshrc && source ~/.zshrc'
 fi
 echo ""
