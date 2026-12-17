@@ -1,0 +1,76 @@
+//! Platform abstraction: native macOS (CoreGraphics/AX/AppKit) and Linux (X11/XTest/x11rb).
+use crate::types::{ControlInfo, PointerInfo, Rect, WindowInfo};
+use anyhow::Result;
+
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[derive(Debug, Clone)]
+pub struct CapturedJpeg {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub region: Option<Rect>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LumaSample {
+    pub width: u32,
+    pub height: u32,
+    pub luma: Vec<u8>,
+}
+
+impl LumaSample {
+    /// Mean absolute pixel difference in [0.0, 255.0].
+    pub fn diff(&self, other: &LumaSample) -> f32 {
+        if self.width != other.width || self.height != other.height || self.luma.is_empty() {
+            return 255.0;
+        }
+        let sum: u64 = self
+            .luma
+            .iter()
+            .zip(other.luma.iter())
+            .map(|(a, b)| u64::from(a.abs_diff(*b)))
+            .sum();
+        (sum as f32) / (self.luma.len() as f32)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlatformStatus {
+    pub platform: &'static str,
+    pub screen: (u16, u16),
+    pub screen_recording: bool,
+    pub accessibility: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub use macos::Platform;
+
+#[cfg(target_os = "linux")]
+pub use linux::Platform;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+compile_error!("world currently supports macOS and Linux");
+
+pub trait DesktopDriver: Send + Sync {
+    fn status(&self) -> Result<PlatformStatus>;
+    fn capture(&self, max_width: u32, quality: u8, region: Option<Rect>) -> Result<CapturedJpeg>;
+    fn sample_luma(&self) -> Result<Option<LumaSample>>;
+    fn windows(&self) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)>;
+    fn pointer(&self) -> Option<PointerInfo>;
+    fn focus(&self, id: Option<u32>, query: Option<&str>) -> Result<Option<WindowInfo>>;
+    fn open(&self, target: &str) -> Result<String>;
+    fn click(&self, x: i32, y: i32, button: u8, clicks: u8, modifiers: &[String]) -> Result<()>;
+    fn move_cursor(&self, x: i32, y: i32, instant: bool) -> Result<()>;
+    fn drag(&self, x1: i32, y1: i32, x2: i32, y2: i32, button: u8, ms: u32, modifiers: &[String]) -> Result<()>;
+    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: &[String]) -> Result<()>;
+    fn key(&self, combo: &str, count: u8) -> Result<()>;
+    fn key_hold(&self, key: &str, ms: u64) -> Result<()>;
+    fn type_text(&self, text: &str, enter: bool) -> Result<()>;
+    fn paste_text(&self, text: &str, enter: bool) -> Result<()>;
+    fn ax_controls(&self, query: Option<&str>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)>;
+    fn ax_press(&self, id: &str) -> Result<bool>;
+}

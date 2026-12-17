@@ -1,0 +1,942 @@
+//! Native Linux X11 desktop driver (pure Rust x11rb: XTest, XGetImage, XFixes, EWMH, CLIPBOARD).
+use super::{CapturedJpeg, DesktopDriver, LumaSample, PlatformStatus};
+use crate::types::{ControlInfo, PointerInfo, Rect, WindowInfo};
+use anyhow::{Context, Result, bail, ensure};
+use image::{RgbImage, imageops::FilterType};
+use std::collections::HashMap;
+use std::process::Command;
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+use x11rb::connection::Connection;
+use x11rb::protocol::Event;
+use x11rb::protocol::xfixes::{self, ConnectionExt as XFixesExt};
+use x11rb::protocol::xproto::{
+    Atom, AtomEnum, ClientMessageData, ClientMessageEvent, ConnectionExt, CreateWindowAux,
+    EventMask, ImageFormat, Keycode, MapState, PropMode, SelectionNotifyEvent,
+    SelectionRequestEvent, Window, WindowClass,
+};
+use x11rb::protocol::xtest::ConnectionExt as XTestExt;
+use x11rb::rust_connection::RustConnection;
+use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
+
+const LUMA_STEP: u32 = 4;
+
+// ---------------------------------------------------------------------------
+// In-process pure-Rust X11 CLIPBOARD selection owner
+// ---------------------------------------------------------------------------
+
+struct ClipboardOwner {
+    tx: mpsc::Sender<(Vec<u8>, mpsc::Sender<Result<()>>)>,
+}
+
+impl ClipboardOwner {
+    fn spawn(display: &str) -> Result<Self> {
+        let disp = display.to_string();
+        let (tx, rx) = mpsc::channel::<(Vec<u8>, mpsc::Sender<Result<()>>)>();
+        let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
+        thread::Builder::new()
+            .name("world-x11-clipboard".into())
+            .spawn(move || {
+                let init = (|| -> Result<_> {
+                    let (conn, screen_num) = RustConnection::connect(Some(&disp))?;
+                    let root = conn.setup().roots[screen_num].root;
+                    let win = conn.generate_id()?;
+                    conn.create_window(
+                        x11rb::COPY_DEPTH_FROM_PARENT,
+                        win,
+                        root,
+                        0, 0, 1, 1, 0,
+                        WindowClass::INPUT_ONLY,
+                        0,
+                        &CreateWindowAux::new(),
+                    )?;
+                    let intern = |n: &[u8]| -> Result<Atom> {
+                        Ok(conn.intern_atom(false, n)?.reply()?.atom)
+                    };
+                    let clipboard = intern(b"CLIPBOARD")?;
+                    let targets = intern(b"TARGETS")?;
+                    let utf8 = intern(b"UTF8_STRING")?;
+                    let text_plain = intern(b"text/plain;charset=utf-8")?;
+                    conn.flush()?;
+                    Ok((conn, win, clipboard, targets, utf8, text_plain))
+                })();
+                let (conn, win, clipboard, targets, utf8, text_plain) = match init {
+                    Ok(v) => {
+                        let _ = ready_tx.send(Ok(()));
+                        v
+                    }
+                    Err(e) => {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let mut payload: Vec<u8> = Vec::new();
+                loop {
+                    while let Ok((bytes, ack)) = rx.try_recv() {
+                        payload = bytes;
+                        let r = conn
+                            .set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
+                            .and_then(|_| conn.flush())
+                            .map_err(anyhow::Error::from);
+                        let _ = ack.send(r);
+                    }
+                    loop {
+                        match conn.poll_for_event() {
+                            Ok(Some(Event::SelectionRequest(req))) => {
+                                handle_selection_request(
+                                    &conn, &req, clipboard, targets, utf8, text_plain, &payload,
+                                );
+                            }
+                            Ok(Some(_)) => continue,
+                            Ok(None) => break,
+                            Err(_) => return,
+                        }
+                    }
+                    thread::sleep(Duration::from_millis(4));
+                }
+            })?;
+        ready_rx.recv().context("clipboard thread failed")??;
+        Ok(Self { tx })
+    }
+
+    fn set(&self, text: &str) -> Result<()> {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        self.tx
+            .send((text.as_bytes().to_vec(), ack_tx))
+            .map_err(|_| anyhow::anyhow!("clipboard thread exited"))?;
+        ack_rx.recv().context("clipboard ack failed")?
+    }
+}
+
+fn handle_selection_request(
+    conn: &RustConnection,
+    req: &SelectionRequestEvent,
+    clipboard: Atom,
+    targets: Atom,
+    utf8: Atom,
+    text_plain: Atom,
+    payload: &[u8],
+) {
+    let mut property = if req.property == Atom::from(AtomEnum::NONE) {
+        req.target
+    } else {
+        req.property
+    };
+    if req.selection != clipboard {
+        property = Atom::from(AtomEnum::NONE);
+    } else if req.target == targets {
+        let supported = [targets, utf8, text_plain, Atom::from(AtomEnum::STRING)];
+        if conn
+            .change_property32(PropMode::REPLACE, req.requestor, property, AtomEnum::ATOM, &supported)
+            .is_err()
+        {
+            property = Atom::from(AtomEnum::NONE);
+        }
+    } else if req.target == utf8
+        || req.target == text_plain
+        || req.target == Atom::from(AtomEnum::STRING)
+    {
+        if conn
+            .change_property8(PropMode::REPLACE, req.requestor, property, req.target, payload)
+            .is_err()
+        {
+            property = Atom::from(AtomEnum::NONE);
+        }
+    } else {
+        property = Atom::from(AtomEnum::NONE);
+    }
+    let notify = SelectionNotifyEvent {
+        response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
+        sequence: 0,
+        time: req.time,
+        requestor: req.requestor,
+        selection: req.selection,
+        target: req.target,
+        property,
+    };
+    let _ = conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify);
+    let _ = conn.flush();
+}
+
+// ---------------------------------------------------------------------------
+// X11 Engine
+// ---------------------------------------------------------------------------
+
+struct Atoms {
+    net_active_window: Atom,
+    net_client_list_stacking: Atom,
+    net_client_list: Atom,
+    net_wm_name: Atom,
+    wm_name: Atom,
+    net_wm_pid: Atom,
+    net_wm_window_type: Atom,
+    net_wm_window_type_desktop: Atom,
+    net_wm_window_type_dock: Atom,
+}
+
+impl Atoms {
+    fn intern(conn: &RustConnection) -> Result<Self> {
+        let get = |n: &[u8]| -> Result<Atom> { Ok(conn.intern_atom(false, n)?.reply()?.atom) };
+        Ok(Self {
+            net_active_window: get(b"_NET_ACTIVE_WINDOW")?,
+            net_client_list_stacking: get(b"_NET_CLIENT_LIST_STACKING")?,
+            net_client_list: get(b"_NET_CLIENT_LIST")?,
+            net_wm_name: get(b"_NET_WM_NAME")?,
+            wm_name: Atom::from(AtomEnum::WM_NAME),
+            net_wm_pid: get(b"_NET_WM_PID")?,
+            net_wm_window_type: get(b"_NET_WM_WINDOW_TYPE")?,
+            net_wm_window_type_desktop: get(b"_NET_WM_WINDOW_TYPE_DESKTOP")?,
+            net_wm_window_type_dock: get(b"_NET_WM_WINDOW_TYPE_DOCK")?,
+        })
+    }
+}
+
+struct X11State {
+    conn: RustConnection,
+    root: Window,
+    width: u16,
+    height: u16,
+    atoms: Atoms,
+    keysym_map: HashMap<u32, (Keycode, bool)>,
+    shift_kc: Keycode,
+    has_xfixes: bool,
+    clipboard: ClipboardOwner,
+}
+
+impl X11State {
+    fn connect(display: &str) -> Result<Self> {
+        let (conn, screen_num) = RustConnection::connect(Some(display))
+            .with_context(|| format!("failed to connect to X11 display {display}"))?;
+        let screen = &conn.setup().roots[screen_num];
+        let root = screen.root;
+        let width = screen.width_in_pixels;
+        let height = screen.height_in_pixels;
+        let atoms = Atoms::intern(&conn)?;
+        let (keysym_map, shift_kc) = build_keysym_map(&conn)?;
+        let has_xfixes = xfixes::query_version(&conn, 4, 0)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some();
+        let clipboard = ClipboardOwner::spawn(display)?;
+        Ok(Self {
+            conn,
+            root,
+            width,
+            height,
+            atoms,
+            keysym_map,
+            shift_kc,
+            has_xfixes,
+            clipboard,
+        })
+    }
+
+    fn pointer_pos(&self) -> Option<(i32, i32, bool, bool)> {
+        let q = self.conn.query_pointer(self.root).ok()?.reply().ok()?;
+        let m = u16::from(q.mask);
+        let buttons = (m & (0x100 | 0x200 | 0x400)) != 0;
+        let mods = (m & (0x1 | 0x4 | 0x8 | 0x40)) != 0;
+        Some((i32::from(q.root_x), i32::from(q.root_y), buttons, mods))
+    }
+
+    fn cursor_name(&self) -> Option<String> {
+        if !self.has_xfixes {
+            return None;
+        }
+        let img = self.conn.xfixes_get_cursor_image_and_name().ok()?.reply().ok()?;
+        let name = String::from_utf8_lossy(&img.name).trim().to_string();
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn glide_to(&self, tx: i32, ty: i32, instant: bool) -> Result<()> {
+        let cx = tx.clamp(0, i32::from(self.width).saturating_sub(1));
+        let cy = ty.clamp(0, i32::from(self.height).saturating_sub(1));
+        if instant || std::env::var_os("WORLD_INSTANT_CURSOR").is_some() {
+            self.conn.xtest_fake_input(6, 0, 0, self.root, cx as i16, cy as i16, 0)?;
+            self.conn.sync()?;
+            return Ok(());
+        }
+        let Some((sx, sy, _, _)) = self.pointer_pos() else {
+            self.conn.xtest_fake_input(6, 0, 0, self.root, cx as i16, cy as i16, 0)?;
+            self.conn.sync()?;
+            return Ok(());
+        };
+        let dx = f64::from(cx - sx);
+        let dy = f64::from(cy - sy);
+        let dist = dx.hypot(dy);
+        if dist < 6.0 {
+            self.conn.xtest_fake_input(6, 0, 0, self.root, cx as i16, cy as i16, 0)?;
+            self.conn.sync()?;
+            return Ok(());
+        }
+        let steps = ((dist / 45.0).ceil() as u32).clamp(4, 16);
+        let step_ms = (100 / u64::from(steps)).clamp(4, 10);
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            let px = (f64::from(sx) + dx * ease).round() as i16;
+            let py = (f64::from(sy) + dy * ease).round() as i16;
+            self.conn.xtest_fake_input(6, 0, 0, self.root, px, py, 0)?;
+            self.conn.flush()?;
+            if i < steps {
+                thread::sleep(Duration::from_millis(step_ms));
+            }
+        }
+        self.conn.sync()?;
+        Ok(())
+    }
+
+    fn press_mods(&self, modifiers: &[String]) -> Result<Vec<Keycode>> {
+        let mut held = Vec::new();
+        for raw in modifiers {
+            let t = raw.trim();
+            if t.is_empty() { continue; }
+            let sym = modifier_keysym(t).with_context(|| format!("unknown modifier {t:?}"))?;
+            let (kc, _) = self.keysym_map.get(&sym).copied()
+                .with_context(|| format!("unmapped X11 modifier {t:?}"))?;
+            if !held.contains(&kc) {
+                self.conn.xtest_fake_input(2, kc, 0, self.root, 0, 0, 0)?;
+                self.conn.flush()?;
+                held.push(kc);
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(held)
+    }
+
+    fn release_mods(&self, held: &[Keycode]) {
+        for &kc in held.iter().rev() {
+            let _ = self.conn.xtest_fake_input(3, kc, 0, self.root, 0, 0, 0);
+            let _ = self.conn.flush();
+            thread::sleep(Duration::from_millis(4));
+        }
+        let _ = self.conn.sync();
+    }
+
+    fn window_title(&self, win: Window) -> String {
+        for atom in [self.atoms.net_wm_name, self.atoms.wm_name] {
+            if let Ok(c) = self.conn.get_property(false, win, atom, AtomEnum::ANY, 0, 512) {
+                if let Ok(r) = c.reply() {
+                    let s = String::from_utf8_lossy(&r.value).trim_matches('\0').trim().to_string();
+                    if !s.is_empty() {
+                        return s;
+                    }
+                }
+            }
+        }
+        String::new()
+    }
+
+    fn window_app(&self, win: Window) -> String {
+        if let Ok(c) = self.conn.get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256) {
+            if let Ok(r) = c.reply() {
+                let raw = String::from_utf8_lossy(&r.value);
+                if let Some(last) = raw.split('\0').filter(|s| !s.is_empty()).last() {
+                    return last.to_string();
+                }
+            }
+        }
+        String::new()
+    }
+
+    fn window_pid(&self, win: Window) -> u32 {
+        self.conn
+            .get_property(false, win, self.atoms.net_wm_pid, AtomEnum::CARDINAL, 0, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32()?.next())
+            .unwrap_or(0)
+    }
+
+    fn window_bounds(&self, win: Window) -> Option<Rect> {
+        let geom = self.conn.get_geometry(win).ok()?.reply().ok()?;
+        let trans = self.conn.translate_coordinates(win, self.root, 0, 0).ok()?.reply().ok()?;
+        let r = Rect {
+            x: i32::from(trans.dst_x),
+            y: i32::from(trans.dst_y),
+            w: i32::from(geom.width),
+            h: i32::from(geom.height),
+        };
+        r.is_valid().then_some(r)
+    }
+
+    fn is_desktop_or_dock(&self, win: Window) -> bool {
+        let Ok(c) = self.conn.get_property(false, win, self.atoms.net_wm_window_type, AtomEnum::ATOM, 0, 8) else {
+            return false;
+        };
+        let Ok(r) = c.reply() else { return false };
+        r.value32().is_some_and(|mut it| {
+            it.any(|a| a == self.atoms.net_wm_window_type_desktop || a == self.atoms.net_wm_window_type_dock)
+        })
+    }
+
+    fn active_xid(&self) -> Option<Window> {
+        self.conn
+            .get_property(false, self.root, self.atoms.net_active_window, AtomEnum::WINDOW, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?
+            .value32()?
+            .next()
+            .filter(|id| *id != 0)
+    }
+
+    fn list_windows(&self) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)> {
+        let active_id = self.active_xid();
+        let mut ids: Vec<Window> = Vec::new();
+        for atom in [self.atoms.net_client_list_stacking, self.atoms.net_client_list] {
+            if let Ok(c) = self.conn.get_property(false, self.root, atom, AtomEnum::WINDOW, 0, 1024) {
+                if let Ok(r) = c.reply() {
+                    if let Some(iter) = r.value32() {
+                        ids = iter.collect();
+                        if atom == self.atoms.net_client_list_stacking {
+                            ids.reverse(); // topmost first
+                        }
+                        if !ids.is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut active = None;
+        for w in ids {
+            if self.is_desktop_or_dock(w) { continue; }
+            let minimized = self.conn.get_window_attributes(w)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .is_none_or(|a| a.map_state != MapState::VIEWABLE);
+            let Some(bounds) = self.window_bounds(w) else { continue };
+            let app = self.window_app(w);
+            let title = self.window_title(w);
+            let title = if title.is_empty() { app.clone() } else { title };
+            let is_active = active_id == Some(w);
+            let info = WindowInfo {
+                id: w,
+                pid: self.window_pid(w),
+                app,
+                title,
+                bounds,
+                active: is_active,
+                minimized,
+                layer: None,
+            };
+            if is_active {
+                active = Some(info.clone());
+            }
+            out.push(info);
+        }
+        Ok((active, out))
+    }
+
+    fn focus_window(&self, id: Option<u32>, query: Option<&str>) -> Result<Option<WindowInfo>> {
+        let (_, wins) = self.list_windows()?;
+        let target = if let Some(wid) = id {
+            wins.iter().find(|w| w.id == wid).cloned()
+        } else if let Some(q) = query {
+            let needle = q.trim().to_ascii_lowercase();
+            wins.iter()
+                .find(|w| {
+                    w.title.to_ascii_lowercase().contains(&needle)
+                        || w.app.to_ascii_lowercase().contains(&needle)
+                })
+                .cloned()
+        } else {
+            bail!("focus requires either a window id or query");
+        };
+        let Some(t) = target else {
+            bail!("no matching window found");
+        };
+        let ev = ClientMessageEvent {
+            response_type: x11rb::protocol::xproto::CLIENT_MESSAGE_EVENT,
+            format: 32,
+            sequence: 0,
+            window: t.id,
+            type_: self.atoms.net_active_window,
+            data: ClientMessageData::from([2u32, x11rb::CURRENT_TIME, 0, 0, 0]),
+        };
+        let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
+        let _ = self.conn.send_event(false, self.root, mask, ev);
+        let _ = self.conn.set_input_focus(x11rb::protocol::xproto::InputFocus::POINTER_ROOT, t.id, x11rb::CURRENT_TIME);
+        self.conn.sync()?;
+        thread::sleep(Duration::from_millis(50));
+        let (active, _) = self.list_windows()?;
+        Ok(active)
+    }
+
+    fn capture(&self, max_width: u32, quality: u8, region: Option<Rect>) -> Result<CapturedJpeg> {
+        let crop = region.map(|r| {
+            let x = r.x.clamp(0, i32::from(self.width).saturating_sub(1));
+            let y = r.y.clamp(0, i32::from(self.height).saturating_sub(1));
+            Rect {
+                x,
+                y,
+                w: r.w.clamp(1, i32::from(self.width) - x),
+                h: r.h.clamp(1, i32::from(self.height) - y),
+            }
+        });
+        let (rx, ry, rw, rh) = match crop {
+            Some(r) => (r.x as i16, r.y as i16, r.w as u16, r.h as u16),
+            None => (0, 0, self.width, self.height),
+        };
+        let reply = self.conn.get_image(ImageFormat::Z_PIXMAP, self.root, rx, ry, rw, rh, u32::MAX)?.reply()?;
+        let data = reply.data;
+        let w = u32::from(rw);
+        let h = u32::from(rh);
+        let pixels = (w as usize) * (h as usize);
+        let bpp = (data.len() / pixels.max(1)).max(3);
+        let mut rgb = Vec::with_capacity(pixels * 3);
+        for px in data.chunks_exact(bpp).take(pixels) {
+            rgb.push(px[2]);
+            rgb.push(px[1]);
+            rgb.push(px[0]);
+        }
+        rgb.resize(pixels * 3, 0);
+        let mut img = RgbImage::from_raw(w, h, rgb).context("failed to assemble X11 RGB image")?;
+        if max_width > 0 && img.width() > max_width {
+            let new_h = ((u64::from(img.height()) * u64::from(max_width)) / u64::from(img.width())).max(1) as u32;
+            img = image::imageops::resize(&img, max_width, new_h, FilterType::Triangle);
+        }
+        let mut buf = Vec::with_capacity(64 * 1024);
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality.clamp(30, 95))
+            .encode_image(&img)?;
+        Ok(CapturedJpeg { bytes: buf, width: img.width(), height: img.height(), region: crop })
+    }
+
+    fn sample_luma(&self) -> Result<Option<LumaSample>> {
+        let reply = self
+            .conn
+            .get_image(ImageFormat::Z_PIXMAP, self.root, 0, 0, self.width, self.height, u32::MAX)?
+            .reply()?;
+        let data = reply.data;
+        let w = u32::from(self.width);
+        let h = u32::from(self.height);
+        let bpp = (data.len() / ((w as usize) * (h as usize)).max(1)).max(3);
+        let sw = w.div_ceil(LUMA_STEP);
+        let sh = h.div_ceil(LUMA_STEP);
+        let mut luma = Vec::with_capacity((sw * sh) as usize);
+        let mut y = 0u32;
+        while y < h {
+            let row = (y as usize) * (w as usize);
+            let mut x = 0u32;
+            while x < w {
+                let idx = (row + x as usize) * bpp;
+                if idx + 2 < data.len() {
+                    let b = u32::from(data[idx]);
+                    let g = u32::from(data[idx + 1]);
+                    let r = u32::from(data[idx + 2]);
+                    luma.push(((r * 77 + g * 150 + b * 29) >> 8) as u8);
+                } else {
+                    luma.push(0);
+                }
+                x += LUMA_STEP;
+            }
+            y += LUMA_STEP;
+        }
+        Ok(Some(LumaSample { width: sw, height: sh, luma }))
+    }
+
+    fn key_combo(&self, combo: &str, count: u8) -> Result<()> {
+        let trimmed = combo.trim();
+        ensure!(!trimmed.is_empty(), "empty key combo");
+        let parts: Vec<&str> = if trimmed == "+" {
+            vec!["plus"]
+        } else {
+            trimmed.split('+').map(str::trim).filter(|s| !s.is_empty()).collect()
+        };
+        let mut mods = Vec::new();
+        let mut keys = Vec::new();
+        for p in parts {
+            if let Some(msym) = modifier_keysym(p) {
+                let (kc, _) = self.keysym_map.get(&msym).copied()
+                    .with_context(|| format!("unmapped modifier {p:?}"))?;
+                if !mods.contains(&kc) { mods.push(kc); }
+            } else {
+                let ksym = key_token_to_keysym(p)
+                    .with_context(|| format!("unknown key token {p:?}"))?;
+                let (kc, shift) = self.keysym_map.get(&ksym).copied()
+                    .with_context(|| format!("unmapped key {p:?}"))?;
+                if shift && self.shift_kc != 0 && !mods.contains(&self.shift_kc) {
+                    mods.push(self.shift_kc);
+                }
+                keys.push(kc);
+            }
+        }
+        for _ in 0..count.clamp(1, 50) {
+            for &kc in &mods {
+                self.conn.xtest_fake_input(2, kc, 0, self.root, 0, 0, 0)?;
+                self.conn.flush()?;
+                thread::sleep(Duration::from_millis(5));
+            }
+            for &kc in &keys {
+                self.conn.xtest_fake_input(2, kc, 0, self.root, 0, 0, 0)?;
+                self.conn.flush()?;
+                thread::sleep(Duration::from_millis(8));
+            }
+            for &kc in keys.iter().rev() {
+                self.conn.xtest_fake_input(3, kc, 0, self.root, 0, 0, 0)?;
+                self.conn.flush()?;
+                thread::sleep(Duration::from_millis(5));
+            }
+            for &kc in mods.iter().rev() {
+                self.conn.xtest_fake_input(3, kc, 0, self.root, 0, 0, 0)?;
+                self.conn.flush()?;
+                thread::sleep(Duration::from_millis(4));
+            }
+            self.conn.sync()?;
+            thread::sleep(Duration::from_millis(12));
+        }
+        Ok(())
+    }
+
+    fn type_text(&self, text: &str, enter: bool) -> Result<()> {
+        for ch in text.chars() {
+            let sym = char_to_keysym(ch);
+            if let Some(&(kc, shift)) = self.keysym_map.get(&sym) {
+                let use_shift = shift && self.shift_kc != 0;
+                if use_shift {
+                    self.conn.xtest_fake_input(2, self.shift_kc, 0, self.root, 0, 0, 0)?;
+                    self.conn.flush()?;
+                    thread::sleep(Duration::from_millis(2));
+                }
+                self.conn.xtest_fake_input(2, kc, 0, self.root, 0, 0, 0)?;
+                self.conn.flush()?;
+                thread::sleep(Duration::from_millis(4));
+                self.conn.xtest_fake_input(3, kc, 0, self.root, 0, 0, 0)?;
+                if use_shift {
+                    self.conn.xtest_fake_input(3, self.shift_kc, 0, self.root, 0, 0, 0)?;
+                }
+                self.conn.sync()?;
+                thread::sleep(Duration::from_millis(4));
+            } else {
+                // Seamless Unicode fallback via clipboard paste for non-ASCII chars
+                let mut s = String::new();
+                s.push(ch);
+                self.paste_text(&s, false)?;
+            }
+        }
+        if enter {
+            self.key_combo("enter", 1)?;
+        }
+        Ok(())
+    }
+
+    fn paste_text(&self, text: &str, enter: bool) -> Result<()> {
+        self.clipboard.set(text)?;
+        thread::sleep(Duration::from_millis(16));
+        self.key_combo("ctrl+v", 1)?;
+        thread::sleep(Duration::from_millis(35));
+        if enter {
+            self.key_combo("enter", 1)?;
+        }
+        Ok(())
+    }
+}
+
+fn build_keysym_map(conn: &RustConnection) -> Result<(HashMap<u32, (Keycode, bool)>, Keycode)> {
+    let min_kc = conn.setup().min_keycode;
+    let max_kc = conn.setup().max_keycode;
+    let count = max_kc.saturating_sub(min_kc).saturating_add(1);
+    let reply = conn.get_keyboard_mapping(min_kc, count)?.reply()?;
+    let per = usize::from(reply.keysyms_per_keycode).max(1);
+    let mut map = HashMap::new();
+    let mut shift_kc = 0u8;
+    for i in 0..usize::from(count) {
+        let kc = min_kc.wrapping_add(i as u8);
+        let base = i * per;
+        for col in 0..per.min(2) {
+            let sym = reply.keysyms.get(base + col).copied().unwrap_or(0);
+            if sym == 0 { continue; }
+            if sym == 0xFFE1 && shift_kc == 0 {
+                shift_kc = kc;
+            }
+            map.entry(sym).or_insert((kc, col == 1));
+        }
+    }
+    Ok((map, shift_kc))
+}
+
+fn modifier_keysym(name: &str) -> Option<u32> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "shift" | "shift_l" => 0xFFE1,
+        "rshift" | "shift_r" => 0xFFE2,
+        "ctrl" | "control" | "control_l" => 0xFFE3,
+        "rctrl" | "control_r" => 0xFFE4,
+        "alt" | "alt_l" | "option" | "opt" => 0xFFE9,
+        "ralt" | "alt_r" => 0xFFEA,
+        "super" | "super_l" | "meta" | "cmd" | "command" | "win" => 0xFFEB,
+        "rsuper" | "super_r" => 0xFFEC,
+        _ => return None,
+    })
+}
+
+fn char_to_keysym(ch: char) -> u32 {
+    match ch {
+        '\n' | '\r' => 0xFF0D,
+        '\t' => 0xFF09,
+        c if (0x20..=0x7E).contains(&(c as u32)) => c as u32,
+        c => 0x0100_0000 | (c as u32),
+    }
+}
+
+fn key_token_to_keysym(tok: &str) -> Option<u32> {
+    if tok.len() == 1 {
+        let ch = tok.chars().next()?;
+        let norm = if ch.is_ascii_uppercase() { ch.to_ascii_lowercase() } else { ch };
+        return Some(char_to_keysym(norm));
+    }
+    Some(match tok.to_ascii_lowercase().as_str() {
+        "enter" | "return" => 0xFF0D,
+        "tab" => 0xFF09,
+        "space" => 0x0020,
+        "backspace" | "bksp" => 0xFF08,
+        "esc" | "escape" => 0xFF1B,
+        "delete" | "del" => 0xFFFF,
+        "insert" | "ins" => 0xFF63,
+        "home" => 0xFF50,
+        "end" => 0xFF57,
+        "pageup" | "page_up" => 0xFF55,
+        "pagedown" | "page_down" => 0xFF56,
+        "left" => 0xFF51,
+        "up" => 0xFF52,
+        "right" => 0xFF53,
+        "down" => 0xFF54,
+        "f1" => 0xFFBE, "f2" => 0xFFBF, "f3" => 0xFFC0, "f4" => 0xFFC1,
+        "f5" => 0xFFC2, "f6" => 0xFFC3, "f7" => 0xFFC4, "f8" => 0xFFC5,
+        "f9" => 0xFFC6, "f10" => 0xFFC7, "f11" => 0xFFC8, "f12" => 0xFFC9,
+        "plus" => 0x002B, "minus" => 0x002D, "equal" => 0x003D,
+        "slash" => 0x002F, "backslash" => 0x005C, "period" | "dot" => 0x002E, "comma" => 0x002C,
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Platform wrapper (lazy X11 connect so CLI/server startup works even on headless boxes without DISPLAY until needed)
+// ---------------------------------------------------------------------------
+
+pub struct Platform {
+    display: String,
+    state: Arc<Mutex<Option<X11State>>>,
+}
+
+impl Platform {
+    pub fn connect(display: Option<&str>) -> Result<Self> {
+        let disp = display
+            .map(str::to_string)
+            .or_else(|| std::env::var("DISPLAY").ok().filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| ":0".to_string());
+        // Try eager connect; if no X11 display is active yet, keep lazy so 'world server status' still works.
+        let initial = X11State::connect(&disp).ok();
+        Ok(Self {
+            display: disp,
+            state: Arc::new(Mutex::new(initial)),
+        })
+    }
+
+    fn with_x11<T>(&self, f: impl FnOnce(&X11State) -> Result<T>) -> Result<T> {
+        let mut guard = self.state.lock().map_err(|_| anyhow::anyhow!("X11 mutex poisoned"))?;
+        if guard.is_none() {
+            *guard = Some(X11State::connect(&self.display)?);
+        }
+        f(guard.as_ref().unwrap())
+    }
+}
+
+impl DesktopDriver for Platform {
+    fn status(&self) -> Result<PlatformStatus> {
+        match self.with_x11(|x| Ok((x.width, x.height))) {
+            Ok(screen) => Ok(PlatformStatus {
+                platform: "linux-x11",
+                screen,
+                screen_recording: true,
+                accessibility: true,
+            }),
+            Err(_) => Ok(PlatformStatus {
+                platform: "linux",
+                screen: (0, 0),
+                screen_recording: false,
+                accessibility: false,
+            }),
+        }
+    }
+
+    fn capture(&self, max_width: u32, quality: u8, region: Option<Rect>) -> Result<CapturedJpeg> {
+        self.with_x11(|x| x.capture(max_width, quality, region))
+    }
+
+    fn sample_luma(&self) -> Result<Option<LumaSample>> {
+        self.with_x11(|x| x.sample_luma())
+    }
+
+    fn windows(&self) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)> {
+        self.with_x11(|x| x.list_windows())
+    }
+
+    fn pointer(&self) -> Option<PointerInfo> {
+        self.with_x11(|x| {
+            let Some((px, py, buttons_down, modifiers_down)) = x.pointer_pos() else {
+                bail!("pointer query failed");
+            };
+            Ok(PointerInfo {
+                x: px,
+                y: py,
+                cursor: x.cursor_name(),
+                buttons_down,
+                modifiers_down,
+                hid_idle_ms: None,
+            })
+        })
+        .ok()
+    }
+
+    fn focus(&self, id: Option<u32>, query: Option<&str>) -> Result<Option<WindowInfo>> {
+        self.with_x11(|x| x.focus_window(id, query))
+    }
+
+    fn open(&self, target: &str) -> Result<String> {
+        let t = target.trim();
+        ensure!(!t.is_empty(), "open target cannot be empty");
+        let is_url = t.contains("://");
+        let is_path = t.starts_with('/') || t.starts_with('~') || t.starts_with("./");
+        let mut cmd = if is_url || is_path {
+            let mut c = Command::new("xdg-open");
+            c.arg(t);
+            c
+        } else {
+            let mut parts = t.split_whitespace();
+            let bin = parts.next().context("empty command")?;
+            let mut c = Command::new(bin);
+            c.args(parts);
+            c
+        };
+        cmd.env("DISPLAY", &self.display)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd.spawn().with_context(|| format!("failed to launch {t:?}"))?;
+        Ok(format!("opened {t}"))
+    }
+
+    fn click(&self, x: i32, y: i32, button: u8, clicks: u8, modifiers: &[String]) -> Result<()> {
+        self.with_x11(|s| {
+            let held = s.press_mods(modifiers)?;
+            let res = (|| -> Result<()> {
+                s.glide_to(x, y, false)?;
+                thread::sleep(Duration::from_millis(8));
+                let n = clicks.clamp(1, 3);
+                for i in 0..n {
+                    s.conn.xtest_fake_input(4, button, 0, s.root, 0, 0, 0)?;
+                    s.conn.flush()?;
+                    thread::sleep(Duration::from_millis(15));
+                    s.conn.xtest_fake_input(5, button, 0, s.root, 0, 0, 0)?;
+                    s.conn.sync()?;
+                    if i + 1 < n {
+                        thread::sleep(Duration::from_millis(38));
+                    }
+                }
+                Ok(())
+            })();
+            s.release_mods(&held);
+            res
+        })
+    }
+
+    fn move_cursor(&self, x: i32, y: i32, instant: bool) -> Result<()> {
+        self.with_x11(|s| s.glide_to(x, y, instant))
+    }
+
+    fn drag(&self, x1: i32, y1: i32, x2: i32, y2: i32, button: u8, ms: u32, modifiers: &[String]) -> Result<()> {
+        self.with_x11(|s| {
+            let held = s.press_mods(modifiers)?;
+            let res = (|| -> Result<()> {
+                s.glide_to(x1, y1, false)?;
+                thread::sleep(Duration::from_millis(10));
+                s.conn.xtest_fake_input(4, button, 0, s.root, 0, 0, 0)?;
+                s.conn.sync()?;
+                let steps = (ms / 10).clamp(8, 120);
+                let delay = u64::from(ms.clamp(40, 3000)) / u64::from(steps);
+                for i in 1..=steps {
+                    let t = f64::from(i) / f64::from(steps);
+                    let ease = if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 };
+                    let px = (f64::from(x1) + f64::from(x2 - x1) * ease).round() as i16;
+                    let py = (f64::from(y1) + f64::from(y2 - y1) * ease).round() as i16;
+                    s.conn.xtest_fake_input(6, 0, 0, s.root, px, py, 0)?;
+                    s.conn.flush()?;
+                    thread::sleep(Duration::from_millis(delay.max(4)));
+                }
+                s.conn.xtest_fake_input(5, button, 0, s.root, 0, 0, 0)?;
+                s.conn.sync()?;
+                Ok(())
+            })();
+            s.release_mods(&held);
+            res
+        })
+    }
+
+    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: &[String]) -> Result<()> {
+        self.with_x11(|s| {
+            let held = s.press_mods(modifiers)?;
+            let res = (|| -> Result<()> {
+                s.glide_to(x, y, false)?;
+                if dy != 0 {
+                    let btn = if dy > 0 { 5 } else { 4 };
+                    for _ in 0..dy.unsigned_abs().min(60) {
+                        s.conn.xtest_fake_input(4, btn, 0, s.root, 0, 0, 0)?;
+                        s.conn.xtest_fake_input(5, btn, 0, s.root, 0, 0, 0)?;
+                        s.conn.flush()?;
+                        thread::sleep(Duration::from_millis(8));
+                    }
+                }
+                if dx != 0 {
+                    let btn = if dx > 0 { 7 } else { 6 };
+                    for _ in 0..dx.unsigned_abs().min(60) {
+                        s.conn.xtest_fake_input(4, btn, 0, s.root, 0, 0, 0)?;
+                        s.conn.xtest_fake_input(5, btn, 0, s.root, 0, 0, 0)?;
+                        s.conn.flush()?;
+                        thread::sleep(Duration::from_millis(8));
+                    }
+                }
+                s.conn.sync()?;
+                Ok(())
+            })();
+            s.release_mods(&held);
+            res
+        })
+    }
+
+    fn key(&self, combo: &str, count: u8) -> Result<()> {
+        self.with_x11(|s| s.key_combo(combo, count))
+    }
+
+    fn key_hold(&self, key: &str, ms: u64) -> Result<()> {
+        self.with_x11(|s| {
+            let ksym = key_token_to_keysym(key.trim()).with_context(|| format!("unknown key {key:?}"))?;
+            let (kc, _) = s.keysym_map.get(&ksym).copied().with_context(|| format!("unmapped key {key:?}"))?;
+            s.conn.xtest_fake_input(2, kc, 0, s.root, 0, 0, 0)?;
+            s.conn.sync()?;
+            thread::sleep(Duration::from_millis(ms.clamp(20, 5000)));
+            s.conn.xtest_fake_input(3, kc, 0, s.root, 0, 0, 0)?;
+            s.conn.sync()?;
+            Ok(())
+        })
+    }
+
+    fn type_text(&self, text: &str, enter: bool) -> Result<()> {
+        self.with_x11(|s| s.type_text(text, enter))
+    }
+
+    fn paste_text(&self, text: &str, enter: bool) -> Result<()> {
+        self.with_x11(|s| s.paste_text(text, enter))
+    }
+
+    fn ax_controls(&self, _query: Option<&str>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)> {
+        let (active, _) = self.windows().unwrap_or((None, Vec::new()));
+        Ok((active, Vec::new(), Some("Linux AT-SPI inspection not enabled in pure-Rust mode (use 'world see')".into())))
+    }
+
+    fn ax_press(&self, _id: &str) -> Result<bool> {
+        Ok(false)
+    }
+}
