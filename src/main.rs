@@ -788,11 +788,11 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
         }
         "wait" => {
             ensure!(!rest.is_empty(), "wait expects: wait WINDOW [TIMEOUT_MS]");
-            Ok(Step::Wait { window: Some(rest.to_string()), app: None, ax: None, timeout_ms: 5000 })
+            Ok(Step::Wait { window: Some(rest.to_string()), app: None, ax: None, ms: None, timeout_ms: 5000 })
         }
         "wait_ax" => {
             ensure!(!rest.is_empty(), "wait_ax expects: wait_ax QUERY");
-            Ok(Step::Wait { window: None, app: None, ax: Some(rest.to_string()), timeout_ms: 5000 })
+            Ok(Step::Wait { window: None, app: None, ax: Some(rest.to_string()), ms: None, timeout_ms: 5000 })
         }
         other => bail!("unknown --step op {other:?} (supported: click, move, drag, scroll, key, key_hold, type, type_enter, paste, paste_enter, open, focus, press, expect, sleep, settle, wait, wait_ax)"),
     }
@@ -894,14 +894,15 @@ fn print_run_outcome(resp: &RunResponse, out: Option<PathBuf>, json_mode: bool) 
     Ok(())
 }
 
-fn default_run_req(steps: Vec<Step>, settle_ms: u64, see: bool) -> RunRequest {
+fn default_run_req(steps: Vec<Step>, settle_ms: u64, see: bool, out: Option<&PathBuf>) -> RunRequest {
+    let format = parse_image_format(None, out).unwrap_or(ImageFormatKind::Jpeg);
     RunRequest {
         steps,
         settle_ms,
         see,
         max_width: 1024,
         quality: 78,
-        format: ImageFormatKind::Jpeg,
+        format,
         region: None,
         cursor: false,
         coord_space: CoordSpace::Screen,
@@ -958,8 +959,12 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 }
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
+                let fmt_label = match resp.format {
+                    ImageFormatKind::Png => "PNG",
+                    ImageFormatKind::Jpeg => "JPEG",
+                };
                 println!(
-                    "image:   {} ({}x{} JPEG | logical coords: 0..{} x 0..{}, {}ms)",
+                    "image:   {} ({}x{} {fmt_label} | logical coords: 0..{} x 0..{}, {}ms)",
                     path.display(), resp.width, resp.height, resp.screen.0, resp.screen.1, resp.elapsed_ms
                 );
                 println!("active:  {}", fmt_active(&resp.active));
@@ -1160,6 +1165,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                     vec![Step::Open { target, wait, app, timeout_ms }],
                     settle,
                     true,
+                    out.as_ref(),
                 );
                 req.max_width = max_width;
                 req.cursor = cursor;
@@ -1181,7 +1187,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 Err(_) => (None, Some(target)),
             };
             if see {
-                let mut req = default_run_req(vec![Step::Focus { id, query }], 250, true);
+                let mut req = default_run_req(vec![Step::Focus { id, query }], 250, true, out.as_ref());
                 req.max_width = max_width;
                 req.cursor = cursor;
                 let resp = c.run(&req).await?;
@@ -1203,6 +1209,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 vec![Step::Click { x: Some(x), y: Some(y), text: None, id: None, window: None, button, clicks, count, gap_ms: gap, modifiers }],
                 settle,
                 see,
+                out.as_ref(),
             );
             req.cursor = cursor;
             if let Some(cs) = coord_space.as_deref() {
@@ -1216,7 +1223,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         }
         Command::Move { x, y, coord_space, instant } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let mut req = default_run_req(vec![Step::Move { x, y, instant }], 0, false);
+            let mut req = default_run_req(vec![Step::Move { x, y, instant }], 0, false, None);
             if let Some(cs) = coord_space.as_deref() {
                 let (space, cw, ch) = parse_coord_space_flag(cs)?;
                 req.coord_space = space;
@@ -1233,6 +1240,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 vec![Step::Drag { x1, y1, x2, y2, button, ms, count, gap_ms: gap, modifiers }],
                 settle,
                 see,
+                out.as_ref(),
             );
             req.cursor = cursor;
             if let Some(cs) = coord_space.as_deref() {
@@ -1250,6 +1258,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 vec![Step::Scroll { x: Some(x), y: Some(y), dx, dy, modifiers }],
                 settle,
                 see,
+                out.as_ref(),
             );
             req.cursor = cursor;
             if let Some(cs) = coord_space.as_deref() {
@@ -1264,28 +1273,28 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         Command::Key { combo, count, settle, see, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let resp = c
-                .run(&default_run_req(vec![Step::Key { combo, count }], settle, see))
+                .run(&default_run_req(vec![Step::Key { combo, count }], settle, see, out.as_ref()))
                 .await?;
             print_run_outcome(&resp, out, cli.json)
         }
         Command::KeyHold { key, ms } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let resp = c
-                .run(&default_run_req(vec![Step::KeyHold { key, ms }], 0, false))
+                .run(&default_run_req(vec![Step::KeyHold { key, ms }], 0, false, None))
                 .await?;
             print_run_outcome(&resp, None, cli.json)
         }
         Command::Type { text, enter, settle, see, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let resp = c
-                .run(&default_run_req(vec![Step::Type { text, enter }], settle, see))
+                .run(&default_run_req(vec![Step::Type { text, enter }], settle, see, out.as_ref()))
                 .await?;
             print_run_outcome(&resp, out, cli.json)
         }
         Command::Paste { text, enter, settle, see, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let resp = c
-                .run(&default_run_req(vec![Step::Paste { text, enter }], settle, see))
+                .run(&default_run_req(vec![Step::Paste { text, enter }], settle, see, out.as_ref()))
                 .await?;
             print_run_outcome(&resp, out, cli.json)
         }
@@ -1377,7 +1386,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                     .iter()
                     .map(|s| parse_step_dsl(s))
                     .collect::<Result<_>>()?;
-                default_run_req(parsed, 300, false)
+                default_run_req(parsed, 300, false, out.as_ref())
             } else {
                 let raw = if let Some(j) = inline_json {
                     j
@@ -1396,7 +1405,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 } else if trimmed.starts_with('[') {
                     let steps: Vec<Step> = types::parse_steps_json(trimmed)
                         .context("invalid JSON array of steps")?;
-                    default_run_req(steps, 300, false)
+                    default_run_req(steps, 300, false, out.as_ref())
                 } else {
                     bail!("input must be a JSON object ({{steps:[...]}}) or JSON array ([...])");
                 }

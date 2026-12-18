@@ -3,8 +3,8 @@
 #
 # Usage:
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.1.2 sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.2
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.1.3 sh
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.3
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 
@@ -24,13 +24,13 @@ Usage:
   install.sh [--version <tag|latest>] [--bin-dir <dir>] [--source]
 
 Options:
-  --version <tag>   Install a specific GitHub release tag (e.g. v0.1.2). Default: latest
+  --version <tag>   Install a specific GitHub release tag (e.g. v0.1.3). Default: latest
   --bin-dir <dir>   Destination directory for the world binary. Default: ~/.local/bin
   --source          Build from source via cargo instead of downloading a release binary
   -h, --help        Show this help message
 
 Environment:
-  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.1.2)
+  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.1.3)
   WORLD_BIN_DIR     Same as --bin-dir
 EOF
 }
@@ -153,8 +153,12 @@ extract_and_install_tarball() {
   tar -xzf "$archive" -C "$extract_dir"
   bin_path="$(find "$extract_dir" -maxdepth 3 -type f -name world | head -n 1 || true)"
   if [ -n "$bin_path" ] && [ -s "$bin_path" ]; then
-    install -m 755 "$bin_path" "$BIN_DIR/world"
-    return 0
+    chmod 755 "$bin_path"
+    if "$bin_path" --version >/dev/null 2>&1; then
+      install -m 755 "$bin_path" "$BIN_DIR/world"
+      return 0
+    fi
+    echo "Warning: downloaded prebuilt binary cannot execute on this host; will try fallback..." >&2
   fi
   return 1
 }

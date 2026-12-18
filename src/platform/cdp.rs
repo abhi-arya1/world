@@ -129,6 +129,8 @@ fn read_pid_cmdline(_pid: u32) -> Option<Vec<String>> {
 }
 
 /// Minimal loopback HTTP/1.1 request (GET or PUT) against 127.0.0.1:<port>.
+/// Parses Content-Length and Transfer-Encoding: chunked so we return immediately
+/// instead of waiting for Chrome's keep-alive socket timeout.
 fn http_request(port: u16, method: &str, path: &str) -> Result<(u16, String)> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
@@ -142,21 +144,70 @@ fn http_request(port: u16, method: &str, path: &str) -> Result<(u16, String)> {
     stream.write_all(req.as_bytes())?;
     stream.flush()?;
 
-    let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| anyhow!("invalid HTTP response from CDP"))?;
-    let header_str = String::from_utf8_lossy(&raw[..split]);
-    let status = header_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
+    let mut reader = BufReader::new(stream);
+    let mut status_line = String::new();
+    if reader.read_line(&mut status_line)? == 0 {
+        bail!("empty HTTP response from CDP");
+    }
+    let status = status_line
+        .split_whitespace()
+        .nth(1)
         .and_then(|c| c.parse::<u16>().ok())
-        .unwrap_or(0);
-    let body = String::from_utf8_lossy(&raw[split + 4..]).into_owned();
-    Ok((status, body))
+        .ok_or_else(|| anyhow!("invalid HTTP status line from CDP: {}", status_line.trim()))?;
+
+    let mut content_length: Option<usize> = None;
+    let mut chunked = false;
+    loop {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "content-length" {
+                content_length = val.parse::<usize>().ok();
+            } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                chunked = true;
+            }
+        }
+    }
+
+    let body_bytes = if chunked {
+        let mut out = Vec::new();
+        loop {
+            let mut size_line = String::new();
+            if reader.read_line(&mut size_line)? == 0 {
+                break;
+            }
+            let hex = size_line.split(';').next().unwrap_or("").trim();
+            let chunk_len = usize::from_str_radix(hex, 16)
+                .with_context(|| format!("invalid CDP chunk size {hex:?}"))?;
+            if chunk_len == 0 {
+                break;
+            }
+            let mut chunk = vec![0u8; chunk_len];
+            reader.read_exact(&mut chunk)?;
+            out.extend_from_slice(&chunk);
+            let mut crlf = [0u8; 2];
+            let _ = reader.read_exact(&mut crlf);
+        }
+        out
+    } else if let Some(len) = content_length {
+        if len > 16 * 1024 * 1024 {
+            bail!("CDP HTTP response too large ({len} bytes)");
+        }
+        let mut out = vec![0u8; len];
+        reader.read_exact(&mut out)?;
+        out
+    } else {
+        let mut out = Vec::new();
+        let _ = reader.read_to_end(&mut out);
+        out
+    };
+
+    Ok((status, String::from_utf8_lossy(&body_bytes).into_owned()))
 }
 
 #[allow(dead_code)]
@@ -192,6 +243,27 @@ pub fn open_url(port: u16, url: &str) -> Result<String> {
         }
     }
     Ok(format!("opened {url} via CDP (127.0.0.1:{port})"))
+}
+
+/// Wait until the active Chrome tab reports `document.readyState === 'complete'` (and non-blank URL)
+/// via CDP, up to `timeout_ms`. Returns `Ok(true)` if confirmed ready, `Ok(false)` if timed out.
+pub fn wait_page_ready(port: u16, active_title: Option<&str>, timeout_ms: u64) -> Result<bool> {
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms.clamp(200, 15_000));
+    while std::time::Instant::now() < deadline {
+        if let Ok(ws_path) = pick_page_ws_path(port, active_title) {
+            let expr = "(function(){ return { state: document.readyState || '', href: location.href || '', len: (document.body && document.body.innerText ? document.body.innerText.length : 0), kids: (document.body ? document.body.children.length : 0) }; })()";
+            if let Ok(val) = ws_eval_json(port, &ws_path, expr, false) {
+                let state = val.get("state").and_then(Value::as_str).unwrap_or("");
+                let href = val.get("href").and_then(Value::as_str).unwrap_or("");
+                let kids = val.get("kids").and_then(Value::as_u64).unwrap_or(0);
+                if state == "complete" && href != "about:blank" && !href.is_empty() && kids > 0 {
+                    return Ok(true);
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    Ok(false)
 }
 
 /// Pick the best page target from `/json/list`, matching active window title when possible.
@@ -237,7 +309,7 @@ fn pick_page_ws_path(port: u16, active_title: Option<&str>) -> Result<String> {
 }
 
 /// Minimal RFC 6455 client over loopback TCP for a single CDP Runtime.evaluate call.
-fn ws_eval_json(port: u16, ws_path: &str, expression: &str) -> Result<Value> {
+fn ws_eval_json(port: u16, ws_path: &str, expression: &str, user_gesture: bool) -> Result<Value> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
         .with_context(|| format!("CDP ws connect 127.0.0.1:{port} failed"))?;
@@ -271,7 +343,8 @@ fn ws_eval_json(port: u16, ws_path: &str, expression: &str) -> Result<Value> {
         "params": {
             "expression": expression,
             "returnByValue": true,
-            "awaitPromise": false
+            "awaitPromise": false,
+            "userGesture": user_gesture
         }
     })
     .to_string();
@@ -413,7 +486,7 @@ pub fn list_controls(
       return out;
     })()"#;
 
-    let val = ws_eval_json(port, &ws_path, js)?;
+    let val = ws_eval_json(port, &ws_path, js, false)?;
     let arr = val
         .as_array()
         .ok_or_else(|| anyhow!("CDP DOM control query returned non-array"))?;
@@ -466,7 +539,7 @@ pub fn press_control(port: u16, window: Option<&WindowInfo>, id: &str) -> Result
           return true;
         }})()"#
     );
-    let val = ws_eval_json(port, &ws_path, &js)?;
+    let val = ws_eval_json(port, &ws_path, &js, true)?;
     Ok(val.as_bool().unwrap_or(false))
 }
 
@@ -565,5 +638,42 @@ mod tests {
         assert_eq!(controls[0].bounds, Some(Rect { x: 120, y: 240, w: 80, h: 32 }));
         assert!(note.contains("Chrome CDP"));
         let _ = handle.join();
+    }
+
+    #[test]
+    fn cdp_http_content_length_does_not_block_on_keepalive() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = listener.accept() {
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                        break;
+                    }
+                }
+                let body = r#"[{"id":"t1"}]"#;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = s.flush();
+                // Hold the socket open like Chrome does until the client finishes!
+                let _ = done_rx.recv_timeout(Duration::from_secs(2));
+            }
+        });
+        let t0 = std::time::Instant::now();
+        let (status, body) = http_request(port, "GET", "/json/list").unwrap();
+        let elapsed = t0.elapsed();
+        let _ = done_tx.send(());
+        let _ = handle.join();
+        assert_eq!(status, 200);
+        assert_eq!(body, r#"[{"id":"t1"}]"#);
+        assert!(elapsed < Duration::from_millis(250), "http_request stalled {elapsed:?} on keep-alive");
     }
 }

@@ -2048,20 +2048,38 @@ impl DesktopDriver for Platform {
         window_id: Option<u32>,
     ) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)> {
         let (active, wins) = snapshot_windows()?;
-        if unsafe { AXIsProcessTrusted() } == 0 {
-            return Ok((active, Vec::new(), Some("Accessibility permission not granted".into())));
-        }
         let inspected_info = if let Some(wid) = window_id {
             wins.iter().find(|w| w.id == wid).cloned().or(active.clone())
         } else {
             active.clone()
         };
+        let try_cdp = |tw: &WindowInfo| -> Option<(Vec<ControlInfo>, String)> {
+            if !super::cdp::is_chromium_app(&tw.app) {
+                return None;
+            }
+            let port = super::cdp::detect_port_for_windows(Some(tw.pid), &wins)?;
+            let (ctrls, note) = super::cdp::list_controls(port, Some(tw), query).ok()?;
+            (!ctrls.is_empty()).then_some((ctrls, note))
+        };
+        if unsafe { AXIsProcessTrusted() } == 0 {
+            if let Some(ref tw) = inspected_info {
+                if let Some((cdp_controls, cdp_note)) = try_cdp(tw) {
+                    return Ok((inspected_info, cdp_controls, Some(cdp_note)));
+                }
+            }
+            return Ok((inspected_info, Vec::new(), Some("Accessibility permission not granted".into())));
+        }
         let target_win = if let Some(wid) = window_id {
             ax_window_for_id(wid, &wins)
         } else {
             live_ax_focus().map(|(_, w)| w)
         };
         let Some(win) = target_win else {
+            if let Some(ref tw) = inspected_info {
+                if let Some((cdp_controls, cdp_note)) = try_cdp(tw) {
+                    return Ok((inspected_info, cdp_controls, Some(cdp_note)));
+                }
+            }
             let msg = if let Some(wid) = window_id {
                 format!("Window {wid} did not expose an Accessibility element")
             } else {
@@ -2084,17 +2102,13 @@ impl DesktopDriver for Platform {
                     || c.id.eq_ignore_ascii_case(&needle)
             });
         }
-        if scanner.controls.is_empty() {
-            if let Some(ref tw) = inspected_info {
-                if super::cdp::is_chromium_app(&tw.app) {
-                    if let Some(port) = super::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
-                        if let Ok((cdp_controls, cdp_note)) = super::cdp::list_controls(port, Some(tw), query) {
-                            if !cdp_controls.is_empty() {
-                                return Ok((inspected_info, cdp_controls, Some(cdp_note)));
-                            }
-                        }
-                    }
+        if let Some(ref tw) = inspected_info {
+            if let Some((cdp_controls, cdp_note)) = try_cdp(tw) {
+                if scanner.controls.is_empty() {
+                    return Ok((inspected_info, cdp_controls, Some(cdp_note)));
                 }
+                scanner.controls.extend(cdp_controls);
+                return Ok((inspected_info, scanner.controls, Some(format!("macOS AX + {cdp_note}"))));
             }
         }
         Ok((inspected_info, scanner.controls, None))

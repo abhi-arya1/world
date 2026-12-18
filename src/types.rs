@@ -392,9 +392,10 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
         }
     }
 
-    // Case 2: normalize `focus` with `target` -> `id` (if integer) or `query` (if string)
+    // Case 2: normalize `focus` with `target` or `window` -> `id` (if integer) or `query` (if string)
     if map.get("op").and_then(|v| v.as_str()) == Some("focus") {
-        if let Some(target) = map.remove("target") {
+        let alias = map.remove("target").or_else(|| map.remove("window"));
+        if let Some(target) = alias {
             match target {
                 serde_json::Value::Number(n) => {
                     map.entry("id".to_string()).or_insert(serde_json::Value::Number(n));
@@ -408,6 +409,14 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
                 }
                 _ => {}
             }
+        }
+    }
+
+    // Case 3: normalize legacy/natural `expect_window` -> `expect`
+    if map.get("op").and_then(|v| v.as_str()) == Some("expect_window") {
+        map.insert("op".into(), serde_json::Value::String("expect".into()));
+        if let Some(q) = map.remove("query") {
+            map.entry("window".to_string()).or_insert(q);
         }
     }
 
@@ -579,6 +588,8 @@ pub enum Step {
         app: Option<String>,
         #[serde(default)]
         ax: Option<String>,
+        #[serde(default)]
+        ms: Option<u64>,
         #[serde(default = "default_wait_ms")]
         timeout_ms: u64,
     },
@@ -677,4 +688,51 @@ pub struct RunResponse {
 pub struct ErrorResponse {
     pub ok: bool,
     pub error: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_wait_accepts_ms_and_normalizes_focus_and_expect_window() {
+        let steps = parse_steps_json(
+            r#"[
+                {"op": "wait", "ms": 350},
+                {"op": "focus", "window": 12345},
+                {"op": "focus", "window": "Chrome"},
+                {"op": "expect_window", "query": "Open Files"}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(steps.len(), 4);
+        match &steps[0] {
+            Step::Wait { ms, window, ax, .. } => {
+                assert_eq!(*ms, Some(350));
+                assert!(window.is_none() && ax.is_none());
+            }
+            other => panic!("expected Step::Wait, got {other:?}"),
+        }
+        match &steps[1] {
+            Step::Focus { id, query } => {
+                assert_eq!(*id, Some(12345));
+                assert!(query.is_none());
+            }
+            other => panic!("expected Step::Focus, got {other:?}"),
+        }
+        match &steps[2] {
+            Step::Focus { id, query } => {
+                assert!(id.is_none());
+                assert_eq!(query.as_deref(), Some("Chrome"));
+            }
+            other => panic!("expected Step::Focus, got {other:?}"),
+        }
+        match &steps[3] {
+            Step::Expect { window, app } => {
+                assert_eq!(window.as_deref(), Some("Open Files"));
+                assert!(app.is_none());
+            }
+            other => panic!("expected Step::Expect, got {other:?}"),
+        }
+    }
 }

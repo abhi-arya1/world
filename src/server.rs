@@ -247,7 +247,7 @@ async fn handle_request(
     // stay instant even while a 30s Wait/Sleep batch is executing!
     let needs_lock = matches!(
         (&method, path.as_str()),
-        (&Method::POST, "/run" | "/focus" | "/open")
+        (&Method::POST, "/run" | "/focus" | "/open" | "/clipboard")
     );
     let _permit = if needs_lock {
         match state.exec_lock.clone().acquire_owned().await {
@@ -738,6 +738,14 @@ fn wait_after_open(
                     if app_ok {
                         let title_changed = prev_title.as_deref() != Some(a.title.as_str());
                         if !prev_was_browser || title_changed {
+                            // If Chromium exposes CDP, wait for document.readyState === 'complete'
+                            // (within remaining timeout, capped at 4s) so heavy SPAs finish mounting.
+                            let rem_ms = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
+                            if crate::platform::cdp::is_chromium_app(&a.app) && rem_ms > 250 {
+                                if let Some(port) = crate::platform::cdp::detect_port_for_windows(Some(a.pid), &wins) {
+                                    let _ = crate::platform::cdp::wait_page_ready(port, Some(&a.title), rem_ms.min(4_000));
+                                }
+                            }
                             // Give the page a brief moment to finish first paint
                             std::thread::sleep(Duration::from_millis(200));
                             let title = driver
@@ -1144,14 +1152,17 @@ fn execute_run(
                     let (sx, sy) = match (x, y) {
                         (Some(px), Some(py)) => mapper.map_xy(*px, *py),
                         _ => {
-                            if let Some(p) = driver.pointer() {
-                                (x.unwrap_or(p.x), y.unwrap_or(p.y))
+                            let (fx, fy) = if let Some(p) = driver.pointer() {
+                                (p.x, p.y)
                             } else if let Ok((Some(a), _)) = driver.windows() {
-                                (x.unwrap_or(a.bounds.x + a.bounds.w / 2), y.unwrap_or(a.bounds.y + a.bounds.h / 2))
+                                (a.bounds.x + a.bounds.w / 2, a.bounds.y + a.bounds.h / 2)
                             } else {
                                 let st = driver.status()?;
-                                (x.unwrap_or(i32::from(st.screen.0) / 2), y.unwrap_or(i32::from(st.screen.1) / 2))
-                            }
+                                (i32::from(st.screen.0) / 2, i32::from(st.screen.1) / 2)
+                            };
+                            let mx = x.map(|px| mapper.map_xy(px, 0).0).unwrap_or(fx);
+                            let my = y.map(|py| mapper.map_xy(0, py).1).unwrap_or(fy);
+                            (mx, my)
                         }
                     };
                     driver.scroll(sx, sy, *dx, *dy, modifiers).map(|()| None)
@@ -1217,16 +1228,23 @@ fn execute_run(
                     let ms = settle_visual(driver, *max_ms, 120, None);
                     Ok(Some(format!("settled in {ms}ms")))
                 }
-                Step::Wait { window, app, ax, timeout_ms } => {
+                Step::Wait { window, app, ax, ms, timeout_ms } => {
                     if let Some(needle) = window {
                         let title = wait_for_window(driver, needle, app.as_deref(), None, *timeout_ms)?;
                         Ok(Some(format!("matched window {title:?}")))
                     } else if let Some(needle) = ax {
                         let ctrl = wait_for_ax(driver, needle, *timeout_ms)?;
                         Ok(Some(format!("matched ax {:?} ({})", ctrl.name, ctrl.id)))
+                    } else if let Some(delay) = ms {
+                        let d = (*delay).min(15_000);
+                        if d > 0 {
+                            std::thread::sleep(Duration::from_millis(d));
+                        }
+                        Ok(Some(format!("waited {d}ms")))
                     } else {
-                        std::thread::sleep(Duration::from_millis((*timeout_ms).min(5_000)));
-                        Ok(None)
+                        let d = (*timeout_ms).min(5_000);
+                        std::thread::sleep(Duration::from_millis(d));
+                        Ok(Some(format!("waited {d}ms")))
                     }
                 }
             },
@@ -1244,12 +1262,19 @@ fn execute_run(
         }
     }
 
-    let effective_settle = if req.see && req.settle_ms == 0 { 300 } else { req.settle_ms };
-    let min_initial = if req.see { 240 } else { 80 };
+    let effective_settle = req.settle_ms;
+    let min_initial = if !has_input {
+        0
+    } else if req.see {
+        240
+    } else {
+        80
+    };
     let settled_ms = settle_visual(driver, effective_settle, min_initial, pre_luma.as_ref());
     let st = driver.status()?;
     let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
     let pointer = driver.pointer();
+    let mut capture_err: Option<String> = None;
     let (jpeg_b64, image_format, image_size, scale_x, scale_y) = if req.see {
         match driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor) {
             Ok(c) => {
@@ -1271,7 +1296,10 @@ fn execute_run(
                     Some(c.scale_y),
                 )
             }
-            Err(_) => (None, None, None, None, None),
+            Err(e) => {
+                capture_err = Some(format!("post-run capture failed: {e:#}"));
+                (None, None, None, None, None)
+            }
         }
     } else {
         (None, None, None, None, None)
@@ -1279,17 +1307,20 @@ fn execute_run(
 
     let first_err = results.iter().find(|r| !r.ok);
     let failed_step = first_err.map(|r| r.index);
-    let error = first_err.map(|r| {
-        format!(
-            "step {} [{}]: {}",
-            r.index,
-            r.op,
-            r.error.as_deref().unwrap_or("unknown error")
-        )
-    });
+    let error = first_err
+        .map(|r| {
+            format!(
+                "step {} [{}]: {}",
+                r.index,
+                r.op,
+                r.error.as_deref().unwrap_or("unknown error")
+            )
+        })
+        .or(capture_err);
+    let final_ok = all_ok && error.is_none();
 
     Ok(RunResponse {
-        ok: all_ok,
+        ok: final_ok,
         error,
         failed_step,
         steps_done: results.iter().filter(|r| r.ok).count(),

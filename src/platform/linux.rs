@@ -80,9 +80,9 @@ impl ClipboardOwner {
                 };
                 let mut payload: Vec<u8> = Vec::new();
                 loop {
-                    while let Ok(cmd) = rx.try_recv() {
-                        match cmd {
-                            ClipboardCmd::Set { bytes, ack } => {
+                    loop {
+                        match rx.try_recv() {
+                            Ok(ClipboardCmd::Set { bytes, ack }) => {
                                 payload = bytes;
                                 let r = conn
                                     .set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
@@ -90,12 +90,14 @@ impl ClipboardOwner {
                                     .map_err(anyhow::Error::from);
                                 let _ = ack.send(r);
                             }
-                            ClipboardCmd::Get { ack } => {
+                            Ok(ClipboardCmd::Get { ack }) => {
                                 let res = read_x11_clipboard_selection(
                                     &conn, win, clipboard, targets, utf8, text_plain, prop, incr, &payload,
                                 );
                                 let _ = ack.send(res);
                             }
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => return,
                         }
                     }
                     loop {
@@ -694,6 +696,10 @@ impl X11State {
         ensure!(!trimmed.is_empty(), "empty key combo");
         let parts: Vec<&str> = if trimmed == "+" {
             vec!["plus"]
+        } else if let Some(prefix) = trimmed.strip_suffix("++") {
+            let mut v: Vec<&str> = prefix.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+            v.push("plus");
+            v
         } else {
             trimmed.split('+').map(str::trim).filter(|s| !s.is_empty()).collect()
         };
@@ -964,7 +970,14 @@ impl Platform {
         if guard.is_none() {
             *guard = Some(X11State::connect(&self.display)?);
         }
-        f(guard.as_ref().unwrap())
+        let res = f(guard.as_ref().unwrap());
+        if let Err(ref e) = res {
+            let msg = format!("{e:#}");
+            if msg.contains("Connection") || msg.contains("Broken pipe") || msg.contains("EOF") || msg.contains("connection") {
+                *guard = None;
+            }
+        }
+        res
     }
 }
 
@@ -1074,9 +1087,13 @@ impl DesktopDriver for Platform {
                     Err(_) => break,
                 }
             }
+            let stderr_pipe = child.stderr.take();
             let _ = thread::Builder::new()
                 .name("world-open-reap".into())
                 .spawn(move || {
+                    if let Some(mut se) = stderr_pipe {
+                        let _ = std::io::copy(&mut se, &mut std::io::sink());
+                    }
                     let _ = child.wait();
                 });
             Ok(())
@@ -1167,11 +1184,17 @@ impl DesktopDriver for Platform {
                 s.conn.sync()?;
                 let steps = (ms / 10).clamp(8, 120);
                 let delay = u64::from(ms.clamp(40, 3000)) / u64::from(steps);
+                let max_x = i32::from(s.width.saturating_sub(1));
+                let max_y = i32::from(s.height.saturating_sub(1));
+                let sx1 = x1.clamp(0, max_x);
+                let sy1 = y1.clamp(0, max_y);
+                let sx2 = x2.clamp(0, max_x);
+                let sy2 = y2.clamp(0, max_y);
                 for i in 1..=steps {
                     let t = f64::from(i) / f64::from(steps);
                     let ease = if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 };
-                    let px = (f64::from(x1) + f64::from(x2 - x1) * ease).round() as i16;
-                    let py = (f64::from(y1) + f64::from(y2 - y1) * ease).round() as i16;
+                    let px = (f64::from(sx1) + f64::from(sx2 - sx1) * ease).round() as i16;
+                    let py = (f64::from(sy1) + f64::from(sy2 - sy1) * ease).round() as i16;
                     s.conn.xtest_fake_input(6, 0, 0, s.root, px, py, 0)?;
                     s.conn.flush()?;
                     thread::sleep(Duration::from_millis(delay.max(4)));
@@ -1264,15 +1287,23 @@ impl DesktopDriver for Platform {
             Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(active),
             None => active,
         };
-        let (win, controls, note) = linux_atspi::list_controls(bus_prop, target.clone(), query)?;
-        if controls.is_empty() {
-            if let Some(ref tw) = target {
-                if super::cdp::is_chromium_app(&tw.app) {
-                    if let Some(port) = super::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
-                        if let Ok((cdp_controls, cdp_note)) = super::cdp::list_controls(port, Some(tw), query) {
-                            if !cdp_controls.is_empty() {
+        let (win, mut controls, note) = linux_atspi::list_controls(bus_prop, target.clone(), query)?;
+        if let Some(ref tw) = target {
+            if super::cdp::is_chromium_app(&tw.app) {
+                if let Some(port) = super::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
+                    if let Ok((cdp_controls, cdp_note)) = super::cdp::list_controls(port, Some(tw), query) {
+                        if !cdp_controls.is_empty() {
+                            if controls.is_empty() {
                                 return Ok((win.or(target), cdp_controls, Some(cdp_note)));
                             }
+                            // AT-SPI on Chromium without --force-renderer-accessibility often exposes only
+                            // browser toolbar chrome and 0 page controls; append CDP DOM controls so web elements are visible.
+                            let merged_note = match note {
+                                Some(n) => Some(format!("{n}; +{cdp_note}")),
+                                None => Some(format!("AT-SPI2 + {cdp_note}")),
+                            };
+                            controls.extend(cdp_controls);
+                            return Ok((win.or(target), controls, merged_note));
                         }
                     }
                 }
@@ -1299,14 +1330,16 @@ impl DesktopDriver for Platform {
         }
         match linux_atspi::press_control(bus_prop, target, id)? {
             Some((ctrl, acted)) => {
-                if !acted {
-                    if let Some(b) = ctrl.bounds {
-                        let cx = b.x + b.w / 2;
-                        let cy = b.y + b.h / 2;
-                        let _ = self.click(cx, cy, 1, 1, &[]);
-                    }
+                if acted {
+                    return Ok(true);
                 }
-                Ok(true)
+                if let Some(b) = ctrl.bounds {
+                    let cx = b.x + b.w / 2;
+                    let cy = b.y + b.h / 2;
+                    self.click(cx, cy, 1, 1, &[])?;
+                    return Ok(true);
+                }
+                bail!("AT-SPI DoAction failed for {:?} ({}) and control has no bounds", ctrl.name, ctrl.id)
             }
             None => Ok(false),
         }

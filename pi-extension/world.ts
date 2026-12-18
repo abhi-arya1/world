@@ -162,10 +162,11 @@ const StepSchema = Type.Union([
   }),
   Type.Object({
     op: Type.Literal("wait"),
-    window: Type.Optional(Type.String()),
-    app: Type.Optional(Type.String()),
-    ax: Type.Optional(Type.String()),
-    timeout_ms: Type.Optional(Type.Integer()),
+    window: Type.Optional(Type.String({ description: "Wait until a window title/app contains this substring" })),
+    app: Type.Optional(Type.String({ description: "Optional app filter when waiting for window" })),
+    ax: Type.Optional(Type.String({ description: "Wait until an enabled AX control matches this substring" })),
+    ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 15000, description: "Fixed delay in ms (when not waiting for window/ax)" })),
+    timeout_ms: Type.Optional(Type.Integer({ description: "Timeout in ms for window/ax wait (default 12000)" })),
   }),
 ]);
 
@@ -434,7 +435,7 @@ function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.1.2).
+const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.1.3).
 
 ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
 - status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
