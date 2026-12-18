@@ -635,6 +635,54 @@ impl X11State {
     }
 }
 
+impl Platform {
+    /// Inspect windows already running on this X11 display; if one is a Chromium-family
+    /// browser, construct a Command that opens `url` in that exact browser profile.
+    fn build_existing_browser_open_cmd(&self, url: &str) -> Option<Command> {
+        let (_, wins) = self.windows().ok()?;
+        for w in wins {
+            let app_lc = w.app.to_ascii_lowercase();
+            let is_chromium = app_lc.contains("chrome")
+                || app_lc.contains("chromium")
+                || app_lc.contains("brave")
+                || app_lc.contains("msedge")
+                || app_lc.contains("vivaldi");
+            if !is_chromium || w.pid == 0 {
+                continue;
+            }
+            let raw = std::fs::read(format!("/proc/{}/cmdline", w.pid)).ok()?;
+            let args: Vec<String> = raw
+                .split(|&b| b == 0)
+                .filter(|s| !s.is_empty())
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .collect();
+            let bin = args.first()?.clone();
+            if bin.is_empty() || !std::path::Path::new(&bin).exists() {
+                continue;
+            }
+            let mut user_data_dir: Option<String> = None;
+            let mut i = 1;
+            while i < args.len() {
+                if let Some(val) = args[i].strip_prefix("--user-data-dir=") {
+                    user_data_dir = Some(val.to_string());
+                    break;
+                } else if args[i] == "--user-data-dir" && i + 1 < args.len() {
+                    user_data_dir = Some(args[i + 1].clone());
+                    break;
+                }
+                i += 1;
+            }
+            let mut c = Command::new(&bin);
+            if let Some(dir) = user_data_dir {
+                c.arg(format!("--user-data-dir={dir}"));
+            }
+            c.arg("--new-tab").arg(url);
+            return Some(c);
+        }
+        None
+    }
+}
+
 fn build_keysym_map(conn: &RustConnection) -> Result<(HashMap<u32, (Keycode, bool)>, Keycode)> {
     let min_kc = conn.setup().min_keycode;
     let max_kc = conn.setup().max_keycode;
@@ -798,9 +846,21 @@ impl DesktopDriver for Platform {
     fn open(&self, target: &str) -> Result<String> {
         let t = target.trim();
         ensure!(!t.is_empty(), "open target cannot be empty");
+        let is_http = t.starts_with("http://") || t.starts_with("https://");
         let is_url = t.contains("://");
         let is_path = t.starts_with('/') || t.starts_with('~') || t.starts_with("./");
-        let mut cmd = if is_url || is_path {
+        let mut cmd = if is_http {
+            // If a Chromium-family browser is already open on THIS X11 display, open the URL
+            // directly in that instance (inheriting its --user-data-dir if set). Otherwise xdg-open
+            // can route URLs to a default-profile browser running on a different display/session.
+            if let Some(c) = self.build_existing_browser_open_cmd(t) {
+                c
+            } else {
+                let mut c = Command::new("xdg-open");
+                c.arg(t);
+                c
+            }
+        } else if is_url || is_path {
             let mut c = Command::new("xdg-open");
             c.arg(t);
             c

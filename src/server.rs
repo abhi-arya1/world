@@ -608,7 +608,17 @@ async fn execute_shell(req: ExecRequest) -> Result<ExecResponse> {
         Ok(Ok(out)) => {
             let code = out.status.code().unwrap_or(-1);
             let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            let mut stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            #[cfg(unix)]
+            if out.status.code().is_none() {
+                use std::os::unix::process::ExitStatusExt;
+                if let Some(sig) = out.status.signal() {
+                    if !stderr.is_empty() && !stderr.ends_with('\n') {
+                        stderr.push('\n');
+                    }
+                    stderr.push_str(&format!("terminated by signal {sig}"));
+                }
+            }
             Ok(ExecResponse {
                 ok: out.status.success(),
                 exit_code: code,
