@@ -1290,6 +1290,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             print_run_outcome(&resp, out, cli.json)
         }
         Command::Clipboard { set } => {
+            let is_set = set.is_some();
             let text = match set {
                 Some(s) if s == "-" => {
                     let mut buf = String::new();
@@ -1302,8 +1303,12 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             let resp = c.clipboard(&ClipboardRequest { text }).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
-            } else {
+            } else if is_set {
+                println!("clipboard set ({} bytes)", resp.size);
+            } else if resp.text.ends_with('\n') || resp.text.is_empty() {
                 print!("{}", resp.text);
+            } else {
+                println!("{}", resp.text);
             }
             Ok(())
         }

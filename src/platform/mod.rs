@@ -2,6 +2,7 @@
 use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::Result;
 
+pub mod cdp;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]

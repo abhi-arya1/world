@@ -587,7 +587,7 @@ impl X11State {
             return None;
         }
         let s = String::from_utf8_lossy(&reply.value)
-            .trim_end_matches(' ')
+            .trim_end_matches('\0')
             .trim()
             .to_string();
         (!s.is_empty()).then_some(s)
@@ -1083,6 +1083,16 @@ impl DesktopDriver for Platform {
         };
 
         if is_http {
+            // Optional zero-config Chrome CDP fast path: if a Chromium browser on this machine was
+            // explicitly started with --remote-debugging-port, open tabs via /json/new so SingletonLock
+            // never blocks URL navigation.
+            if let Ok((active, wins)) = self.windows() {
+                if let Some(port) = super::cdp::detect_port_for_windows(active.as_ref().map(|w| w.pid), &wins) {
+                    if let Ok(msg) = super::cdp::open_url(port, &expanded) {
+                        return Ok(msg);
+                    }
+                }
+            }
             if let Some(c) = self.build_existing_browser_open_cmd(&expanded) {
                 spawn_and_check_fast_fail(c, &format!("existing browser for {t:?}"))?;
                 return Ok(format!("opened {t}"));
@@ -1251,10 +1261,24 @@ impl DesktopDriver for Platform {
             Ok((prop, act, ws))
         })?;
         let target = match window_id {
-            Some(wid) => wins.into_iter().find(|w| w.id == wid).or(active),
+            Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(active),
             None => active,
         };
-        linux_atspi::list_controls(bus_prop, target, query)
+        let (win, controls, note) = linux_atspi::list_controls(bus_prop, target.clone(), query)?;
+        if controls.is_empty() {
+            if let Some(ref tw) = target {
+                if super::cdp::is_chromium_app(&tw.app) {
+                    if let Some(port) = super::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
+                        if let Ok((cdp_controls, cdp_note)) = super::cdp::list_controls(port, Some(tw), query) {
+                            if !cdp_controls.is_empty() {
+                                return Ok((win.or(target), cdp_controls, Some(cdp_note)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Ok((win, controls, note))
     }
 
     fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool> {
@@ -1264,9 +1288,15 @@ impl DesktopDriver for Platform {
             Ok((prop, act, ws))
         })?;
         let target = match window_id {
-            Some(wid) => wins.into_iter().find(|w| w.id == wid).or(active),
+            Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(active),
             None => active,
         };
+        if id.starts_with("cdp:") {
+            if let Some(port) = super::cdp::detect_port_for_windows(target.as_ref().map(|w| w.pid), &wins) {
+                return super::cdp::press_control(port, target.as_ref(), id);
+            }
+            return Ok(false);
+        }
         match linux_atspi::press_control(bus_prop, target, id)? {
             Some((ctrl, acted)) => {
                 if !acted {

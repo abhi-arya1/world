@@ -54,12 +54,14 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           NAME="world-${TAG}-${{ matrix.os_slug }}-${{ matrix.arch_slug }}"
+          LATEST_NAME="world-${{ matrix.os_slug }}-${{ matrix.arch_slug }}"
           mkdir -p "dist/${NAME}"
           cp "target/${{ matrix.target }}/release/world" "dist/${NAME}/world"
           cp LICENSE README.md "dist/${NAME}/"
           chmod 755 "dist/${NAME}/world"
           tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
-          shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+          cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
+          shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
 
       - uses: actions/upload-artifact@v4
         with:

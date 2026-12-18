@@ -16,7 +16,7 @@ Installs `world` to `~/.local/bin/world` using prebuilt GitHub Release binaries 
 
 Options:
 ```bash
-curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.1
+curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.1.2 sh
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 ```

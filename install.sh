@@ -3,7 +3,8 @@
 #
 # Usage:
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.0
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.1.2 sh
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.2
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 
@@ -23,10 +24,14 @@ Usage:
   install.sh [--version <tag|latest>] [--bin-dir <dir>] [--source]
 
 Options:
-  --version <tag>   Install a specific GitHub release tag (e.g. v0.1.0). Default: latest
+  --version <tag>   Install a specific GitHub release tag (e.g. v0.1.2). Default: latest
   --bin-dir <dir>   Destination directory for the world binary. Default: ~/.local/bin
   --source          Build from source via cargo instead of downloading a release binary
   -h, --help        Show this help message
+
+Environment:
+  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.1.2)
+  WORLD_BIN_DIR     Same as --bin-dir
 EOF
 }
 
@@ -71,9 +76,11 @@ need_cmd mktemp
 need_cmd install
 
 if command -v curl >/dev/null 2>&1; then
+  HTTP_CLIENT="curl"
   fetch() { curl -fsSL "$1" -o "$2"; }
   fetch_stdout() { curl -fsSL "$1"; }
 elif command -v wget >/dev/null 2>&1; then
+  HTTP_CLIENT="wget"
   fetch() { wget -qO "$2" "$1"; }
   fetch_stdout() { wget -qO- "$1"; }
 else
@@ -108,45 +115,90 @@ trap cleanup EXIT INT TERM
 
 mkdir -p "$BIN_DIR"
 
+# Resolve latest release tag WITHOUT hitting api.github.com (which rate-limits shared cloud/CI NAT IPs).
+# GitHub's web redirect /releases/latest -> /releases/tag/vX.Y.Z is unthrottled.
 resolve_version() {
   if [ "$VERSION" != "latest" ]; then
     printf '%s' "$VERSION"
     return 0
   fi
-  tag="$(fetch_stdout "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null     | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'     | head -n 1 || true)"
+
+  latest_url="https://github.com/${REPO}/releases/latest"
+  tag=""
+
+  if [ "$HTTP_CLIENT" = "curl" ]; then
+    final_url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$latest_url" 2>/dev/null || true)"
+    case "$final_url" in
+      */releases/tag/*) tag="${final_url##*/releases/tag/}" ;;
+    esac
+  else
+    loc="$(wget --spider --max-redirect=0 "$latest_url" 2>&1 | sed -n 's/^[Ll]ocation: *//p' | head -n 1 | tr -d '\r' || true)"
+    case "$loc" in
+      */releases/tag/*) tag="${loc##*/releases/tag/}" ;;
+    esac
+  fi
+
+  # Last-resort fallback to GitHub API only if the web redirect failed
+  if [ -z "$tag" ]; then
+    tag="$(fetch_stdout "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null       | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'       | head -n 1 || true)"
+  fi
+
   printf '%s' "$tag"
+}
+
+extract_and_install_tarball() {
+  archive="$1"
+  extract_dir="$2"
+  mkdir -p "$extract_dir"
+  tar -xzf "$archive" -C "$extract_dir"
+  bin_path="$(find "$extract_dir" -maxdepth 3 -type f -name world | head -n 1 || true)"
+  if [ -n "$bin_path" ] && [ -s "$bin_path" ]; then
+    install -m 755 "$bin_path" "$BIN_DIR/world"
+    return 0
+  fi
+  return 1
 }
 
 install_from_prebuilt() {
   tag="$1"
-  [ -n "$tag" ] || return 1
 
-  base_url="https://github.com/${REPO}/releases/download/${tag}"
-  asset="world-${tag}-${OS_SLUG}-${ARCH_SLUG}.tar.gz"
-  archive="$TMP_DIR/$asset"
+  # 1. Versioned release asset (works for both explicit WORLD_VERSION=vX.Y.Z and resolved latest)
+  if [ -n "$tag" ]; then
+    base_url="https://github.com/${REPO}/releases/download/${tag}"
+    asset="world-${tag}-${OS_SLUG}-${ARCH_SLUG}.tar.gz"
+    archive="$TMP_DIR/$asset"
 
-  echo "Downloading world ${tag} (${OS_SLUG}/${ARCH_SLUG})..."
-  if fetch "${base_url}/${asset}" "$archive" 2>/dev/null; then
-    mkdir -p "$TMP_DIR/extract"
-    tar -xzf "$archive" -C "$TMP_DIR/extract"
-    bin_path="$(find "$TMP_DIR/extract" -maxdepth 3 -type f -name world | head -n 1 || true)"
-    if [ -n "$bin_path" ] && [ -s "$bin_path" ]; then
-      install -m 755 "$bin_path" "$BIN_DIR/world"
-      return 0
+    echo "Downloading world ${tag} (${OS_SLUG}/${ARCH_SLUG})..."
+    if fetch "${base_url}/${asset}" "$archive" 2>/dev/null; then
+      if extract_and_install_tarball "$archive" "$TMP_DIR/extract"; then
+        return 0
+      fi
+    fi
+
+    # macOS fallback: link kit if shipped
+    if [ "$OS_SLUG" = "darwin" ]; then
+      kit_asset="world-${tag}-darwin-kit.tar.gz"
+      kit_archive="$TMP_DIR/$kit_asset"
+      if fetch "${base_url}/${kit_asset}" "$kit_archive" 2>/dev/null; then
+        echo "Linking native macOS binary with Apple Command Line Tools..."
+        mkdir -p "$TMP_DIR/kit"
+        tar -xzf "$kit_archive" -C "$TMP_DIR/kit"
+        kit_script="$(find "$TMP_DIR/kit" -maxdepth 3 -type f -name install.sh | head -n 1 || true)"
+        if [ -n "$kit_script" ]; then
+          WORLD_BIN_DIR="$BIN_DIR" sh "$kit_script"
+          return 0
+        fi
+      fi
     fi
   fi
 
-  # macOS fallback: if a release ships a link kit (WorldMac-*.tar.gz), link locally with Apple CLT
-  if [ "$OS_SLUG" = "darwin" ]; then
-    kit_asset="world-${tag}-darwin-kit.tar.gz"
-    kit_archive="$TMP_DIR/$kit_asset"
-    if fetch "${base_url}/${kit_asset}" "$kit_archive" 2>/dev/null; then
-      echo "Linking native macOS binary with Apple Command Line Tools..."
-      mkdir -p "$TMP_DIR/kit"
-      tar -xzf "$kit_archive" -C "$TMP_DIR/kit"
-      kit_script="$(find "$TMP_DIR/kit" -maxdepth 3 -type f -name install.sh | head -n 1 || true)"
-      if [ -n "$kit_script" ]; then
-        WORLD_BIN_DIR="$BIN_DIR" sh "$kit_script"
+  # 2. Direct unversioned latest-release asset fallback (zero tag resolution needed)
+  if [ "$VERSION" = "latest" ]; then
+    latest_asset="world-${OS_SLUG}-${ARCH_SLUG}.tar.gz"
+    latest_archive="$TMP_DIR/$latest_asset"
+    echo "Downloading latest world (${OS_SLUG}/${ARCH_SLUG})..."
+    if fetch "https://github.com/${REPO}/releases/latest/download/${latest_asset}" "$latest_archive" 2>/dev/null; then
+      if extract_and_install_tarball "$latest_archive" "$TMP_DIR/extract-latest"; then
         return 0
       fi
     fi
@@ -183,7 +235,7 @@ INSTALLED=0
 
 if [ "$FORCE_SOURCE" -eq 0 ]; then
   RESOLVED_TAG="$(resolve_version)"
-  if [ -n "$RESOLVED_TAG" ] && install_from_prebuilt "$RESOLVED_TAG"; then
+  if install_from_prebuilt "$RESOLVED_TAG"; then
     INSTALLED=1
   fi
 fi
@@ -205,9 +257,9 @@ case ":${PATH}:" in
     echo ""
     echo "Add ${BIN_DIR} to your PATH:"
     if [ "$OS_SLUG" = "darwin" ]; then
-      echo "  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc && source ~/.zshrc"
+      printf '  echo '''export PATH="%s:$PATH"''' >> ~/.zshrc && source ~/.zshrc\n' "$BIN_DIR"
     else
-      echo "  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc && source ~/.bashrc"
+      printf '  echo '''export PATH="%s:$PATH"''' >> ~/.bashrc && source ~/.bashrc\n' "$BIN_DIR"
     fi
     ;;
 esac

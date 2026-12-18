@@ -2084,10 +2084,33 @@ impl DesktopDriver for Platform {
                     || c.id.eq_ignore_ascii_case(&needle)
             });
         }
+        if scanner.controls.is_empty() {
+            if let Some(ref tw) = inspected_info {
+                if super::cdp::is_chromium_app(&tw.app) {
+                    if let Some(port) = super::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
+                        if let Ok((cdp_controls, cdp_note)) = super::cdp::list_controls(port, Some(tw), query) {
+                            if !cdp_controls.is_empty() {
+                                return Ok((inspected_info, cdp_controls, Some(cdp_note)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok((inspected_info, scanner.controls, None))
     }
 
     fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool> {
+        if id.starts_with("cdp:") {
+            let (active, wins) = snapshot_windows()?;
+            let target = window_id
+                .and_then(|wid| wins.iter().find(|w| w.id == wid).cloned())
+                .or(active);
+            if let Some(port) = super::cdp::detect_port_for_windows(target.as_ref().map(|w| w.pid), &wins) {
+                return super::cdp::press_control(port, target.as_ref(), id);
+            }
+            return Ok(false);
+        }
         ensure_ax()?;
         let target_win = if let Some(wid) = window_id {
             let (_, wins) = snapshot_windows()?;

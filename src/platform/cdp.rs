@@ -1,0 +1,569 @@
+//! Minimal, optional Chrome DevTools Protocol (CDP) fallback bridge.
+//!
+//! Only activates when a running Chromium-family browser explicitly exposes
+//! `--remote-debugging-port=<port>` (auto-detected from process command lines).
+//! Zero external crates: uses plain loopback TCP for HTTP/1.1 and RFC 6455 WebSocket.
+//!
+//! Covers three narrow gaps without over-indexing on browsers:
+//! 1. Opening URLs via `/json/new?<url>` (or `Target.createTarget`) when Chrome's SingletonLock blocks `--new-tab`.
+//! 2. DOM/ARIA control fallback for `world ax` when OS accessibility (e.g. AT-SPI2) is unavailable or empty.
+//! 3. Pressing a `cdp:<idx>` control via `world ax --press`.
+
+use crate::types::{ControlInfo, Rect, WindowInfo};
+use anyhow::{anyhow, bail, Context, Result};
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::Duration;
+
+const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+const IO_TIMEOUT: Duration = Duration::from_millis(1200);
+
+/// Extract `--remote-debugging-port=<N>` from a process's argv slice.
+pub fn parse_debugging_port_from_args(args: &[String]) -> Option<u16> {
+    let mut i = 0;
+    while i < args.len() {
+        if let Some(val) = args[i].strip_prefix("--remote-debugging-port=") {
+            if let Ok(p) = val.trim().parse::<u16>() {
+                if p > 0 {
+                    return Some(p);
+                }
+            }
+        } else if args[i] == "--remote-debugging-port" && i + 1 < args.len() {
+            if let Ok(p) = args[i + 1].trim().parse::<u16>() {
+                if p > 0 {
+                    return Some(p);
+                }
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Detect a localhost CDP port from a specific PID (Linux `/proc/<pid>/cmdline`,
+/// macOS `ps -o command= -p <pid>`) or from any Chromium window in `wins`.
+pub fn detect_port_for_windows(target_pid: Option<u32>, wins: &[WindowInfo]) -> Option<u16> {
+    if let Some(pid) = target_pid {
+        if pid > 0 {
+            if let Some(p) = port_for_pid(pid) {
+                return Some(p);
+            }
+        }
+    }
+    for w in wins {
+        if w.pid > 0 && is_chromium_app(&w.app) {
+            if let Some(p) = port_for_pid(w.pid) {
+                return Some(p);
+            }
+        }
+    }
+    // Scan /proc on Linux in case the browser window PID is a helper or parent mismatch
+    #[cfg(target_os = "linux")]
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid) = name.to_str().and_then(|s| s.parse::<u32>().ok()) else {
+                continue;
+            };
+            if let Some(args) = read_pid_cmdline(pid) {
+                let is_browser = args.first().is_some_and(|b| {
+                    let lc = b.to_ascii_lowercase();
+                    lc.contains("chrome") || lc.contains("chromium") || lc.contains("brave") || lc.contains("msedge")
+                });
+                if is_browser {
+                    if let Some(p) = parse_debugging_port_from_args(&args) {
+                        return Some(p);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn is_chromium_app(app: &str) -> bool {
+    let lc = app.to_ascii_lowercase();
+    lc.contains("chrome")
+        || lc.contains("chromium")
+        || lc.contains("brave")
+        || lc.contains("msedge")
+        || lc.contains("edge")
+        || lc.contains("vivaldi")
+        || lc.contains("arc")
+}
+
+fn port_for_pid(pid: u32) -> Option<u16> {
+    let args = read_pid_cmdline(pid)?;
+    parse_debugging_port_from_args(&args)
+}
+
+#[cfg(target_os = "linux")]
+fn read_pid_cmdline(pid: u32) -> Option<Vec<String>> {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let args: Vec<String> = raw
+        .split(|&b| b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).into_owned())
+        .collect();
+    (!args.is_empty()).then_some(args)
+}
+
+#[cfg(target_os = "macos")]
+fn read_pid_cmdline(pid: u32) -> Option<Vec<String>> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    let args: Vec<String> = s.split_whitespace().map(str::to_string).collect();
+    (!args.is_empty()).then_some(args)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn read_pid_cmdline(_pid: u32) -> Option<Vec<String>> {
+    None
+}
+
+/// Minimal loopback HTTP/1.1 request (GET or PUT) against 127.0.0.1:<port>.
+fn http_request(port: u16, method: &str, path: &str) -> Result<(u16, String)> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .with_context(|| format!("CDP connect 127.0.0.1:{port} failed"))?;
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| anyhow!("invalid HTTP response from CDP"))?;
+    let header_str = String::from_utf8_lossy(&raw[..split]);
+    let status = header_str
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse::<u16>().ok())
+        .unwrap_or(0);
+    let body = String::from_utf8_lossy(&raw[split + 4..]).into_owned();
+    Ok((status, body))
+}
+
+#[allow(dead_code)]
+fn percent_encode_url_query(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' | b'/' | b'?' | b'&' | b'=' | b'#' | b'%' | b'+' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// Open a URL in a new tab via CDP (`PUT /json/new?<url>` on modern Chrome, `GET` fallback).
+#[allow(dead_code)]
+pub fn open_url(port: u16, url: &str) -> Result<String> {
+    let encoded = percent_encode_url_query(url);
+    let path = format!("/json/new?{encoded}");
+    let (status, body) = match http_request(port, "PUT", &path) {
+        Ok((s, b)) if (200..300).contains(&s) => (s, b),
+        _ => http_request(port, "GET", &path)?,
+    };
+    if !(200..300).contains(&status) {
+        bail!("CDP /json/new returned HTTP {status}");
+    }
+    // Activate the newly created tab if we got an id
+    if let Ok(v) = serde_json::from_str::<Value>(&body) {
+        if let Some(id) = v.get("id").and_then(Value::as_str) {
+            let _ = http_request(port, "GET", &format!("/json/activate/{id}"));
+        }
+    }
+    Ok(format!("opened {url} via CDP (127.0.0.1:{port})"))
+}
+
+/// Pick the best page target from `/json/list`, matching active window title when possible.
+fn pick_page_ws_path(port: u16, active_title: Option<&str>) -> Result<String> {
+    let (status, body) = http_request(port, "GET", "/json/list")?;
+    if !(200..300).contains(&status) {
+        bail!("CDP /json/list returned HTTP {status}");
+    }
+    let targets: Vec<Value> = serde_json::from_str(&body).context("invalid CDP /json/list JSON")?;
+    let pages: Vec<&Value> = targets
+        .iter()
+        .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+        .filter(|t| t.get("webSocketDebuggerUrl").and_then(Value::as_str).is_some())
+        .collect();
+    if pages.is_empty() {
+        bail!("no inspectable CDP page targets on port {port}");
+    }
+    let title_lc = active_title.unwrap_or("").to_ascii_lowercase();
+    let chosen = pages
+        .iter()
+        .find(|t| {
+            let pt = t.get("title").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            !pt.is_empty() && !title_lc.is_empty() && (title_lc.contains(&pt) || pt.contains(&title_lc))
+        })
+        .or_else(|| {
+            pages.iter().find(|t| {
+                let u = t.get("url").and_then(Value::as_str).unwrap_or("");
+                !u.starts_with("devtools://") && !u.starts_with("chrome-extension://")
+            })
+        })
+        .unwrap_or(&pages[0]);
+
+    let ws_url = chosen
+        .get("webSocketDebuggerUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("missing webSocketDebuggerUrl"))?;
+    // Extract path from ws://127.0.0.1:<port>/devtools/page/<id>
+    let after_scheme = ws_url.strip_prefix("ws://").unwrap_or(ws_url);
+    let idx = after_scheme
+        .find('/')
+        .ok_or_else(|| anyhow!("malformed CDP websocket URL {ws_url:?}"))?;
+    Ok(after_scheme[idx..].to_string())
+}
+
+/// Minimal RFC 6455 client over loopback TCP for a single CDP Runtime.evaluate call.
+fn ws_eval_json(port: u16, ws_path: &str, expression: &str) -> Result<Value> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+        .with_context(|| format!("CDP ws connect 127.0.0.1:{port} failed"))?;
+    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+
+    // Standard RFC 6455 upgrade (fixed 16-byte nonce base64 is fine on loopback)
+    let upgrade = format!(
+        "GET {ws_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(upgrade.as_bytes())?;
+    stream.flush()?;
+
+    let mut reader = BufReader::new(stream.try_clone()?);
+    let mut status_line = String::new();
+    reader.read_line(&mut status_line)?;
+    if !status_line.contains("101") {
+        bail!("CDP WebSocket handshake failed: {}", status_line.trim());
+    }
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line)?;
+        if line == "\r\n" || line == "\n" || line.is_empty() {
+            break;
+        }
+    }
+
+    let payload = serde_json::json!({
+        "id": 1,
+        "method": "Runtime.evaluate",
+        "params": {
+            "expression": expression,
+            "returnByValue": true,
+            "awaitPromise": false
+        }
+    })
+    .to_string();
+    ws_write_text_frame(&mut stream, payload.as_bytes())?;
+
+    // Read frames until we receive response id == 1
+    for _ in 0..32 {
+        let text = ws_read_text_frame(&mut reader)?;
+        if let Ok(msg) = serde_json::from_str::<Value>(&text) {
+            if msg.get("id").and_then(Value::as_u64) == Some(1) {
+                if let Some(err) = msg.get("error") {
+                    bail!("CDP error: {err}");
+                }
+                let val = msg
+                    .pointer("/result/result/value")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                return Ok(val);
+            }
+        }
+    }
+    bail!("CDP Runtime.evaluate returned no matching response")
+}
+
+fn ws_write_text_frame(w: &mut impl Write, data: &[u8]) -> Result<()> {
+    let mut frame = Vec::with_capacity(data.len() + 14);
+    frame.push(0x81); // FIN + text opcode
+    let mask = [0x37u8, 0xFA, 0x21, 0x3D];
+    let len = data.len();
+    if len < 126 {
+        frame.push(0x80 | (len as u8));
+    } else if len <= 0xFFFF {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        frame.push(0x80 | 127);
+        frame.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+    frame.extend_from_slice(&mask);
+    for (i, &b) in data.iter().enumerate() {
+        frame.push(b ^ mask[i & 3]);
+    }
+    w.write_all(&frame)?;
+    w.flush()?;
+    Ok(())
+}
+
+fn ws_read_text_frame(r: &mut impl Read) -> Result<String> {
+    let mut assembled = Vec::new();
+    loop {
+        let mut hdr = [0u8; 2];
+        r.read_exact(&mut hdr)?;
+        let fin = (hdr[0] & 0x80) != 0;
+        let opcode = hdr[0] & 0x0F;
+        let masked = (hdr[1] & 0x80) != 0;
+        let mut len = u64::from(hdr[1] & 0x7F);
+        if len == 126 {
+            let mut b = [0u8; 2];
+            r.read_exact(&mut b)?;
+            len = u64::from(u16::from_be_bytes(b));
+        } else if len == 127 {
+            let mut b = [0u8; 8];
+            r.read_exact(&mut b)?;
+            len = u64::from_be_bytes(b);
+        }
+        if len > 8 * 1024 * 1024 {
+            bail!("CDP WebSocket frame too large ({len} bytes)");
+        }
+        let mut mask_key = [0u8; 4];
+        if masked {
+            r.read_exact(&mut mask_key)?;
+        }
+        let mut buf = vec![0u8; len as usize];
+        r.read_exact(&mut buf)?;
+        if masked {
+            for (i, b) in buf.iter_mut().enumerate() {
+                *b ^= mask_key[i & 3];
+            }
+        }
+        match opcode {
+            0x8 => bail!("CDP WebSocket closed"),
+            0x9 | 0xA => continue, // ignore ping/pong
+            0x0 | 0x1 | 0x2 => {
+                assembled.extend_from_slice(&buf);
+                if fin {
+                    return Ok(String::from_utf8_lossy(&assembled).into_owned());
+                }
+            }
+            _ => continue,
+        }
+    }
+}
+
+/// Extract interactive DOM/ARIA controls from the active Chrome tab via CDP,
+/// mapping viewport CSS coordinates to screen coordinates using the browser window bounds.
+pub fn list_controls(
+    port: u16,
+    window: Option<&WindowInfo>,
+    query: Option<&str>,
+) -> Result<(Vec<ControlInfo>, String)> {
+    let ws_path = pick_page_ws_path(port, window.map(|w| w.title.as_str()))?;
+    let js = r#"(function(){
+      const sel = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="radio"],[role="combobox"],[role="slider"],[contenteditable="true"]';
+      const nodes = Array.from(document.querySelectorAll(sel));
+      const wx = typeof window.screenX === 'number' ? window.screenX : 0;
+      const wy = typeof window.screenY === 'number' ? window.screenY : 0;
+      const chromeTop = Math.max(0, (window.outerHeight || window.innerHeight) - window.innerHeight);
+      const chromeLeft = Math.max(0, Math.round(((window.outerWidth || window.innerWidth) - window.innerWidth) / 2));
+      const out = [];
+      for (let i = 0; i < nodes.length && out.length < 180; i++) {
+        const el = nodes[i];
+        const r = el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) continue;
+        const st = getComputedStyle(el);
+        if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+        const role = el.getAttribute('role') || el.tagName.toLowerCase();
+        const name = (
+          el.getAttribute('aria-label') ||
+          el.getAttribute('title') ||
+          el.getAttribute('placeholder') ||
+          el.innerText ||
+          el.value ||
+          ''
+        ).replace(/\s+/g, ' ').trim().slice(0, 120);
+        if (!name && role !== 'input' && role !== 'textarea') continue;
+        out.push({
+          id: 'cdp:' + i,
+          role: role,
+          name: name,
+          enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true',
+          focused: document.activeElement === el,
+          x: Math.round(wx + chromeLeft + r.left),
+          y: Math.round(wy + chromeTop + r.top),
+          w: Math.round(r.width),
+          h: Math.round(r.height)
+        });
+      }
+      return out;
+    })()"#;
+
+    let val = ws_eval_json(port, &ws_path, js)?;
+    let arr = val
+        .as_array()
+        .ok_or_else(|| anyhow!("CDP DOM control query returned non-array"))?;
+    let q_lc = query.map(|q| q.trim().to_ascii_lowercase()).filter(|q| !q.is_empty());
+
+    let mut controls = Vec::new();
+    for item in arr {
+        let id = item.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let role = item.get("role").and_then(Value::as_str).unwrap_or("element").to_string();
+        let name = item.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+        if let Some(ref q) = q_lc {
+            if !name.to_ascii_lowercase().contains(q) && !role.to_ascii_lowercase().contains(q) {
+                continue;
+            }
+        }
+        let x = item.get("x").and_then(Value::as_i64).unwrap_or(0) as i32;
+        let y = item.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
+        let w = item.get("w").and_then(Value::as_i64).unwrap_or(0) as i32;
+        let h = item.get("h").and_then(Value::as_i64).unwrap_or(0) as i32;
+        controls.push(ControlInfo {
+            id,
+            role,
+            name,
+            enabled: item.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+            focused: item.get("focused").and_then(Value::as_bool).unwrap_or(false),
+            bounds: (w > 0 && h > 0).then_some(Rect { x, y, w, h }),
+        });
+    }
+    Ok((
+        controls,
+        format!("DOM/ARIA fallback via Chrome CDP (127.0.0.1:{port})"),
+    ))
+}
+
+/// Trigger a `cdp:<idx>` control via DOM focus + click.
+pub fn press_control(port: u16, window: Option<&WindowInfo>, id: &str) -> Result<bool> {
+    let idx: usize = id
+        .strip_prefix("cdp:")
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| anyhow!("invalid CDP control id {id:?}"))?;
+    let ws_path = pick_page_ws_path(port, window.map(|w| w.title.as_str()))?;
+    let js = format!(
+        r#"(function(){{
+          const sel = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="radio"],[role="combobox"],[role="slider"],[contenteditable="true"]';
+          const el = document.querySelectorAll(sel)[{idx}];
+          if (!el) return false;
+          el.scrollIntoView({{block:'nearest',inline:'nearest'}});
+          if (typeof el.focus === 'function') el.focus();
+          if (typeof el.click === 'function') el.click();
+          return true;
+        }})()"#
+    );
+    let val = ws_eval_json(port, &ws_path, &js)?;
+    Ok(val.as_bool().unwrap_or(false))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_remote_debugging_port_variants() {
+        let a = vec![
+            "/usr/bin/google-chrome".into(),
+            "--remote-debugging-port=9222".into(),
+        ];
+        assert_eq!(parse_debugging_port_from_args(&a), Some(9222));
+
+        let b = vec![
+            "chromium".into(),
+            "--remote-debugging-port".into(),
+            "9333".into(),
+        ];
+        assert_eq!(parse_debugging_port_from_args(&b), Some(9333));
+
+        let c = vec!["chromium".into(), "--remote-debugging-port=0".into()];
+        assert_eq!(parse_debugging_port_from_args(&c), None);
+
+        let d = vec!["chromium".into(), "--new-tab".into()];
+        assert_eq!(parse_debugging_port_from_args(&d), None);
+    }
+
+    #[test]
+    fn percent_encodes_spaces_and_keeps_url_delimiters() {
+        assert_eq!(
+            percent_encode_url_query("https://example.com/a b?q=1&x=2#top"),
+            "https://example.com/a%20b?q=1&x=2#top"
+        );
+    }
+
+    #[test]
+    fn cdp_http_open_and_ws_list_controls_roundtrip() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                        break;
+                    }
+                }
+                if req_line.starts_with("PUT /json/new?") {
+                    let body = r#"{"id":"tab1","url":"https://example.com"}"#;
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+                } else if req_line.starts_with("GET /json/activate/tab1") {
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+                } else if req_line.starts_with("GET /json/list") {
+                    let body = format!(
+                        r#"[{{"id":"tab1","type":"page","title":"Demo","url":"https://example.com","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/page/tab1"}}]"#
+                    );
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+                } else if req_line.starts_with("GET /devtools/page/tab1") {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+                    );
+                    let _ = s.flush();
+                    let _ = ws_read_text_frame(&mut reader);
+                    let reply = r#"{"id":1,"result":{"result":{"type":"object","value":[{"id":"cdp:0","role":"button","name":"Submit","enabled":true,"focused":false,"x":120,"y":240,"w":80,"h":32}]}}}"#;
+                    let bytes = reply.as_bytes();
+                    let mut frame = vec![0x81u8];
+                    if bytes.len() < 126 {
+                        frame.push(bytes.len() as u8);
+                    } else {
+                        frame.push(126);
+                        frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                    }
+                    frame.extend_from_slice(bytes);
+                    let _ = s.write_all(&frame);
+                    let _ = s.flush();
+                }
+            }
+        });
+
+        let opened = open_url(port, "https://example.com").unwrap();
+        assert!(opened.contains("via CDP"));
+        let (controls, note) = list_controls(port, None, Some("sub")).unwrap();
+        assert_eq!(controls.len(), 1);
+        assert_eq!(controls[0].id, "cdp:0");
+        assert_eq!(controls[0].name, "Submit");
+        assert_eq!(controls[0].bounds, Some(Rect { x: 120, y: 240, w: 80, h: 32 }));
+        assert!(note.contains("Chrome CDP"));
+        let _ = handle.join();
+    }
+}
