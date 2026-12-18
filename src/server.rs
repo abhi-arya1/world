@@ -1,13 +1,13 @@
 //! World server: serves over local Unix socket (0600) AND optionally over Tailscale
-//! with Rex-style automatic owner-only authentication via tailscaled LocalAPI.
+//! with Rex-style automatic owner-only authentication via tailscaled LocalAPI / Tailscale Serve / userspace node.
 use crate::config;
 use crate::platform::{DesktopDriver, Platform};
-use crate::tailscale::{self, AuthPolicy, SelfIdentity};
+use crate::tailscale::{self, AuthPolicy, ManagedNode, SelfIdentity, TailscaleMode};
 use crate::types::*;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -25,17 +25,47 @@ type RespBody = Full<Bytes>;
 pub struct ServeOptions {
     pub socket: Option<PathBuf>,
     pub tailscale: bool,
+    pub tailscale_mode: TailscaleMode,
+    pub tailscale_hostname: Option<String>,
+    pub tailscale_auth_key: Option<String>,
     pub port: u16,
     pub allow_members: bool,
     pub display: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TransportKind {
+    LocalUnix,
+    TailscaleTcp,
+    TailscaleServeUnix,
+}
+
+struct TsRuntime {
+    self_id: Option<SelfIdentity>,
+    mode: Option<String>,
+    url: Option<String>,
+    auth_url: Option<String>,
 }
 
 struct ServerState {
     driver: Arc<Platform>,
     exec_lock: Arc<Semaphore>,
     hostname: String,
-    ts_self: Option<SelfIdentity>,
+    ts: std::sync::RwLock<TsRuntime>,
     auth_policy: AuthPolicy,
+}
+
+struct ActiveHudGuard;
+impl ActiveHudGuard {
+    fn enter() -> Self {
+        crate::platform::set_agent_active(true);
+        Self
+    }
+}
+impl Drop for ActiveHudGuard {
+    fn drop(&mut self) {
+        crate::platform::set_agent_active(false);
+    }
 }
 
 fn json_resp<T: Serialize>(code: StatusCode, body: &T) -> Response<RespBody> {
@@ -51,7 +81,7 @@ fn err_resp(code: StatusCode, msg: impl Into<String>) -> Response<RespBody> {
     json_resp(code, &ErrorResponse { ok: false, error: msg.into() })
 }
 
-fn get_hostname() -> String {
+pub fn get_hostname() -> String {
     if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
         let t = h.trim();
         if !t.is_empty() {
@@ -70,28 +100,92 @@ async fn handle_request(
     state: Arc<ServerState>,
     req: Request<hyper::body::Incoming>,
     caller: String,
+    transport: TransportKind,
 ) -> Result<Response<RespBody>, std::convert::Infallible> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
     let headers = req.headers().clone();
 
-    // Block cross-origin browser requests on TCP (matches Rex / native-header safety)
+    // Block cross-origin browser requests on all network transports
     if headers.contains_key("origin") || headers.contains_key("upgrade") {
         return Ok(err_resp(StatusCode::FORBIDDEN, "browser/upgrade requests rejected"));
     }
 
-    let body_bytes = match req.into_body().collect().await {
+    // Enforce native client header on remote TCP / Tailscale Serve listeners (prevents CSRF / DNS rebinding)
+    if transport != TransportKind::LocalUnix {
+        if headers.get(NATIVE_HEADER).and_then(|v| v.to_str().ok()) != Some("1") {
+            return Ok(err_resp(
+                StatusCode::BAD_REQUEST,
+                "missing x-world-native: 1 header (use the world CLI)",
+            ));
+        }
+    }
+
+    // On Tailscale Serve Unix socket (Rex tailnet-serve:// pattern), authenticate via Tailscale-User-Login header!
+    let effective_caller = if transport == TransportKind::TailscaleServeUnix {
+        let login = headers
+            .get("tailscale-user-login")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let Some(login) = login else {
+            return Ok(err_resp(
+                StatusCode::FORBIDDEN,
+                "missing Tailscale-User-Login identity header (socket accepts only Tailscale Serve traffic)",
+            ));
+        };
+        if state.auth_policy == AuthPolicy::OwnerOnly {
+            let owner = state
+                .ts
+                .read()
+                .ok()
+                .and_then(|g| g.self_id.as_ref().map(|s| s.login_name.clone()))
+                .unwrap_or_default();
+            if owner.is_empty() || !login.eq_ignore_ascii_case(&owner) {
+                return Ok(err_resp(
+                    StatusCode::FORBIDDEN,
+                    format!(
+                        "Tailscale caller {login} is not the node owner ({owner}); start with --tailscale-allow-members to admit other tailnet users"
+                    ),
+                ));
+            }
+        }
+        format!("{login} (tailscale-serve)")
+    } else {
+        caller
+    };
+
+    // Bounded body read (2 MiB max) so malformed/huge payloads cannot OOM the daemon
+    let body_bytes = match Limited::new(req.into_body(), MAX_BODY_BYTES).collect().await {
         Ok(b) => b.to_bytes(),
-        Err(e) => return Ok(err_resp(StatusCode::BAD_REQUEST, format!("body read failed: {e}"))),
+        Err(e) => {
+            let msg = format!("{e}");
+            let code = if msg.contains("length limit") {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            return Ok(err_resp(code, format!("body read failed: {msg}")));
+        }
     };
 
-    // Serialize desktop actions cleanly without ever dropping connections
-    let _permit = match state.exec_lock.clone().acquire_owned().await {
-        Ok(p) => p,
-        Err(_) => return Ok(err_resp(StatusCode::SERVICE_UNAVAILABLE, "server shutting down")),
+    // Only serialize mutating desktop endpoints; read-only probes (/status, /health, /windows, /see)
+    // stay instant even while a 30s Wait/Sleep batch is executing!
+    let needs_lock = matches!(
+        (&method, path.as_str()),
+        (&Method::POST, "/run" | "/focus" | "/open")
+    );
+    let _permit = if needs_lock {
+        match state.exec_lock.clone().acquire_owned().await {
+            Ok(p) => Some(p),
+            Err(_) => return Ok(err_resp(StatusCode::SERVICE_UNAVAILABLE, "server shutting down")),
+        }
+    } else {
+        None
     };
+    let _active_indicator = needs_lock.then(ActiveHudGuard::enter);
 
-    let res = dispatch(state, method, &path, body_bytes, caller).await;
+    let res = dispatch(state, method, &path, body_bytes, effective_caller).await;
     Ok(match res {
         Ok(r) => r,
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
@@ -109,6 +203,20 @@ async fn dispatch(
     match (method, path) {
         (Method::GET, "/status" | "/health") => {
             let st = tokio::task::spawn_blocking(move || driver.status()).await??;
+            let (ts_dns, ts_ip, ts_mode, ts_url, ts_auth_url) = state
+                .ts
+                .read()
+                .map(|g| {
+                    (
+                        g.self_id.as_ref().map(|s| s.dns_name.clone()),
+                        g.self_id.as_ref().map(|s| s.ip.to_string()),
+                        g.mode.clone(),
+                        g.url.clone(),
+                        g.auth_url.clone(),
+                    )
+                })
+                .unwrap_or((None, None, None, None, None));
+            let auth_mode = ts_mode.as_ref().map(|_| state.auth_policy.label().to_string());
             Ok(json_resp(
                 StatusCode::OK,
                 &StatusResponse {
@@ -120,9 +228,12 @@ async fn dispatch(
                     screen_recording: st.screen_recording,
                     accessibility: st.accessibility,
                     pid: std::process::id(),
-                    tailscale_dns: state.ts_self.as_ref().map(|s| s.dns_name.clone()),
-                    tailscale_ip: state.ts_self.as_ref().map(|s| s.ip.to_string()),
-                    auth_mode: state.ts_self.as_ref().map(|_| state.auth_policy.label().to_string()),
+                    tailscale_dns: ts_dns,
+                    tailscale_ip: ts_ip,
+                    tailscale_mode: ts_mode,
+                    tailscale_url: ts_url,
+                    tailscale_auth_url: ts_auth_url,
+                    auth_mode,
                     caller: Some(caller),
                 },
             ))
@@ -184,28 +295,52 @@ async fn dispatch(
         }
         (Method::POST, "/open") => {
             let req: OpenRequest = serde_json::from_slice(&body).context("invalid OpenRequest")?;
-            let note = tokio::task::spawn_blocking(move || driver.open(&req.target)).await??;
-            Ok(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "note": note })))
+            let resp = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+                let note = driver.open(&req.target)?;
+                if let Some(ref wait_q) = req.wait {
+                    let matched = wait_for_window(&*driver, wait_q, req.timeout_ms)?;
+                    return Ok(serde_json::json!({
+                        "ok": true,
+                        "note": format!("{note} (matched {matched:?})"),
+                        "matched_window": matched,
+                    }));
+                }
+                Ok(serde_json::json!({ "ok": true, "note": note }))
+            })
+            .await??;
+            Ok(json_resp(StatusCode::OK, &resp))
         }
         (Method::POST, "/ax") => {
             let req: AxRequest = if body.is_empty() {
-                AxRequest { query: None, press: None }
+                AxRequest { query: None, press: None, window: None }
             } else {
                 serde_json::from_slice(&body).context("invalid AxRequest")?
             };
+            let _press_permit = if req.press.is_some() {
+                Some(
+                    state
+                        .exec_lock
+                        .clone()
+                        .acquire_owned()
+                        .await
+                        .map_err(|_| anyhow!("server shutting down"))?,
+                )
+            } else {
+                None
+            };
             let resp = tokio::task::spawn_blocking(move || -> Result<AxResponse> {
                 if let Some(ref pid) = req.press {
-                    let pressed = driver.ax_press(pid)?;
+                    let pressed = driver.ax_press(pid, req.window)?;
                     let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
                     return Ok(AxResponse {
                         ok: pressed,
                         active,
                         pressed: Some(pressed),
                         controls: Vec::new(),
-                        note: if pressed { None } else { Some(format!("control {pid} not found in focused window")) },
+                        note: if pressed { None } else { Some(format!("control {pid} not found")) },
                     });
                 }
-                let (active, controls, note) = driver.ax_controls(req.query.as_deref())?;
+                let (active, controls, note) = driver.ax_controls(req.query.as_deref(), req.window)?;
                 Ok(AxResponse { ok: true, active, pressed: None, controls, note })
             })
             .await??;
@@ -213,7 +348,7 @@ async fn dispatch(
         }
         (Method::POST, "/run") => {
             let req: RunRequest = serde_json::from_slice(&body).context("invalid RunRequest")?;
-            ensure!(!req.steps.is_empty() && req.steps.len() <= 128, "steps must be 1..=128");
+            ensure!(!req.steps.is_empty() && req.steps.len() <= 256, "steps must be 1..=256");
             let resp = tokio::task::spawn_blocking(move || execute_run(&*driver, req)).await??;
             Ok(json_resp(StatusCode::OK, &resp))
         }
@@ -231,12 +366,151 @@ fn step_name(s: &Step) -> &'static str {
         Step::KeyHold { .. } => "key_hold",
         Step::Type { .. } => "type",
         Step::Paste { .. } => "paste",
+        Step::PasteLines { .. } => "paste_lines",
         Step::Open { .. } => "open",
         Step::Focus { .. } => "focus",
         Step::Press { .. } => "press",
+        Step::Expect { .. } => "expect",
         Step::Sleep { .. } => "sleep",
+        Step::Settle { .. } => "settle",
         Step::Wait { .. } => "wait",
     }
+}
+
+fn is_input_step(s: &Step) -> bool {
+    matches!(
+        s,
+        Step::Click { .. }
+            | Step::Move { .. }
+            | Step::Drag { .. }
+            | Step::Scroll { .. }
+            | Step::Key { .. }
+            | Step::KeyHold { .. }
+            | Step::Type { .. }
+            | Step::Paste { .. }
+            | Step::PasteLines { .. }
+            | Step::Press { .. }
+    )
+}
+
+fn check_focus_guard(
+    driver: &dyn DesktopDriver,
+    expect_window: Option<&str>,
+    expect_app: Option<&str>,
+) -> Result<()> {
+    if expect_window.is_none() && expect_app.is_none() {
+        return Ok(());
+    }
+    let (active, _) = driver.windows()?;
+    let Some(a) = active else {
+        bail!("focus_changed: no active window");
+    };
+    if let Some(w) = expect_window {
+        let lc = w.to_ascii_lowercase();
+        if !a.title.to_ascii_lowercase().contains(&lc) && !a.app.to_ascii_lowercase().contains(&lc) {
+            bail!(
+                "focus_changed: expected window matching {:?}, got {:?} ({})",
+                w,
+                a.title,
+                a.app
+            );
+        }
+    }
+    if let Some(app) = expect_app {
+        let lc = app.to_ascii_lowercase();
+        if !a.app.to_ascii_lowercase().contains(&lc) {
+            bail!(
+                "focus_changed: expected app matching {:?}, got {} ({:?})",
+                app,
+                a.app,
+                a.title
+            );
+        }
+    }
+    Ok(())
+}
+
+fn check_human_yield(driver: &dyn DesktopDriver, threshold_ms: Option<u64>) -> Result<()> {
+    let Some(thresh) = threshold_ms else {
+        return Ok(());
+    };
+    if let Some(p) = driver.pointer() {
+        if p.buttons_down {
+            bail!("human_yielded: mouse button is currently held down");
+        }
+        if let Some(idle) = p.hid_idle_ms {
+            if idle < thresh {
+                bail!("human_yielded: human input active ({idle}ms < {thresh}ms threshold)");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn wait_for_window(driver: &dyn DesktopDriver, needle: &str, timeout_ms: u64) -> Result<String> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(50, 30_000));
+    let lc = needle.to_ascii_lowercase();
+    while Instant::now() < deadline {
+        if let Ok((active, wins)) = driver.windows() {
+            if let Some(a) = active {
+                if a.title.to_ascii_lowercase().contains(&lc) || a.app.to_ascii_lowercase().contains(&lc) {
+                    return Ok(a.title);
+                }
+            }
+            if let Some(w) = wins
+                .into_iter()
+                .find(|w| w.title.to_ascii_lowercase().contains(&lc) || w.app.to_ascii_lowercase().contains(&lc))
+            {
+                return Ok(w.title);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    Err(anyhow!("timed out waiting for window matching {needle:?}"))
+}
+
+fn wait_for_ax(driver: &dyn DesktopDriver, needle: &str, timeout_ms: u64) -> Result<ControlInfo> {
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(50, 30_000));
+    while Instant::now() < deadline {
+        if let Ok((_, ctrls, _)) = driver.ax_controls(Some(needle), None) {
+            if let Some(c) = ctrls.into_iter().find(|c| c.enabled) {
+                return Ok(c);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    Err(anyhow!("timed out waiting for AX control matching {needle:?}"))
+}
+
+fn settle_visual(driver: &dyn DesktopDriver, max_ms: u64) -> u64 {
+    if max_ms == 0 {
+        return 0;
+    }
+    let settle_start = Instant::now();
+    let cap = Duration::from_millis(max_ms.min(3000));
+    if let Ok(Some(mut prev)) = driver.sample_luma() {
+        let mut quiet = 0u8;
+        while settle_start.elapsed() < cap {
+            std::thread::sleep(Duration::from_millis(35));
+            if let Ok(Some(curr)) = driver.sample_luma() {
+                let d = prev.diff(&curr);
+                prev = curr;
+                if d < 0.35 {
+                    quiet += 1;
+                    if quiet >= 2 {
+                        break;
+                    }
+                } else {
+                    quiet = 0;
+                }
+            } else {
+                break;
+            }
+        }
+    } else {
+        std::thread::sleep(Duration::from_millis(max_ms.min(200)));
+    }
+    settle_start.elapsed().as_millis() as u64
 }
 
 fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunResponse> {
@@ -246,68 +520,122 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
 
     for (index, step) in req.steps.iter().enumerate() {
         let op = step_name(step).to_string();
-        let outcome: Result<Option<String>> = match step {
-            Step::Click { x, y, button, clicks, modifiers } => {
-                driver.click(*x, *y, *button, *clicks, modifiers).map(|()| None)
-            }
-            Step::Move { x, y, instant } => driver.move_cursor(*x, *y, *instant).map(|()| None),
-            Step::Drag { x1, y1, x2, y2, button, ms, modifiers } => {
-                driver.drag(*x1, *y1, *x2, *y2, *button, *ms, modifiers).map(|()| None)
-            }
-            Step::Scroll { x, y, dx, dy, modifiers } => {
-                driver.scroll(*x, *y, *dx, *dy, modifiers).map(|()| None)
-            }
-            Step::Key { combo, count } => driver.key(combo, *count).map(|()| None),
-            Step::KeyHold { key, ms } => driver.key_hold(key, *ms).map(|()| None),
-            Step::Type { text, enter } => driver.type_text(text, *enter).map(|()| None),
-            Step::Paste { text, enter } => driver.paste_text(text, *enter).map(|()| None),
-            Step::Open { target } => driver.open(target).map(Some),
-            Step::Focus { id, query } => driver.focus(*id, query.as_deref()).map(|w| {
-                w.map(|info| format!("focused {} ({})", info.title, info.id))
-            }),
-            Step::Press { id } => {
-                let ok = driver.ax_press(id)?;
-                ensure!(ok, "AX control {id} not found");
-                Ok(Some(format!("pressed {id}")))
-            }
-            Step::Sleep { ms } => {
-                std::thread::sleep(Duration::from_millis((*ms).min(15_000)));
-                Ok(None)
-            }
-            Step::Wait { window, timeout_ms } => {
-                let deadline = Instant::now() + Duration::from_millis((*timeout_ms).clamp(50, 30_000));
-                if let Some(needle) = window {
-                    let lc = needle.to_ascii_lowercase();
-                    let mut matched = None;
-                    while Instant::now() < deadline {
-                        if let Ok((active, wins)) = driver.windows() {
-                            if let Some(a) = active {
-                                if a.title.to_ascii_lowercase().contains(&lc)
-                                    || a.app.to_ascii_lowercase().contains(&lc)
-                                {
-                                    matched = Some(a.title);
-                                    break;
-                                }
-                            }
-                            if let Some(w) = wins.into_iter().find(|w| {
-                                w.title.to_ascii_lowercase().contains(&lc)
-                                    || w.app.to_ascii_lowercase().contains(&lc)
-                            }) {
-                                matched = Some(w.title);
-                                break;
-                            }
+
+        let precheck: Result<()> = if is_input_step(step) {
+            check_human_yield(driver, req.yield_human_ms)
+                .and_then(|()| check_focus_guard(driver, req.expect_window.as_deref(), req.expect_app.as_deref()))
+        } else {
+            Ok(())
+        };
+
+        let outcome: Result<Option<String>> = match precheck {
+            Err(e) => Err(e),
+            Ok(()) => match step {
+                Step::Click { x, y, button, clicks, count, gap_ms, modifiers } => {
+                    let n = (*count).clamp(1, 50);
+                    let mut out = Ok(None);
+                    for i in 0..n {
+                        if let Err(e) = driver.click(*x, *y, *button, *clicks, modifiers) {
+                            out = Err(e);
+                            break;
                         }
-                        std::thread::sleep(Duration::from_millis(80));
+                        if i + 1 < n && *gap_ms > 0 {
+                            std::thread::sleep(Duration::from_millis((*gap_ms).min(2000)));
+                        }
                     }
-                    match matched {
-                        Some(title) => Ok(Some(format!("matched {title:?}"))),
-                        None => Err(anyhow!("timed out waiting for window matching {needle:?}")),
+                    out
+                }
+                Step::Move { x, y, instant } => driver.move_cursor(*x, *y, *instant).map(|()| None),
+                Step::Drag { x1, y1, x2, y2, button, ms, count, gap_ms, modifiers } => {
+                    let n = (*count).clamp(1, 20);
+                    let mut out = Ok(None);
+                    for i in 0..n {
+                        if let Err(e) = driver.drag(*x1, *y1, *x2, *y2, *button, *ms, modifiers) {
+                            out = Err(e);
+                            break;
+                        }
+                        if i + 1 < n && *gap_ms > 0 {
+                            std::thread::sleep(Duration::from_millis((*gap_ms).min(2000)));
+                        }
                     }
-                } else {
-                    std::thread::sleep(Duration::from_millis((*timeout_ms).min(5_000)));
+                    out
+                }
+                Step::Scroll { x, y, dx, dy, modifiers } => {
+                    driver.scroll(*x, *y, *dx, *dy, modifiers).map(|()| None)
+                }
+                Step::Key { combo, count } => driver.key(combo, *count).map(|()| None),
+                Step::KeyHold { key, ms } => driver.key_hold(key, *ms).map(|()| None),
+                Step::Type { text, enter } => driver.type_text(text, *enter).map(|()| None),
+                Step::Paste { text, enter } => driver.paste_text(text, *enter).map(|()| None),
+                Step::PasteLines { lines, enter, gap_ms } => {
+                    ensure!(!lines.is_empty() && lines.len() <= 64, "paste_lines needs 1..=64 items");
+                    let mut out = Ok(Some(format!("pasted {} lines", lines.len())));
+                    for (i, line) in lines.iter().enumerate() {
+                        if let Err(e) = driver.paste_text(line, *enter) {
+                            out = Err(e);
+                            break;
+                        }
+                        if i + 1 < lines.len() && *gap_ms > 0 {
+                            std::thread::sleep(Duration::from_millis((*gap_ms).min(2000)));
+                        }
+                    }
+                    out
+                }
+                Step::Open { target, wait, timeout_ms } => {
+                    let note = driver.open(target)?;
+                    if let Some(w) = wait {
+                        let matched = wait_for_window(driver, w, *timeout_ms)?;
+                        Ok(Some(format!("{note} (matched {matched:?})")))
+                    } else {
+                        Ok(Some(note))
+                    }
+                }
+                Step::Focus { id, query } => driver.focus(*id, query.as_deref()).map(|w| {
+                    w.map(|info| format!("focused {} ({})", info.title, info.id))
+                }),
+                Step::Press { id, query, window } => {
+                    if let Some(exact_id) = id {
+                        let ok = driver.ax_press(exact_id, *window)?;
+                        ensure!(ok, "AX control {exact_id} not found");
+                        Ok(Some(format!("pressed {exact_id}")))
+                    } else if let Some(q) = query {
+                        let (_, ctrls, _) = driver.ax_controls(Some(q), *window)?;
+                        let target = ctrls
+                            .into_iter()
+                            .find(|c| c.enabled)
+                            .ok_or_else(|| anyhow!("no enabled AX control matching {q:?}"))?;
+                        let ok = driver.ax_press(&target.id, *window)?;
+                        ensure!(ok, "AXPress failed for {} ({})", target.name, target.id);
+                        Ok(Some(format!("pressed {:?} ({})", target.name, target.id)))
+                    } else {
+                        bail!("press step requires either 'id' or 'query'")
+                    }
+                }
+                Step::Expect { window, app } => {
+                    check_focus_guard(driver, window.as_deref(), app.as_deref())?;
+                    Ok(Some("focus verified".into()))
+                }
+                Step::Sleep { ms } => {
+                    std::thread::sleep(Duration::from_millis((*ms).min(15_000)));
                     Ok(None)
                 }
-            }
+                Step::Settle { max_ms } => {
+                    let ms = settle_visual(driver, *max_ms);
+                    Ok(Some(format!("settled in {ms}ms")))
+                }
+                Step::Wait { window, ax, timeout_ms } => {
+                    if let Some(needle) = window {
+                        let title = wait_for_window(driver, needle, *timeout_ms)?;
+                        Ok(Some(format!("matched window {title:?}")))
+                    } else if let Some(needle) = ax {
+                        let ctrl = wait_for_ax(driver, needle, *timeout_ms)?;
+                        Ok(Some(format!("matched ax {:?} ({})", ctrl.name, ctrl.id)))
+                    } else {
+                        std::thread::sleep(Duration::from_millis((*timeout_ms).min(5_000)));
+                        Ok(None)
+                    }
+                }
+            },
         };
 
         match outcome {
@@ -315,45 +643,19 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
             Err(e) => {
                 all_ok = false;
                 results.push(StepResult { index, op, ok: false, note: None, error: Some(format!("{e:#}")) });
-                break;
-            }
-        }
-    }
-
-    // Event-driven visual settle (never wastes fixed 850ms if pixels already settled!)
-    let settle_start = Instant::now();
-    if req.settle_ms > 0 {
-        let cap = Duration::from_millis(req.settle_ms.min(3000));
-        if let Ok(Some(mut prev)) = driver.sample_luma() {
-            let mut quiet = 0u8;
-            while settle_start.elapsed() < cap {
-                std::thread::sleep(Duration::from_millis(35));
-                if let Ok(Some(curr)) = driver.sample_luma() {
-                    let d = prev.diff(&curr);
-                    prev = curr;
-                    if d < 0.35 {
-                        quiet += 1;
-                        if quiet >= 2 {
-                            break;
-                        }
-                    } else {
-                        quiet = 0;
-                    }
-                } else {
+                if !req.continue_on_error {
                     break;
                 }
             }
-        } else {
-            std::thread::sleep(Duration::from_millis(req.settle_ms.min(200)));
         }
     }
-    let settled_ms = if req.settle_ms > 0 { settle_start.elapsed().as_millis() as u64 } else { 0 };
 
+    let settled_ms = settle_visual(driver, req.settle_ms);
     let st = driver.status()?;
     let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
     let pointer = driver.pointer();
     let (jpeg_b64, image_size) = if req.see {
-        match driver.capture(req.max_width, req.quality, None) {
+        match driver.capture(req.max_width, req.quality, req.region) {
             Ok(c) => (Some(B64.encode(&c.bytes)), Some((c.width, c.height))),
             Err(_) => (None, None),
         }
@@ -384,22 +686,142 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         AuthPolicy::OwnerOnly
     };
 
-    let ts_self = if opts.tailscale {
-        let (me, _) = tailscale::status(true)
-            .await
-            .context("Tailscale is required for --tailscale (start Tailscale and sign in)")?;
-        Some(me)
+    // Determine effective Tailscale mode when --tailscale is requested:
+    // - Auto: if tailscaled binary is available on this machine, launch dedicated world-<devicename> userspace node;
+    //         otherwise use the machine's existing Tailscale daemon (zero extra login, works with Mac App Store Tailscale!).
+    let effective_ts_mode = if opts.tailscale {
+        match opts.tailscale_mode {
+            TailscaleMode::Auto => {
+                if tailscale::find_tailscaled_bin().is_some() {
+                    TailscaleMode::Node
+                } else {
+                    TailscaleMode::Host
+                }
+            }
+            explicit => explicit,
+        }
     } else {
-        None
+        TailscaleMode::Host
     };
+
+    let mut ts_self: Option<SelfIdentity> = None;
+    let mut ts_mode_label: Option<String> = None;
+    let mut ts_url: Option<String> = None;
+    let mut ts_auth_url: Option<String> = None;
+    let mut managed_node: Option<ManagedNode> = None;
+    let mut serve_listener: Option<(UnixListener, PathBuf)> = None;
+    let mut tcp_listener: Option<TcpListener> = None;
+
+    if opts.tailscale {
+        match effective_ts_mode {
+            TailscaleMode::Node => {
+                let desired_name = match opts.tailscale_hostname.as_deref() {
+                    Some(custom) => tailscale::sanitize_dns_label(custom)?,
+                    None => tailscale::default_world_hostname(&hostname),
+                };
+                let serve_sock = config::runtime_dir().join("serve.sock");
+                if let Some(parent) = serve_sock.parent() {
+                    config::ensure_private_dir(parent)?;
+                }
+                if serve_sock.exists() {
+                    let _ = std::fs::remove_file(&serve_sock);
+                }
+                let s_listener = UnixListener::bind(&serve_sock)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&serve_sock, std::fs::Permissions::from_mode(0o600));
+                }
+                serve_listener = Some((s_listener, serve_sock.clone()));
+
+                let node = tailscale::start_managed_node(
+                    &desired_name,
+                    &config::state_dir(),
+                    &serve_sock,
+                    opts.port,
+                    opts.tailscale_auth_key.as_deref(),
+                )
+                .await?;
+                ts_self = node.identity.clone();
+                ts_url = node.serve_url.clone();
+                ts_auth_url = node.auth_url.clone();
+                ts_mode_label = Some(format!("node ({})", node.hostname));
+                managed_node = Some(node);
+            }
+            TailscaleMode::Serve => {
+                let (me, _) = tailscale::status(true)
+                    .await
+                    .context("Tailscale is required for --tailscale-mode serve")?;
+                let serve_sock = config::runtime_dir().join("serve.sock");
+                if let Some(parent) = serve_sock.parent() {
+                    config::ensure_private_dir(parent)?;
+                }
+                if serve_sock.exists() {
+                    let _ = std::fs::remove_file(&serve_sock);
+                }
+                let s_listener = UnixListener::bind(&serve_sock)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&serve_sock, std::fs::Permissions::from_mode(0o660));
+                }
+                let url = tailscale::configure_host_serve(&serve_sock, opts.port).await?;
+                serve_listener = Some((s_listener, serve_sock));
+                ts_self = Some(me);
+                ts_url = Some(url);
+                ts_mode_label = Some("tailnet-serve".to_string());
+            }
+            TailscaleMode::Host | TailscaleMode::Auto => {
+                let (me, _) = tailscale::status(true)
+                    .await
+                    .context("Tailscale is required for --tailscale (start Tailscale and sign in)")?;
+                let bind_addr = SocketAddr::new(IpAddr::V4(me.ip), opts.port);
+                let l = TcpListener::bind(bind_addr)
+                    .await
+                    .with_context(|| format!("failed to bind Tailscale listener on {bind_addr}"))?;
+                ts_url = Some(format!("tailnet://{}:{}", me.dns_name, opts.port));
+                ts_self = Some(me);
+                ts_mode_label = Some("host-tailnet".to_string());
+                tcp_listener = Some(l);
+            }
+        }
+    }
 
     let state = Arc::new(ServerState {
         driver,
         exec_lock: Arc::new(Semaphore::new(1)),
         hostname: hostname.clone(),
-        ts_self: ts_self.clone(),
+        ts: std::sync::RwLock::new(TsRuntime {
+            self_id: ts_self.clone(),
+            mode: ts_mode_label.clone(),
+            url: ts_url.clone(),
+            auth_url: ts_auth_url.clone(),
+        }),
         auth_policy,
     });
+
+    let login_watcher = if let Some(ref node) = managed_node {
+        if node.identity.is_none() {
+            let watch_state = state.clone();
+            let ts_sock = node.sock_path.clone();
+            let serve_sock = config::runtime_dir().join("serve.sock");
+            let port = opts.port;
+            Some(tokio::spawn(async move {
+                if let Some((me, url)) = tailscale::complete_managed_node_login(&ts_sock, &serve_sock, port).await {
+                    eprintln!("  tailscale: signed in & ready -> {url} ({})", me.ip);
+                    if let Ok(mut g) = watch_state.ts.write() {
+                        g.self_id = Some(me);
+                        g.url = Some(url);
+                        g.auth_url = None;
+                    }
+                }
+            }))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     // Write PID file
     let pid_path = config::default_pid_path();
@@ -426,25 +848,15 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
 
     eprintln!("world server v{} listening:", env!("CARGO_PKG_VERSION"));
     eprintln!("  local:     unix://{}", sock_path.display());
+    if let Some(ref mode) = ts_mode_label {
+        if let Some(ref me) = ts_self {
+            let url = ts_url.as_deref().unwrap_or(&me.dns_name);
+            eprintln!("  tailscale: {url} [{mode}, auth={}]", auth_policy.label());
+        } else if let Some(ref auth_url) = ts_auth_url {
+            eprintln!("  tailscale: sign in required [{mode}] -> {auth_url}");
+        }
+    }
 
-    // 2. Optional Tailscale listener (binds strictly to this device's 100.x Tailscale IP!)
-    let tcp_listener = if let Some(ref me) = ts_self {
-        let bind_addr = SocketAddr::new(IpAddr::V4(me.ip), opts.port);
-        let l = TcpListener::bind(bind_addr)
-            .await
-            .with_context(|| format!("failed to bind Tailscale listener on {bind_addr}"))?;
-        eprintln!(
-            "  tailscale: tailnet://{}:{} ({})",
-            me.dns_name,
-            opts.port,
-            auth_policy.label()
-        );
-        Some(l)
-    } else {
-        None
-    };
-
-    // Print permission summary upfront on macOS
     if let Ok(st) = state.driver.status() {
         eprintln!(
             "  desktop:   {} {}x{} (screen_recording={}, accessibility={})",
@@ -452,7 +864,6 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         );
     }
 
-    // Spawn Unix accept loop
     let unix_state = state.clone();
     let unix_task = tokio::spawn(async move {
         loop {
@@ -463,14 +874,38 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
             tokio::spawn(async move {
                 let io = TokioIo::new(stream);
                 let svc = service_fn(move |req| {
-                    handle_request(st.clone(), req, "local-unix".to_string())
+                    handle_request(st.clone(), req, "local-unix".to_string(), TransportKind::LocalUnix)
                 });
                 let _ = http1::Builder::new().serve_connection(io, svc).await;
             });
         }
     });
 
-    // Optional Tailscale accept loop
+    let serve_sock_to_clean = serve_listener.as_ref().map(|(_, p)| p.clone());
+    let serve_task = serve_listener.map(|(listener, _)| {
+        let serve_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let st = serve_state.clone();
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(move |req| {
+                        handle_request(
+                            st.clone(),
+                            req,
+                            "tailscale-serve".to_string(),
+                            TransportKind::TailscaleServeUnix,
+                        )
+                    });
+                    let _ = http1::Builder::new().serve_connection(io, svc).await;
+                });
+            }
+        })
+    });
+
     let tcp_task = tcp_listener.map(|listener| {
         let tcp_state = state.clone();
         tokio::spawn(async move {
@@ -480,13 +915,13 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                 };
                 let st = tcp_state.clone();
                 tokio::spawn(async move {
-                    let Some(ref me) = st.ts_self else { return };
-                    match tailscale::authorize_peer(peer_addr, me, st.auth_policy).await {
+                    let Some(me) = st.ts.read().ok().and_then(|g| g.self_id.clone()) else { return };
+                    match tailscale::authorize_peer(peer_addr, &me, st.auth_policy, None).await {
                         Ok(caller) => {
                             let label = format!("{} ({})", caller.login_name, caller.node_name);
                             let io = TokioIo::new(stream);
                             let svc = service_fn(move |req| {
-                                handle_request(st.clone(), req, label.clone())
+                                handle_request(st.clone(), req, label.clone(), TransportKind::TailscaleTcp)
                             });
                             let _ = http1::Builder::new().serve_connection(io, svc).await;
                         }
@@ -499,7 +934,6 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         })
     });
 
-    // Graceful shutdown on Ctrl+C / SIGTERM
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
@@ -515,8 +949,18 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
     }
 
     unix_task.abort();
+    if let Some(t) = login_watcher {
+        t.abort();
+    }
+    if let Some(t) = serve_task {
+        t.abort();
+    }
     if let Some(t) = tcp_task {
         t.abort();
+    }
+    drop(managed_node);
+    if let Some(p) = serve_sock_to_clean {
+        let _ = std::fs::remove_file(p);
     }
     let _ = std::fs::remove_file(&sock_path);
     let _ = std::fs::remove_file(&pid_path);
@@ -524,9 +968,8 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
 }
 
 /// Start detached background server (like `rex server start`).
-pub async fn start_background(tailscale: bool, port: u16, allow_members: bool, display: Option<String>) -> Result<PathBuf> {
-    let sock = config::default_socket_path();
-    // Already running?
+pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
+    let sock = opts.socket.unwrap_or_else(config::default_socket_path);
     if sock.exists() && crate::client::Client::local().status().await.is_ok() {
         return Ok(sock);
     }
@@ -544,15 +987,28 @@ pub async fn start_background(tailscale: bool, port: u16, allow_members: bool, d
 
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("server").arg("run");
-    if tailscale {
+    if opts.tailscale {
         cmd.arg("--tailscale");
-        cmd.arg("--port").arg(port.to_string());
+        cmd.arg("--port").arg(opts.port.to_string());
+        let mode_str = match opts.tailscale_mode {
+            TailscaleMode::Auto => "auto",
+            TailscaleMode::Host => "host",
+            TailscaleMode::Serve => "serve",
+            TailscaleMode::Node => "node",
+        };
+        cmd.arg("--tailscale-mode").arg(mode_str);
+        if let Some(ref hn) = opts.tailscale_hostname {
+            cmd.arg("--tailscale-hostname").arg(hn);
+        }
     }
-    if allow_members {
+    if opts.allow_members {
         cmd.arg("--tailscale-allow-members");
     }
-    if let Some(ref d) = display {
+    if let Some(ref d) = opts.display {
         cmd.arg("--display").arg(d);
+    }
+    if let Some(ref k) = opts.tailscale_auth_key {
+        cmd.env("WORLD_TS_AUTHKEY", k);
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::from(log_file))
@@ -569,14 +1025,14 @@ pub async fn start_background(tailscale: bool, port: u16, allow_members: bool, d
     }
     let _child = cmd.spawn().context("failed to spawn detached world server")?;
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(12);
     while Instant::now() < deadline {
         if crate::client::Client::local().status().await.is_ok() {
             return Ok(sock);
         }
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
     }
-    bail!("world server did not come up in 5s (check {})", log_path.display())
+    bail!("world server did not come up in 12s (check {})", log_path.display())
 }
 
 #[cfg(unix)]
@@ -600,7 +1056,7 @@ pub fn stop_background() -> Result<bool> {
         unsafe extern "C" {
             fn kill(pid: i32, sig: i32) -> i32;
         }
-        let rc = unsafe { kill(pid, 15) }; // SIGTERM
+        let rc = unsafe { kill(pid, 15) };
         if rc != 0 {
             let _ = std::fs::remove_file(&pid_path);
             return Ok(false);
@@ -617,9 +1073,21 @@ pub fn stop_background() -> Result<bool> {
 }
 
 /// Install a native login daemon (launchd LaunchAgent on macOS, systemd --user on Linux).
-pub fn install_service(tailscale: bool, port: u16, allow_members: bool) -> Result<String> {
+pub fn install_service(
+    tailscale: bool,
+    tailscale_mode: TailscaleMode,
+    tailscale_hostname: Option<&str>,
+    port: u16,
+    allow_members: bool,
+) -> Result<String> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let exe_str = exe.display().to_string();
+    let mode_str = match tailscale_mode {
+        TailscaleMode::Auto => "auto",
+        TailscaleMode::Host => "host",
+        TailscaleMode::Serve => "serve",
+        TailscaleMode::Node => "node",
+    };
 
     #[cfg(target_os = "macos")]
     {
@@ -638,34 +1106,39 @@ pub fn install_service(tailscale: bool, port: u16, allow_members: bool) -> Resul
         ];
         if tailscale {
             args.push("        <string>--tailscale</string>".to_string());
+            args.push("        <string>--tailscale-mode</string>".to_string());
+            args.push(format!("        <string>{mode_str}</string>"));
             args.push("        <string>--port</string>".to_string());
             args.push(format!("        <string>{port}</string>"));
+            if let Some(hn) = tailscale_hostname {
+                args.push("        <string>--tailscale-hostname</string>".to_string());
+                args.push(format!("        <string>{hn}</string>"));
+            }
         }
         if allow_members {
             args.push("        <string>--tailscale-allow-members</string>".to_string());
         }
         let plist = format!(
-r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>dev.world.server</string>
-    <key>ProgramArguments</key>
-    <array>
-{}
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>{}</string>
-    <key>StandardErrorPath</key>
-    <string>{}</string>
-</dict>
-</plist>
-"#,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n\
+<dict>\n\
+    <key>Label</key>\n\
+    <string>dev.world.server</string>\n\
+    <key>ProgramArguments</key>\n\
+    <array>\n\
+{}\n\
+    </array>\n\
+    <key>RunAtLoad</key>\n\
+    <true/>\n\
+    <key>KeepAlive</key>\n\
+    <true/>\n\
+    <key>StandardOutPath</key>\n\
+    <string>{}</string>\n\
+    <key>StandardErrorPath</key>\n\
+    <string>{}</string>\n\
+</dict>\n\
+</plist>\n",
             args.join("\n"),
             log_path.display(),
             log_path.display()
@@ -685,24 +1158,28 @@ r#"<?xml version="1.0" encoding="UTF-8"?>
         let unit_path = unit_dir.join("world.service");
         let mut flags = String::from("server run");
         if tailscale {
-            flags.push_str(&format!(" --tailscale --port {port}"));
+            flags.push_str(&format!(" --tailscale --tailscale-mode {mode_str} --port {port}"));
+            if let Some(hn) = tailscale_hostname {
+                flags.push_str(&format!(" --tailscale-hostname {hn}"));
+            }
         }
         if allow_members {
             flags.push_str(" --tailscale-allow-members");
         }
+        let mut env_lines = Vec::new();
+        if let Some(d) = std::env::var("DISPLAY").ok().filter(|s| !s.is_empty()) {
+            env_lines.push(format!("Environment=DISPLAY={d}"));
+        }
+        if let Some(xa) = std::env::var("XAUTHORITY").ok().filter(|s| !s.is_empty()) {
+            env_lines.push(format!("Environment=XAUTHORITY={xa}"));
+        }
+        let env_block = if env_lines.is_empty() {
+            String::new()
+        } else {
+            format!("{}\n", env_lines.join("\n"))
+        };
         let unit = format!(
-r#"[Unit]
-Description=World native desktop control server
-After=network-online.target
-
-[Service]
-ExecStart={exe_str} {flags}
-Restart=on-failure
-RestartSec=2
-
-[Install]
-WantedBy=default.target
-"#
+            "[Unit]\nDescription=World native desktop control server\nAfter=network-online.target graphical-session.target\nPartOf=graphical-session.target\n\n[Service]\n{env_block}ExecStart={exe_str} {flags}\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=graphical-session.target default.target\n"
         );
         std::fs::write(&unit_path, unit)?;
         let _ = std::process::Command::new("systemctl").args(["--user", "daemon-reload"]).status();

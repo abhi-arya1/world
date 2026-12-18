@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PORT: u16 = 47831;
 pub const NATIVE_HEADER: &str = "x-world-native";
+pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024; // 2 MiB safety cap
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rect {
@@ -73,6 +74,12 @@ pub struct StatusResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale_ip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailscale_auth_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller: Option<String>,
@@ -101,13 +108,8 @@ pub struct SeeRequest {
     pub windows: bool,
 }
 
-fn default_max_width() -> u32 {
-    1280
-}
-
-fn default_quality() -> u8 {
-    78
-}
+fn default_max_width() -> u32 { 1280 }
+fn default_quality() -> u8 { 78 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeeResponse {
@@ -138,6 +140,10 @@ pub struct FocusRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenRequest {
     pub target: String,
+    #[serde(default)]
+    pub wait: Option<String>,
+    #[serde(default = "default_wait_ms")]
+    pub timeout_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +152,9 @@ pub struct AxRequest {
     pub query: Option<String>,
     #[serde(default)]
     pub press: Option<String>,
+    /// Optional window ID to inspect/press in the background (macOS AXUIElementCreateApplication).
+    #[serde(default)]
+    pub window: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +180,11 @@ pub enum Step {
         button: u8,
         #[serde(default = "default_one")]
         clicks: u8,
+        /// Repeat the click action `count` times with `gap_ms` between repeats.
+        #[serde(default = "default_one")]
+        count: u8,
+        #[serde(default = "default_gap_ms")]
+        gap_ms: u64,
         #[serde(default)]
         modifiers: Vec<String>,
     },
@@ -189,6 +203,11 @@ pub enum Step {
         button: u8,
         #[serde(default = "default_drag_ms")]
         ms: u32,
+        /// Repeat the drag `count` times (e.g. multi-swipe 3D orbit or pan in one step).
+        #[serde(default = "default_one")]
+        count: u8,
+        #[serde(default = "default_drag_gap_ms")]
+        gap_ms: u64,
         #[serde(default)]
         modifiers: Vec<String>,
     },
@@ -221,8 +240,20 @@ pub enum Step {
         #[serde(default)]
         enter: bool,
     },
+    /// Paste a list of lines/items in sequence (e.g. equations, spreadsheet rows, form lines).
+    PasteLines {
+        lines: Vec<String>,
+        #[serde(default = "default_true")]
+        enter: bool,
+        #[serde(default = "default_line_gap_ms")]
+        gap_ms: u64,
+    },
     Open {
         target: String,
+        #[serde(default)]
+        wait: Option<String>,
+        #[serde(default = "default_wait_ms")]
+        timeout_ms: u64,
     },
     Focus {
         #[serde(default)]
@@ -230,32 +261,50 @@ pub enum Step {
         #[serde(default)]
         query: Option<String>,
     },
+    /// Press an Accessibility control by exact ID OR by name/role substring query.
     Press {
-        id: String,
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        query: Option<String>,
+        #[serde(default)]
+        window: Option<u32>,
+    },
+    /// Guard mid-batch: assert active window still matches `window` / `app` substring.
+    Expect {
+        #[serde(default)]
+        window: Option<String>,
+        #[serde(default)]
+        app: Option<String>,
     },
     Sleep {
         ms: u64,
     },
+    /// Wait for pixels to stabilize mid-batch (returns early as soon as screen settles).
+    Settle {
+        #[serde(default = "default_settle_ms")]
+        max_ms: u64,
+    },
+    /// Wait for a window matching `window` substring (or an AX control matching `ax` substring).
     Wait {
         #[serde(default)]
         window: Option<String>,
+        #[serde(default)]
+        ax: Option<String>,
         #[serde(default = "default_wait_ms")]
         timeout_ms: u64,
     },
 }
 
-fn default_left_button() -> u8 {
-    1
-}
-fn default_one() -> u8 {
-    1
-}
-fn default_drag_ms() -> u32 {
-    240
-}
-fn default_wait_ms() -> u64 {
-    5000
-}
+fn default_left_button() -> u8 { 1 }
+fn default_one() -> u8 { 1 }
+fn default_true() -> bool { true }
+fn default_gap_ms() -> u64 { 60 }
+fn default_drag_gap_ms() -> u64 { 120 }
+fn default_line_gap_ms() -> u64 { 70 }
+fn default_drag_ms() -> u32 { 240 }
+fn default_wait_ms() -> u64 { 5000 }
+fn default_settle_ms() -> u64 { 600 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRequest {
@@ -270,6 +319,21 @@ pub struct RunRequest {
     pub max_width: u32,
     #[serde(default = "default_quality")]
     pub quality: u8,
+    /// Optional crop region for the trailing `see` screenshot.
+    #[serde(default)]
+    pub region: Option<Rect>,
+    /// Optional focus guard: abort before input if active window title/app does not match.
+    #[serde(default)]
+    pub expect_window: Option<String>,
+    /// Optional focus guard: abort before input if active app does not match.
+    #[serde(default)]
+    pub expect_app: Option<String>,
+    /// Optional human-yield: abort before input if HID idle < threshold ms or mouse button held.
+    #[serde(default)]
+    pub yield_human_ms: Option<u64>,
+    /// Continue executing remaining steps even if a step errors (default: stop on first error).
+    #[serde(default)]
+    pub continue_on_error: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -4,8 +4,33 @@ use anyhow::Result;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub mod macos_hud;
 #[cfg(target_os = "linux")]
 mod linux;
+
+/// Notify the platform's visual presence indicator (macOS menu bar + cursor halo) when an agent starts/stops acting.
+pub fn set_agent_active(active: bool) {
+    #[cfg(target_os = "macos")]
+    macos_hud::set_active(active);
+    #[cfg(not(target_os = "macos"))]
+    let _ = active;
+}
+
+/// Run the server foreground loop on the platform's native main thread (AppKit loop on macOS, direct on Linux).
+pub fn run_with_ui<F>(server_fn: F) -> Result<()>
+where
+    F: FnOnce() -> Result<()> + Send + 'static,
+{
+    #[cfg(target_os = "macos")]
+    {
+        macos_hud::run_server_with_appkit(server_fn)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        server_fn()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CapturedJpeg {
@@ -35,6 +60,22 @@ impl LumaSample {
             .map(|(a, b)| u64::from(a.abs_diff(*b)))
             .sum();
         (sum as f32) / (self.luma.len() as f32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn luma_diff_exact_and_mismatch() {
+        let a = LumaSample { width: 2, height: 2, luma: vec![10, 20, 30, 40] };
+        let b = LumaSample { width: 2, height: 2, luma: vec![10, 20, 30, 40] };
+        let c = LumaSample { width: 2, height: 2, luma: vec![20, 30, 40, 50] };
+        let d = LumaSample { width: 1, height: 1, luma: vec![10] };
+        assert_eq!(a.diff(&b), 0.0);
+        assert!((a.diff(&c) - 10.0).abs() < 1e-4);
+        assert_eq!(a.diff(&d), 255.0);
     }
 }
 
@@ -71,6 +112,6 @@ pub trait DesktopDriver: Send + Sync {
     fn key_hold(&self, key: &str, ms: u64) -> Result<()>;
     fn type_text(&self, text: &str, enter: bool) -> Result<()>;
     fn paste_text(&self, text: &str, enter: bool) -> Result<()>;
-    fn ax_controls(&self, query: Option<&str>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)>;
-    fn ax_press(&self, id: &str) -> Result<bool>;
+    fn ax_controls(&self, query: Option<&str>, window_id: Option<u32>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)>;
+    fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool>;
 }

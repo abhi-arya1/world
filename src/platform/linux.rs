@@ -931,12 +931,12 @@ impl DesktopDriver for Platform {
         self.with_x11(|s| s.paste_text(text, enter))
     }
 
-    fn ax_controls(&self, _query: Option<&str>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)> {
+    fn ax_controls(&self, _query: Option<&str>, _window_id: Option<u32>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)> {
         let (active, _) = self.windows().unwrap_or((None, Vec::new()));
         Ok((active, Vec::new(), Some("Linux AT-SPI inspection not enabled in pure-Rust mode (use 'world see')".into())))
     }
 
-    fn ax_press(&self, _id: &str) -> Result<bool> {
+    fn ax_press(&self, _id: &str, _window_id: Option<u32>) -> Result<bool> {
         Ok(false)
     }
 }
