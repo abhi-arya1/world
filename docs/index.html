@@ -10,7 +10,7 @@
 		/>
 		<meta
 			name="description"
-			content="Pure-Rust, model-native computer-use CLI and daemon for macOS and Linux."
+			content="Fast computer-use CLI for macOS and Linux. Give AI agents the whole machine in one binary."
 		/>
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -274,10 +274,9 @@
 		</div>
 
 		<p>
-			A pure-Rust, model-native computer-use CLI and daemon for macOS and Linux.
-			One binary gives agents the whole machine — shell, direct file I/O,
-			clipboard, native accessibility trees, and single-round-trip batched GUI
-			control — locally or over Tailscale with zero extra runtimes.
+			A fast computer-use tool for macOS and Linux. One binary gives AI agents
+			the whole machine: shell commands, files, clipboard, UI controls, and
+			multi-step mouse and keyboard actions, locally or over Tailscale.
 		</p>
 
 		<blockquote>
@@ -289,15 +288,14 @@
 				guards, pure-Rust clipboard access, and automatic Chrome CDP fallback in
 				one binary.&rdquo;
 			</p>
-			<footer>— Devin</footer>
+			<footer>Devin</footer>
 		</blockquote>
 
 		<h2>Install</h2>
 		<p>
 			Installs <code>world</code> to <code>~/.local/bin/world</code> on macOS
-			(Apple Silicon &amp; Intel) and Linux (x86_64 &amp; arm64). Downloads a
-			prebuilt release binary when available, or builds from source via
-			<code>cargo</code>.
+			and Linux. Uses a prebuilt binary when available, or builds from source
+			with <code>cargo</code>.
 		</p>
 		<div class="code-block">
 			<pre>curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh</pre>
@@ -313,7 +311,7 @@
 		<p>On the Mac or Linux machine you want to control:</p>
 		<div class="code-block">
 			<pre>world server start --tailscale
-# optional: auto-start at login (LaunchAgent / systemd --user)
+# optional: start automatically at login
 world server install
 world server status</pre>
 			<button class="copy-btn" data-copy="world server start --tailscale">
@@ -336,33 +334,31 @@ world run --see --coord-space image \
 		<h2>Why World</h2>
 		<ul>
 			<li>
-				<strong>One binary, whole computer</strong> — combine deterministic
-				<code>sh</code>, <code>write</code>/<code>read</code>,
-				<code>push</code>/<code>pull</code>, and <code>clipboard</code> with
-				native GUI control over the same endpoint.
+				<strong>One tool for the whole computer.</strong> Mix shell commands,
+				file reads and writes, file transfers, and clipboard access with mouse
+				and keyboard control in the same workflow.
 			</li>
 			<li>
-				<strong>Fast batched GUI + image-space coords</strong> — send multi-step
-				UI sequences in one <code>world run</code> round-trip with
-				<code>--coord-space image</code> (click directly in screenshot pixels),
-				<code>--cursor</code> overlay, <code>expect_window</code> focus guards,
-				and automatic two-phase pixel-change settle.
+				<strong>Fast multi-step actions.</strong> Chain clicks, typing, and
+				shortcuts into a single <code>world run</code> call. Click directly
+				using screenshot coordinates, show a cursor marker, guard against the
+				wrong window taking focus, and wait automatically for the screen to
+				finish updating.
 			</li>
 			<li>
-				<strong>Built-in MCP server</strong> — run <code>world mcp</code> to
-				connect Devin, Claude Code, Codex, or Cursor over stdio with inline
-				screenshot returns in a single tool call.
+				<strong>Works out of the box with MCP.</strong> Run
+				<code>world mcp</code> to plug into Devin, Claude Code, Codex, or Cursor
+				with screenshots returned right inside the tool result.
 			</li>
 			<li>
-				<strong>Native accessibility on macOS &amp; Linux</strong> — queries
-				macOS AXUIElement and pure-Rust Linux AT-SPI2 over D-Bus for semantic
-				control lookup, coordinate hit-testing, and label-based clicks.
+				<strong>Reads native UI controls.</strong> Lists buttons, inputs, and
+				labels on macOS, Linux, and Chrome so agents can inspect and click
+				controls by name or ID instead of guessing pixels.
 			</li>
 			<li>
-				<strong>Tailscale-native auth</strong> — binds to your tailnet and
-				verifies every caller via <code>tailscaled</code> LocalAPI / CLI
-				<code>WhoIs</code> (owner-only by default). No API keys, no public
-				ports.
+				<strong>Private over Tailscale.</strong> Runs on your private Tailscale
+				network and only accepts commands from your own account. No API keys and
+				no open public ports.
 			</li>
 		</ul>
 
@@ -370,89 +366,87 @@ world run --see --coord-space image \
 		<table>
 			<tr>
 				<td><code>world status</code></td>
-				<td>Screen size, active window, open apps, cursor, permissions</td>
+				<td>Screen size, active window, open apps, cursor, and permissions</td>
 			</tr>
 			<tr>
 				<td><code>world see [-o file]</code></td>
-				<td>Screenshot (JPEG/PNG) + scale + active window + cursor</td>
+				<td>Take a screenshot with active window and cursor info</td>
 			</tr>
 			<tr>
 				<td><code>world windows</code></td>
-				<td>List visible windows with IDs, app, title, and bounds</td>
+				<td>List open windows with IDs, titles, and positions</td>
 			</tr>
 			<tr>
 				<td><code>world open &lt;target&gt;</code></td>
-				<td>Open a URL, file, or app with optional <code>--wait</code> &amp; <code>--see</code></td>
+				<td>Open a URL, file, or app, with optional <code>--wait</code> &amp; <code>--see</code></td>
 			</tr>
 			<tr>
 				<td><code>world focus &lt;id|query&gt;</code></td>
-				<td>Raise and verify the frontmost window</td>
+				<td>Bring a window to the front and verify it is focused</td>
 			</tr>
 			<tr>
 				<td><code>world ax [-q &lt;str&gt;]</code></td>
-				<td>Inspect AX / AT-SPI2 controls, hit-test <code>--at x,y</code>, or press by ID</td>
+				<td>List clickable UI controls, check <code>--at x,y</code>, or click by ID</td>
 			</tr>
 			<tr>
 				<td><code>world run --see</code></td>
-				<td>Run batched GUI steps (JSON or <code>-s</code> DSL) with <code>--coord-space image</code></td>
+				<td>Run a sequence of clicks, typing, and keys in one call</td>
 			</tr>
 			<tr>
 				<td><code>world mcp</code></td>
-				<td>Start the built-in stdio MCP server with inline screenshots</td>
+				<td>Start the built-in MCP server for AI agents</td>
 			</tr>
 			<tr>
 				<td><code>world sh &lt;cmd&gt;</code></td>
-				<td>Execute shell commands on the target machine</td>
+				<td>Run a shell command on the target machine</td>
 			</tr>
 			<tr>
 				<td><code>world write / read</code></td>
-				<td>Direct UTF-8 file I/O with zero shell escaping</td>
+				<td>Read or write text files without shell quoting issues</td>
 			</tr>
 			<tr>
 				<td><code>world push / pull</code></td>
-				<td>Transfer files up to 20 MiB to or from the target</td>
+				<td>Copy files (up to 20 MB) to or from the target machine</td>
 			</tr>
 			<tr>
 				<td><code>world clipboard</code></td>
-				<td>Read or write the target machine's system clipboard</td>
+				<td>Read or set the system clipboard</td>
 			</tr>
 			<tr>
 				<td><code>world hosts discover</code></td>
-				<td>Discover Tailscale peers running World and save aliases</td>
+				<td>Find other Tailscale machines running World and save shortcuts</td>
 			</tr>
 			<tr>
 				<td><code>world server install</code></td>
-				<td>Manage the daemon (<code>start|run|stop|status|install</code>)</td>
+				<td>Manage the background service (<code>start|run|stop|status|install</code>)</td>
 			</tr>
 			<tr>
 				<td><code>world skill</code></td>
-				<td>Print the built-in agent skill prompt</td>
+				<td>Print the agent usage guide</td>
 			</tr>
 		</table>
 
 		<h2>Agent Setup</h2>
 		<p class="muted">
-			Connect any MCP client (Devin, Claude Code, Codex, Cursor) via
-			<code>world mcp</code> for single-call inline screenshots and image-space
-			coordinates. Every CLI command also supports <code>--json</code> and
-			<code>-S &lt;host&gt;</code>, <code>world skill</code> prints the built-in
-			prompt, and
+			Connect Devin, Claude Code, Codex, or Cursor with <code>world mcp</code>
+			for screenshots and clicks in one tool call. Every CLI command also
+			supports <code>--json</code> and <code>-S &lt;host&gt;</code> to target a
+			saved machine, <code>world skill</code> prints the agent prompt, and
 			<a
 				class="inline"
 				href="https://github.com/abhi-arya1/world/blob/main/pi-extension/world.ts"
 				>pi-extension/world.ts</a
 			>
-			adds typed <code>tools.world.*</code> codemode tools in
+			adds <code>tools.world.*</code> in
 			<a class="inline" href="https://pi.dev">Pi</a>.
 		</p>
 
 		<h2>Security &amp; Permissions</h2>
 		<p class="muted">
-			On macOS, grant <strong>Screen Recording</strong> and
-			<strong>Accessibility</strong> in System Settings. On Linux, World talks
-			directly to X11 (<code>x11rb</code>) and AT-SPI2 (<code>zbus</code>).
-			Tailscale mode verifies caller identity via <code>WhoIs</code> so only
-			your own tailnet account can send commands.
+			On macOS, allow <strong>Screen Recording</strong> and
+			<strong>Accessibility</strong> in System Settings. On Linux, World works
+			directly with X11 and Chrome with no extra tools to install. In Tailscale
+			mode, only your own Tailscale account can send commands.
 		</p>
 
 		<script>
