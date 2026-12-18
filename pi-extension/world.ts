@@ -434,7 +434,7 @@ function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.6.1).
+const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.1.0).
 
 ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
 - status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
@@ -443,7 +443,7 @@ ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); ins
 - push({ local, remote, host? }) / pull({ remote, local?, host? }) — binary file transfer up to 20 MiB.
 - clipboard({ set?, host? }) — read (omit set) or write (set: "text") the system clipboard (instant GUI read-back after Ctrl/Cmd+C!).
 - windows({ host? }) — list all visible windows with IDs, app, title, bounds.
-- see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, windows?, host? }) — screenshot (default 1024px) + scale_x/scale_y + active + pointer + res.image.
+- see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, windows?, host? }) — screenshot (default 1024px) + scale_x/scale_y + active + pointer + res.image (save_as writes on the local caller machine; use world.push for remote hosts).
 - open({ target, wait?: string|boolean, app?, timeout_ms?, see?, save_as?, format?, max_width?, host? }) — open URL/file/app (URL wait:true waits smartly for browser).
 - focus({ target|id, see?, max_width?, host? }) — raise & verify frontmost window.
 - ax({ query?, press?, window?, at?: [x,y], host? }) — macOS AX & Linux AT-SPI2 controls with bounds, hit-test via at:[x,y], or press by ID.
@@ -699,7 +699,7 @@ export default function (pi: ExtensionAPI) {
       max_width: Type.Optional(Type.Integer({ minimum: 0, maximum: 3840, description: "Default 1024 (0 = native logical resolution)" })),
       quality: Type.Optional(Type.Integer({ minimum: 30, maximum: 95, description: "JPEG quality (default 78)" })),
       format: Type.Optional(ImageFormatSchema),
-      save_as: Type.Optional(Type.String({ description: "Save screenshot to this path (supports ~/...; .png auto-selects PNG)" })),
+      save_as: Type.Optional(Type.String({ description: "Save screenshot on the local caller machine at this path (supports ~/...; .png auto-selects PNG). Use world.push to copy to a remote host." })),
       windows: Type.Optional(Type.Boolean({ description: "Include full window list" })),
     }),
     outputSchema: SeeOutputSchema,
@@ -727,11 +727,11 @@ export default function (pi: ExtensionAPI) {
       host: Type.Optional(Type.String()),
       wait: Type.Optional(Type.Union([Type.String(), Type.Boolean()], { description: "Window title/app substring to wait for, or true (smart browser wait for URLs)" })),
       app: Type.Optional(Type.String({ description: "Restrict wait match to this app name (e.g. 'Google Chrome')" })),
-      timeout_ms: Type.Optional(Type.Integer({ description: "Wait timeout ms (default 6000)" })),
+      timeout_ms: Type.Optional(Type.Integer({ description: "Wait timeout ms (default 12000)" })),
       settle_ms: Type.Optional(Type.Integer({ description: "Visual settle ms before screenshot (default 450)" })),
       see: Type.Optional(Type.Boolean({ description: "Capture screenshot after opening/waiting" })),
       format: Type.Optional(ImageFormatSchema),
-      save_as: Type.Optional(Type.String({ description: "Optional path to save screenshot when see: true" })),
+      save_as: Type.Optional(Type.String({ description: "Optional local caller path to save screenshot when see: true" })),
       max_width: Type.Optional(Type.Integer()),
     }),
     outputSchema: OpenOutputSchema,
@@ -834,7 +834,7 @@ export default function (pi: ExtensionAPI) {
       settle_ms: Type.Optional(Type.Integer({ description: "Visual settle wait ms after batch (default 550; two-phase pixel-change + quiet)" })),
       see: Type.Optional(Type.Boolean({ description: "Capture post-batch screenshot (res.image) after visual settle" })),
       format: Type.Optional(ImageFormatSchema),
-      save_as: Type.Optional(Type.String({ description: "Optional path to save screenshot when see: true" })),
+      save_as: Type.Optional(Type.String({ description: "Optional local caller path to save screenshot when see: true" })),
       region: Type.Optional(RegionInputSchema),
       max_width: Type.Optional(Type.Integer({ description: "Screenshot max width (default 1024; 0 = native)" })),
       continue_on_error: Type.Optional(Type.Boolean({ description: "If true, keep running remaining steps and return ok:false instead of throwing (default false)" })),

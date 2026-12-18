@@ -30,7 +30,7 @@ use types::*;
   world server start --tailscale --tailscale-mode host   Use host Tailscale directly (zero extra login)
   world server start --tailscale --tailscale-mode serve  Expose via host `tailscale serve` CLI
   world hosts discover                    List your Tailscale devices & live World servers
-  world hosts add macbook abhis-macbook-pro-reducto --default
+  world hosts add macbook my-macbook-pro --default
   world -S macbook see                    Capture screenshot + active window + cursor
   world -S macbook open https://desmos.com/3d --wait Desmos --see
   world -S macbook run --see -s "click 520 238" -s "paste z=sin(x) enter" -s "drag 1260 760 1260 360 x3"
@@ -156,8 +156,8 @@ enum Command {
         /// Optional app filter for --wait (e.g. --app "Google Chrome")
         #[arg(long)]
         app: Option<String>,
-        /// Wait timeout in ms (default 6000)
-        #[arg(long, default_value_t = 6000)]
+        /// Wait timeout in ms (default 12000)
+        #[arg(long, default_value_t = 12000)]
         timeout_ms: u64,
         /// Visual settle budget in ms before --see (default 450)
         #[arg(long, default_value_t = 450)]
@@ -514,7 +514,7 @@ enum ServerCmd {
 enum HostsCmd {
     /// List configured hosts
     List,
-    /// Add or update a host label (e.g. `world hosts add macbook abhis-macbook-pro-reducto`)
+    /// Add or update a host label (e.g. `world hosts add macbook my-macbook-pro`)
     Add {
         label: String,
         endpoint: String,

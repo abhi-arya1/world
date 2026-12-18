@@ -570,7 +570,7 @@ fn default_gap_ms() -> u64 { 60 }
 fn default_drag_gap_ms() -> u64 { 120 }
 fn default_line_gap_ms() -> u64 { 70 }
 fn default_drag_ms() -> u32 { 240 }
-fn default_wait_ms() -> u64 { 5000 }
+fn default_wait_ms() -> u64 { 12000 }
 fn default_settle_ms() -> u64 { 600 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

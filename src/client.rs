@@ -97,7 +97,7 @@ impl Client {
             _ => (clean, DEFAULT_PORT),
         };
 
-        // Direct socket address (e.g. 127.0.0.1:47831 or 100.98.1.42:47831)
+        // Direct socket address (e.g. 127.0.0.1:47831 or 100.64.0.42:47831)
         if let Ok(ip) = host.parse::<IpAddr>() {
             let addr = SocketAddr::new(ip, port);
             let mut host_header = addr.to_string();

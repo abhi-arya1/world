@@ -1,10 +1,12 @@
 [package]
 name = "world"
-version = "0.6.1"
+version = "0.1.0"
 edition = "2024"
 license = "MIT"
 authors = ["Abhi Arya"]
 description = "Native pure-Rust computer-use CLI and daemon for macOS and Linux"
+repository = "https://github.com/abhi-arya1/world"
+homepage = "https://abhi-arya1.github.io/world"
 
 [[bin]]
 name = "world"

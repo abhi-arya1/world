@@ -39,9 +39,10 @@ done < "$src/frameworks"
 xcrun --sdk macosx clang -arch "$cpu" -mmacosx-version-min=13.0 -Wl,-dead_strip \
     "$src/world.o" "$src/builtins.a" "$@" -lobjc -o world
 
-mkdir -p "$HOME/.local/bin"
-install -m 755 world "$HOME/.local/bin/world"
-echo "Installed: $("$HOME/.local/bin/world" --version) -> $HOME/.local/bin/world"
+BIN_DIR="${WORLD_BIN_DIR:-$HOME/.local/bin}"
+mkdir -p "$BIN_DIR"
+install -m 755 world "$BIN_DIR/world"
+echo "Installed: $("$BIN_DIR/world" --version) -> $BIN_DIR/world"
 if ! command -v world >/dev/null 2>&1; then
     echo ""
     echo "Tip: add ~/.local/bin to your PATH so you can run 'world' directly:"

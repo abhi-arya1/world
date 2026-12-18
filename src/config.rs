@@ -176,18 +176,18 @@ mod tests {
 
     #[test]
     fn normalize_endpoint_schemes() {
-        assert_eq!(normalize_endpoint("abhis-macbook-pro").unwrap(), "tailnet://abhis-macbook-pro");
+        assert_eq!(normalize_endpoint("my-macbook-pro").unwrap(), "tailnet://my-macbook-pro");
         assert_eq!(normalize_endpoint("tailnet://macbook").unwrap(), "tailnet://macbook");
         assert_eq!(normalize_endpoint("/run/world.sock").unwrap(), "unix:///run/world.sock");
         assert_eq!(normalize_endpoint("unix:///tmp/a.sock").unwrap(), "unix:///tmp/a.sock");
-        assert_eq!(normalize_endpoint("http://100.98.1.42:47831").unwrap(), "http://100.98.1.42:47831");
+        assert_eq!(normalize_endpoint("http://100.64.0.42:47831").unwrap(), "http://100.64.0.42:47831");
         assert!(normalize_endpoint("   ").is_err());
     }
 
     #[test]
     fn valid_label_rules() {
         assert!(valid_label("macbook"));
-        assert!(valid_label("world-abhia_1.local"));
+        assert!(valid_label("world-devbox_1.local"));
         assert!(!valid_label(""));
         assert!(!valid_label("bad label"));
         assert!(!valid_label("bad/slash"));

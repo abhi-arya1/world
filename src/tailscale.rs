@@ -108,7 +108,7 @@ pub fn is_tailscale_ip(ip: Ipv4Addr) -> bool {
 }
 
 /// Convert a machine hostname into a valid Tailscale DNS label prefixed with `world-`.
-/// Example: "Abhi's MacBook Pro (Reducto).local" -> "world-abhis-macbook-pro-reducto".
+/// Example: "Alex's MacBook Pro (Work).local" -> "world-alexs-macbook-pro-work".
 pub fn default_world_hostname(raw_hostname: &str) -> String {
     let base = raw_hostname
         .trim()
@@ -121,7 +121,7 @@ pub fn default_world_hostname(raw_hostname: &str) -> String {
             slug.push(ch.to_ascii_lowercase());
             prev_dash = false;
         } else if ch == '\'' || ch == '\u{2019}' {
-            // Drop apostrophes ("Abhi's" -> "abhis", matching Tailscale's own MagicDNS naming)
+            // Drop apostrophes ("Alex's" -> "alexs", matching Tailscale's own MagicDNS naming)
         } else if !prev_dash && !slug.is_empty() {
             slug.push('-');
             prev_dash = true;
@@ -386,7 +386,7 @@ pub fn match_peer(peers: &[PeerSummary], raw: &str) -> Result<PeerSummary> {
     if exact.len() == 1 {
         return Ok(exact[0].clone());
     }
-    // 2. Exact match on `world-<needle>` (e.g. `world -S abhia` -> `world-abhia`)
+    // 2. Exact match on `world-<needle>` (e.g. `world -S devbox` -> `world-devbox`)
     let world_exact: Vec<&PeerSummary> = peers
         .iter()
         .filter(|p| p.short_name.eq_ignore_ascii_case(&prefixed) || p.hostname.eq_ignore_ascii_case(&prefixed))
@@ -684,30 +684,30 @@ mod tests {
     fn sample_peers() -> Vec<PeerSummary> {
         vec![
             PeerSummary {
-                hostname: "abhia".into(),
-                dns_name: "abhia.taildd57cd.ts.net".into(),
-                short_name: "abhia".into(),
-                ip: Ipv4Addr::new(100, 107, 86, 10),
+                hostname: "devbox".into(),
+                dns_name: "devbox.tail000000.ts.net".into(),
+                short_name: "devbox".into(),
+                ip: Ipv4Addr::new(100, 64, 0, 10),
                 os: "linux".into(),
                 online: true,
                 user_id: 1,
                 stable_id: "n1".into(),
             },
             PeerSummary {
-                hostname: "world-abhia".into(),
-                dns_name: "world-abhia.taildd57cd.ts.net".into(),
-                short_name: "world-abhia".into(),
-                ip: Ipv4Addr::new(100, 121, 9, 9),
+                hostname: "world-devbox".into(),
+                dns_name: "world-devbox.tail000000.ts.net".into(),
+                short_name: "world-devbox".into(),
+                ip: Ipv4Addr::new(100, 64, 0, 11),
                 os: "linux".into(),
                 online: true,
                 user_id: 1,
                 stable_id: "n2".into(),
             },
             PeerSummary {
-                hostname: "Abhi's MacBook Pro (Reducto)".into(),
-                dns_name: "abhis-macbook-pro-reducto.taildd57cd.ts.net".into(),
-                short_name: "abhis-macbook-pro-reducto".into(),
-                ip: Ipv4Addr::new(100, 98, 1, 42),
+                hostname: "Alex's MacBook Pro (Work)".into(),
+                dns_name: "alexs-macbook-pro-work.tail000000.ts.net".into(),
+                short_name: "alexs-macbook-pro-work".into(),
+                ip: Ipv4Addr::new(100, 64, 0, 42),
                 os: "macOS".into(),
                 online: true,
                 user_id: 1,
@@ -718,8 +718,8 @@ mod tests {
 
     #[test]
     fn default_world_hostname_slugifies_nicely() {
-        assert_eq!(default_world_hostname("abhia"), "world-abhia");
-        assert_eq!(default_world_hostname("Abhi's MacBook Pro (Reducto).local"), "world-abhis-macbook-pro-reducto");
+        assert_eq!(default_world_hostname("devbox"), "world-devbox");
+        assert_eq!(default_world_hostname("Alex's MacBook Pro (Work).local"), "world-alexs-macbook-pro-work");
         assert_eq!(default_world_hostname("world-studio"), "world-studio");
         assert_eq!(default_world_hostname("   "), "world");
     }
@@ -734,9 +734,9 @@ mod tests {
     #[test]
     fn match_peer_handles_exact_world_prefix_and_substring() {
         let peers = sample_peers();
-        assert_eq!(match_peer(&peers, "world-abhia").unwrap().ip, Ipv4Addr::new(100, 121, 9, 9));
-        assert_eq!(match_peer(&peers, "abhia").unwrap().ip, Ipv4Addr::new(100, 107, 86, 10));
-        assert_eq!(match_peer(&peers, "reducto").unwrap().ip, Ipv4Addr::new(100, 98, 1, 42));
+        assert_eq!(match_peer(&peers, "world-devbox").unwrap().ip, Ipv4Addr::new(100, 64, 0, 11));
+        assert_eq!(match_peer(&peers, "devbox").unwrap().ip, Ipv4Addr::new(100, 64, 0, 10));
+        assert_eq!(match_peer(&peers, "work").unwrap().ip, Ipv4Addr::new(100, 64, 0, 42));
         assert!(match_peer(&peers, "nonexistent").is_err());
     }
 

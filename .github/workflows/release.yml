@@ -1,0 +1,95 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.os_slug }}-${{ matrix.arch_slug }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            target: aarch64-apple-darwin
+            os_slug: darwin
+            arch_slug: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            os_slug: darwin
+            arch_slug: x86_64
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            os_slug: linux
+            arch_slug: x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            os_slug: linux
+            arch_slug: arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package tarball
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          NAME="world-${TAG}-${{ matrix.os_slug }}-${{ matrix.arch_slug }}"
+          mkdir -p "dist/${NAME}"
+          cp "target/${{ matrix.target }}/release/world" "dist/${NAME}/world"
+          cp LICENSE README.md "dist/${NAME}/"
+          chmod 755 "dist/${NAME}/world"
+          tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
+          shasum -a 256 "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.os_slug }}-${{ matrix.arch_slug }}
+          path: |
+            world-*.tar.gz
+            world-*.tar.gz.sha256
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create combined checksums
+        run: |
+          cd artifacts
+          cat *.sha256 | sort -k2 > SHA256SUMS.txt
+
+      - name: Create or update release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/*.tar.gz artifacts/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG" artifacts/*.tar.gz artifacts/SHA256SUMS.txt               --title "world $TAG"               --generate-notes
+          fi
