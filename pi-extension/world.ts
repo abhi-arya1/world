@@ -406,12 +406,12 @@ const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux mac
 OPERATING RULES:
 1. START WITH ONE DISCOVERY CALL: Call tools.world.status({ host }) first. It returns screen geometry [W,H], the active window, open_apps, pointer/hid_idle_ms, and exec_enabled in ~100ms.
 2. BACKGROUND/CODE FIRST, GUI WHEN VISUAL:
-   - Use tools.world.write({ host, path, content }) + tools.world.sh({ host, command }) for scripts, files, installs, data processing, and building artifacts (matplotlib, python-pptx, headless browsers, APIs). Zero bash-escaping bugs.
+   - Use tools.world.write({ host, path, content }) + tools.world.sh({ host, command }) for scripts, files, installs, data processing, headless automation, and generating artifacts. Zero bash-escaping bugs.
    - Use GUI (open / focus / run / see / ax) when an app is genuinely interactive/visual or the user wants to see/inspect it live on screen.
 3. BATCH GUI ACTIONS & GUARD FOCUS:
    - Put multiple clicks/keys/pastes/drags into ONE tools.world.run({ host, expect_window, see: true, steps: [...] }) call instead of 1-action-per-turn loops.
    - Coordinates are ALWAYS logical desktop pixels matching status().screen (e.g. 1800x1169 on Mac).
-   - Always set expect_window (or expect_app) on foreground GUI batches so input never leaks into the wrong window (e.g. Slack).
+   - Always set expect_window (or expect_app) on foreground GUI batches so input never leaks into an unintended window.
    - Every see/run/focus call with see:true returns res.image — pass image(res.image) directly to view it (never read() image files as text).`;
 
 export default function (pi: ExtensionAPI) {
@@ -621,9 +621,9 @@ export default function (pi: ExtensionAPI) {
       if (typeof params.wait === "string" && params.wait.length > 0) {
         args.push("--wait", params.wait);
       } else if (params.wait === true) {
-        const inferred = params.app
-          || String(params.target).replace(/^https?://(www.)?/i, "").split(/[/?#]/).filter(Boolean).pop()?.replace(/.[^.]+$/, "")
-          || String(params.target);
+        const raw = String(params.target).replace(/^https?:\/\/(www\.)?/i, "");
+        const seg = raw.split(/[/?#]/).filter(Boolean).pop() || raw;
+        const inferred = params.app || seg.replace(/\.[^.]+$/, "") || String(params.target);
         args.push("--wait", inferred);
       }
       if (params.app) args.push("--app", params.app);
@@ -643,7 +643,7 @@ export default function (pi: ExtensionAPI) {
     exposure: "codemode",
     description: "Bring a window to the front by numeric ID or title/app substring. Verifies the window actually became frontmost and throws if focus failed.",
     parameters: Type.Object({
-      target: Type.Optional(Type.Union([Type.String(), Type.Integer()], { description: "Window ID or title/app substring (e.g. 'Desmos' or 'Google Chrome')" })),
+      target: Type.Optional(Type.Union([Type.String(), Type.Integer()], { description: "Window ID or title/app substring (e.g. 'Firefox' or 'Terminal')" })),
       id: Type.Optional(Type.Integer({ description: "Alias for numeric window ID" })),
       host: Type.Optional(Type.String()),
       see: Type.Optional(Type.Boolean()),
