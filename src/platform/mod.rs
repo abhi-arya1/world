@@ -1,17 +1,22 @@
 //! Platform abstraction: native macOS (CoreGraphics/AX/AppKit) and Linux (X11/XTest/x11rb).
-use crate::types::{ControlInfo, PointerInfo, Rect, WindowInfo};
+use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::Result;
 
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_atspi;
 
 #[derive(Debug, Clone)]
-pub struct CapturedJpeg {
+pub struct CapturedImage {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
+    pub scale_x: f32,
+    pub scale_y: f32,
+    pub format: ImageFormatKind,
     pub region: Option<Rect>,
 }
 
@@ -73,7 +78,7 @@ compile_error!("world currently supports macOS and Linux");
 
 pub trait DesktopDriver: Send + Sync {
     fn status(&self) -> Result<PlatformStatus>;
-    fn capture(&self, max_width: u32, quality: u8, region: Option<Rect>) -> Result<CapturedJpeg>;
+    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage>;
     fn sample_luma(&self) -> Result<Option<LumaSample>>;
     fn windows(&self) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)>;
     fn pointer(&self) -> Option<PointerInfo>;
@@ -87,6 +92,8 @@ pub trait DesktopDriver: Send + Sync {
     fn key_hold(&self, key: &str, ms: u64) -> Result<()>;
     fn type_text(&self, text: &str, enter: bool) -> Result<()>;
     fn paste_text(&self, text: &str, enter: bool) -> Result<()>;
+    fn clipboard_get(&self) -> Result<String>;
+    fn clipboard_set(&self, text: &str) -> Result<()>;
     fn ax_controls(&self, query: Option<&str>, window_id: Option<u32>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)>;
     fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool>;
 }

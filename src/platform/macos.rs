@@ -2,8 +2,8 @@
 //! ApplicationServices (AXUIElement), and AppKit (NSWorkspace / NSRunningApplication / NSPasteboard).
 //!
 //! Cross-compiles cleanly from Linux to aarch64-apple-darwin / x86_64-apple-darwin.
-use super::{CapturedJpeg, DesktopDriver, LumaSample, PlatformStatus};
-use crate::types::{ControlInfo, PointerInfo, Rect, WindowInfo};
+use super::{CapturedImage, DesktopDriver, LumaSample, PlatformStatus};
+use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use image::RgbImage;
 use std::collections::HashMap;
@@ -742,6 +742,19 @@ fn pasteboard_restore(snap: &PasteboardSnapshot) -> Result<()> {
     Ok(())
 }
 
+fn pasteboard_get_string() -> Result<String> {
+    let _pool = AutoreleasePool::new();
+    let pb_cls = objc_class("NSPasteboard")? as ObjcId;
+    let pb = unsafe { msg_0_id(pb_cls, objc_sel("generalPasteboard")?) };
+    ensure!(!pb.is_null(), "NSPasteboard.generalPasteboard returned nil");
+    let ptype = ns_string("public.utf8-plain-text")?;
+    let val = unsafe { msg_1_id(pb, objc_sel("stringForType:")?, ptype) };
+    if val.is_null() {
+        return Ok(String::new());
+    }
+    Ok(unsafe { ns_string_to_rust(val) }.unwrap_or_default())
+}
+
 fn pasteboard_set_string(text: &str) -> Result<()> {
     let _pool = AutoreleasePool::new();
     let pb_cls = objc_class("NSPasteboard")? as ObjcId;
@@ -788,7 +801,7 @@ fn capture_cgimage(display: CGDirectDisplayID, crop: Option<Rect>) -> Result<CgI
     Ok(img)
 }
 
-fn capture_jpeg(max_width: u32, quality: u8, region: Option<Rect>) -> Result<CapturedJpeg> {
+fn capture_image(max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage> {
     ensure!(unsafe { CGPreflightScreenCaptureAccess() }, "Screen Recording permission required on macOS");
     let display = unsafe { CGMainDisplayID() };
     let (sw, sh) = display_dimensions()?;
@@ -851,10 +864,29 @@ fn capture_jpeg(max_width: u32, quality: u8, region: Option<Rect>) -> Result<Cap
         rgb.push(px[2]);
     }
     let img = RgbImage::from_raw(out_w, out_h, rgb).context("failed to build RGB image")?;
+    let scale_x = (src_w as f32) / (out_w.max(1) as f32);
+    let scale_y = (src_h as f32) / (out_h.max(1) as f32);
     let mut buf = Vec::with_capacity(64 * 1024);
-    let q = quality.clamp(30, 95);
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, q).encode_image(&img)?;
-    Ok(CapturedJpeg { bytes: buf, width: out_w, height: out_h, region: actual_crop })
+    match format {
+        ImageFormatKind::Jpeg => {
+            let q = quality.clamp(30, 95);
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, q).encode_image(&img)?;
+        }
+        ImageFormatKind::Png => {
+            use image::ImageEncoder;
+            image::codecs::png::PngEncoder::new(&mut buf)
+                .write_image(img.as_raw(), out_w, out_h, image::ExtendedColorType::Rgb8)?;
+        }
+    }
+    Ok(CapturedImage {
+        bytes: buf,
+        width: out_w,
+        height: out_h,
+        scale_x,
+        scale_y,
+        format,
+        region: actual_crop,
+    })
 }
 
 fn capture_luma() -> Result<Option<LumaSample>> {
@@ -1778,8 +1810,8 @@ impl DesktopDriver for Platform {
         })
     }
 
-    fn capture(&self, max_width: u32, quality: u8, region: Option<Rect>) -> Result<CapturedJpeg> {
-        capture_jpeg(max_width, quality, region)
+    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage> {
+        capture_image(max_width, quality, format, region)
     }
 
     fn sample_luma(&self) -> Result<Option<LumaSample>> {
@@ -1826,7 +1858,7 @@ impl DesktopDriver for Platform {
         let src = EventSource::create()?;
         let guard = ModGuard::acquire(&src, &mods)?;
         glide_to(&src, pt, guard.flags, false)?;
-        thread::sleep(Duration::from_millis(8));
+        thread::sleep(Duration::from_millis(35));
         let count = clicks.clamp(1, 3);
         for i in 0..count {
             let cs = i64::from(i + 1);
@@ -1884,7 +1916,7 @@ impl DesktopDriver for Platform {
         let src = EventSource::create()?;
         let guard = ModGuard::acquire(&src, &mods)?;
         glide_to(&src, pt, guard.flags, false)?;
-        thread::sleep(Duration::from_millis(6));
+        thread::sleep(Duration::from_millis(35));
         if dy != 0 {
             // Positive dy in World = scroll down (macOS negative wheel1)
             let dir = if dy > 0 { -1 } else { 1 };
@@ -1978,6 +2010,14 @@ impl DesktopDriver for Platform {
             post_key(&src, K_VK_RETURN, false, 0)?;
         }
         Ok(())
+    }
+
+    fn clipboard_get(&self) -> Result<String> {
+        pasteboard_get_string()
+    }
+
+    fn clipboard_set(&self, text: &str) -> Result<()> {
+        pasteboard_set_string(text)
     }
 
     fn paste_text(&self, text: &str, enter: bool) -> Result<()> {

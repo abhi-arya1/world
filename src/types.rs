@@ -105,12 +105,32 @@ pub struct WindowsResponse {
     pub windows: Vec<WindowInfo>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageFormatKind {
+    #[default]
+    #[serde(alias = "jpg")]
+    Jpeg,
+    Png,
+}
+
+impl ImageFormatKind {
+    pub fn ext(self) -> &'static str {
+        match self {
+            ImageFormatKind::Jpeg => "jpg",
+            ImageFormatKind::Png => "png",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeeRequest {
     #[serde(default = "default_max_width")]
     pub max_width: u32,
     #[serde(default = "default_quality")]
     pub quality: u8,
+    #[serde(default)]
+    pub format: ImageFormatKind,
     #[serde(default)]
     pub region: Option<Rect>,
     #[serde(default)]
@@ -126,6 +146,14 @@ pub struct SeeResponse {
     pub screen: (u16, u16),
     pub width: u32,
     pub height: u32,
+    /// Multiply image pixel X by scale_x (and add region.x if cropped) to get logical desktop X.
+    #[serde(default = "default_scale_one")]
+    pub scale_x: f32,
+    /// Multiply image pixel Y by scale_y (and add region.y if cropped) to get logical desktop Y.
+    #[serde(default = "default_scale_one")]
+    pub scale_y: f32,
+    #[serde(default)]
+    pub format: ImageFormatKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<Rect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -136,6 +164,22 @@ pub struct SeeResponse {
     pub windows: Vec<WindowInfo>,
     pub jpeg_b64: String,
     pub elapsed_ms: u64,
+}
+
+fn default_scale_one() -> f32 { 1.0 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardRequest {
+    /// If Some, sets the clipboard text; if None, reads the current clipboard text.
+    #[serde(default)]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipboardResponse {
+    pub ok: bool,
+    pub text: String,
+    pub size: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -166,6 +210,9 @@ pub struct AxRequest {
     pub press: Option<String>,
     #[serde(default)]
     pub window: Option<u32>,
+    /// Optional logical desktop point [x, y] to hit-test which accessibility control sits underneath.
+    #[serde(default)]
+    pub at: Option<(i32, i32)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -377,8 +424,18 @@ where
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Step {
     Click {
-        x: i32,
-        y: i32,
+        #[serde(default)]
+        x: Option<i32>,
+        #[serde(default)]
+        y: Option<i32>,
+        /// Optional accessibility label/role substring to locate and click (works on both macOS & Linux AT-SPI).
+        #[serde(default, alias = "query", alias = "label")]
+        text: Option<String>,
+        /// Optional exact AX control ID from world.ax().
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        window: Option<u32>,
         #[serde(default = "default_left_button", deserialize_with = "deserialize_button")]
         button: u8,
         #[serde(default = "default_one")]
@@ -413,8 +470,12 @@ pub enum Step {
         modifiers: Vec<String>,
     },
     Scroll {
-        x: i32,
-        y: i32,
+        /// Optional X coordinate (defaults to current pointer X or active window center).
+        #[serde(default)]
+        x: Option<i32>,
+        /// Optional Y coordinate (defaults to current pointer Y or active window center).
+        #[serde(default)]
+        y: Option<i32>,
         #[serde(default)]
         dx: i32,
         #[serde(default)]
@@ -516,7 +577,7 @@ fn default_settle_ms() -> u64 { 600 }
 pub struct RunRequest {
     #[serde(deserialize_with = "deserialize_steps")]
     pub steps: Vec<Step>,
-    #[serde(default)]
+    #[serde(default = "default_run_settle_ms")]
     pub settle_ms: u64,
     #[serde(default)]
     pub see: bool,
@@ -524,6 +585,8 @@ pub struct RunRequest {
     pub max_width: u32,
     #[serde(default = "default_quality")]
     pub quality: u8,
+    #[serde(default)]
+    pub format: ImageFormatKind,
     #[serde(default)]
     pub region: Option<Rect>,
     #[serde(default)]
@@ -535,6 +598,8 @@ pub struct RunRequest {
     #[serde(default)]
     pub continue_on_error: bool,
 }
+
+fn default_run_settle_ms() -> u64 { 350 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepResult {
@@ -566,7 +631,13 @@ pub struct RunResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jpeg_b64: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<ImageFormatKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_size: Option<(u32, u32)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale_y: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

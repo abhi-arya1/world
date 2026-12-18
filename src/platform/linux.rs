@@ -1,6 +1,6 @@
 //! Native Linux X11 desktop driver (pure Rust x11rb: XTest, XGetImage, XFixes, EWMH, CLIPBOARD).
-use super::{CapturedJpeg, DesktopDriver, LumaSample, PlatformStatus};
-use crate::types::{ControlInfo, PointerInfo, Rect, WindowInfo};
+use super::{CapturedImage, DesktopDriver, LumaSample, PlatformStatus, linux_atspi};
+use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::{Context, Result, bail, ensure};
 use image::{RgbImage, imageops::FilterType};
 use std::collections::HashMap;
@@ -173,6 +173,7 @@ struct Atoms {
     net_wm_window_type: Atom,
     net_wm_window_type_desktop: Atom,
     net_wm_window_type_dock: Atom,
+    at_spi_bus: Atom,
 }
 
 impl Atoms {
@@ -188,6 +189,7 @@ impl Atoms {
             net_wm_window_type: get(b"_NET_WM_WINDOW_TYPE")?,
             net_wm_window_type_desktop: get(b"_NET_WM_WINDOW_TYPE_DESKTOP")?,
             net_wm_window_type_dock: get(b"_NET_WM_WINDOW_TYPE_DOCK")?,
+            at_spi_bus: get(b"AT_SPI_BUS")?,
         })
     }
 }
@@ -466,7 +468,24 @@ impl X11State {
         Ok(active)
     }
 
-    fn capture(&self, max_width: u32, quality: u8, region: Option<Rect>) -> Result<CapturedJpeg> {
+    fn at_spi_bus_prop(&self) -> Option<String> {
+        let reply = self
+            .conn
+            .get_property(false, self.root, self.atoms.at_spi_bus, AtomEnum::ANY, 0, 1024)
+            .ok()?
+            .reply()
+            .ok()?;
+        if reply.value.is_empty() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&reply.value)
+            .trim_end_matches(' ')
+            .trim()
+            .to_string();
+        (!s.is_empty()).then_some(s)
+    }
+
+    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage> {
         let crop = region.map(|r| {
             let x = r.x.clamp(0, i32::from(self.width).saturating_sub(1));
             let y = r.y.clamp(0, i32::from(self.height).saturating_sub(1));
@@ -483,9 +502,9 @@ impl X11State {
         };
         let reply = self.conn.get_image(ImageFormat::Z_PIXMAP, self.root, rx, ry, rw, rh, u32::MAX)?.reply()?;
         let data = reply.data;
-        let w = u32::from(rw);
-        let h = u32::from(rh);
-        let pixels = (w as usize) * (h as usize);
+        let logical_w = u32::from(rw);
+        let logical_h = u32::from(rh);
+        let pixels = (logical_w as usize) * (logical_h as usize);
         let bpp = (data.len() / pixels.max(1)).max(3);
         let mut rgb = Vec::with_capacity(pixels * 3);
         for px in data.chunks_exact(bpp).take(pixels) {
@@ -494,15 +513,34 @@ impl X11State {
             rgb.push(px[0]);
         }
         rgb.resize(pixels * 3, 0);
-        let mut img = RgbImage::from_raw(w, h, rgb).context("failed to assemble X11 RGB image")?;
+        let mut img = RgbImage::from_raw(logical_w, logical_h, rgb).context("failed to assemble X11 RGB image")?;
         if max_width > 0 && img.width() > max_width {
             let new_h = ((u64::from(img.height()) * u64::from(max_width)) / u64::from(img.width())).max(1) as u32;
             img = image::imageops::resize(&img, max_width, new_h, FilterType::Triangle);
         }
+        let scale_x = (logical_w as f32) / (img.width().max(1) as f32);
+        let scale_y = (logical_h as f32) / (img.height().max(1) as f32);
         let mut buf = Vec::with_capacity(64 * 1024);
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality.clamp(30, 95))
-            .encode_image(&img)?;
-        Ok(CapturedJpeg { bytes: buf, width: img.width(), height: img.height(), region: crop })
+        match format {
+            ImageFormatKind::Jpeg => {
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality.clamp(30, 95))
+                    .encode_image(&img)?;
+            }
+            ImageFormatKind::Png => {
+                use image::ImageEncoder;
+                image::codecs::png::PngEncoder::new(&mut buf)
+                    .write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)?;
+            }
+        }
+        Ok(CapturedImage {
+            bytes: buf,
+            width: img.width(),
+            height: img.height(),
+            scale_x,
+            scale_y,
+            format,
+            region: crop,
+        })
     }
 
     fn sample_luma(&self) -> Result<Option<LumaSample>> {
@@ -794,12 +832,12 @@ impl Platform {
 
 impl DesktopDriver for Platform {
     fn status(&self) -> Result<PlatformStatus> {
-        match self.with_x11(|x| Ok((x.width, x.height))) {
-            Ok(screen) => Ok(PlatformStatus {
+        match self.with_x11(|x| Ok(((x.width, x.height), x.at_spi_bus_prop()))) {
+            Ok((screen, bus_prop)) => Ok(PlatformStatus {
                 platform: "linux-x11",
                 screen,
                 screen_recording: true,
-                accessibility: true,
+                accessibility: linux_atspi::check_available(bus_prop),
             }),
             Err(_) => Ok(PlatformStatus {
                 platform: "linux",
@@ -810,8 +848,8 @@ impl DesktopDriver for Platform {
         }
     }
 
-    fn capture(&self, max_width: u32, quality: u8, region: Option<Rect>) -> Result<CapturedJpeg> {
-        self.with_x11(|x| x.capture(max_width, quality, region))
+    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage> {
+        self.with_x11(|x| x.capture(max_width, quality, format, region))
     }
 
     fn sample_luma(&self) -> Result<Option<LumaSample>> {
@@ -875,6 +913,10 @@ impl DesktopDriver for Platform {
             .env_remove("WAYLAND_DISPLAY")
             .env("GDK_BACKEND", "x11")
             .env("QT_QPA_PLATFORM", "xcb")
+            .env("GTK_MODULES", "gail:atk-bridge")
+            .env("SAL_USE_VCLPLUGIN", "gtk3")
+            .env("QT_ACCESSIBILITY", "1")
+            .env("ACCESSIBILITY_ENABLED", "1")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -886,17 +928,22 @@ impl DesktopDriver for Platform {
         self.with_x11(|s| {
             let held = s.press_mods(modifiers)?;
             let res = (|| -> Result<()> {
+                let moved = s
+                    .pointer_pos()
+                    .map(|(px, py, _, _)| (px - x).abs() > 2 || (py - y).abs() > 2)
+                    .unwrap_or(true);
                 s.glide_to(x, y, false)?;
-                thread::sleep(Duration::from_millis(8));
+                // Let X11 / Chrome / GTK process EnterNotify + hover hit-testing before ButtonPress
+                thread::sleep(Duration::from_millis(if moved { 45 } else { 15 }));
                 let n = clicks.clamp(1, 3);
                 for i in 0..n {
                     s.conn.xtest_fake_input(4, button, 0, s.root, 0, 0, 0)?;
                     s.conn.flush()?;
-                    thread::sleep(Duration::from_millis(15));
+                    thread::sleep(Duration::from_millis(20));
                     s.conn.xtest_fake_input(5, button, 0, s.root, 0, 0, 0)?;
                     s.conn.sync()?;
                     if i + 1 < n {
-                        thread::sleep(Duration::from_millis(38));
+                        thread::sleep(Duration::from_millis(40));
                     }
                 }
                 Ok(())
@@ -942,7 +989,12 @@ impl DesktopDriver for Platform {
         self.with_x11(|s| {
             let held = s.press_mods(modifiers)?;
             let res = (|| -> Result<()> {
+                let moved = s
+                    .pointer_pos()
+                    .map(|(px, py, _, _)| (px - x).abs() > 2 || (py - y).abs() > 2)
+                    .unwrap_or(true);
                 s.glide_to(x, y, false)?;
+                thread::sleep(Duration::from_millis(if moved { 45 } else { 15 }));
                 if dy != 0 {
                     let btn = if dy > 0 { 5 } else { 4 };
                     for _ in 0..dy.unsigned_abs().min(60) {
@@ -994,12 +1046,73 @@ impl DesktopDriver for Platform {
         self.with_x11(|s| s.paste_text(text, enter))
     }
 
-    fn ax_controls(&self, _query: Option<&str>, _window_id: Option<u32>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)> {
-        let (active, _) = self.windows().unwrap_or((None, Vec::new()));
-        Ok((active, Vec::new(), Some("Linux AT-SPI inspection not enabled in pure-Rust mode (use 'world see')".into())))
+    fn clipboard_get(&self) -> Result<String> {
+        if let Ok(out) = Command::new("xclip")
+            .args(["-o", "-selection", "clipboard"])
+            .env("DISPLAY", &self.display)
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+        {
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if stderr.contains("target") && stderr.contains("not available") {
+                return Ok(String::new());
+            }
+        }
+        if let Ok(out) = Command::new("xsel")
+            .args(["--clipboard", "--output"])
+            .env("DISPLAY", &self.display)
+            .env_remove("WAYLAND_DISPLAY")
+            .output()
+        {
+            if out.status.success() {
+                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+            }
+        }
+        bail!("failed to read X11 clipboard (install xclip or xsel)")
     }
 
-    fn ax_press(&self, _id: &str, _window_id: Option<u32>) -> Result<bool> {
-        Ok(false)
+    fn clipboard_set(&self, text: &str) -> Result<()> {
+        self.with_x11(|s| s.clipboard.set(text))
+    }
+
+    fn ax_controls(&self, query: Option<&str>, window_id: Option<u32>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)> {
+        let (bus_prop, active, wins) = self.with_x11(|s| {
+            let prop = s.at_spi_bus_prop();
+            let (act, ws) = s.list_windows()?;
+            Ok((prop, act, ws))
+        })?;
+        let target = match window_id {
+            Some(wid) => wins.into_iter().find(|w| w.id == wid).or(active),
+            None => active,
+        };
+        linux_atspi::list_controls(bus_prop, target, query)
+    }
+
+    fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool> {
+        let (bus_prop, active, wins) = self.with_x11(|s| {
+            let prop = s.at_spi_bus_prop();
+            let (act, ws) = s.list_windows()?;
+            Ok((prop, act, ws))
+        })?;
+        let target = match window_id {
+            Some(wid) => wins.into_iter().find(|w| w.id == wid).or(active),
+            None => active,
+        };
+        match linux_atspi::press_control(bus_prop, target, id)? {
+            Some((ctrl, acted)) => {
+                if !acted {
+                    if let Some(b) = ctrl.bounds {
+                        let cx = b.x + b.w / 2;
+                        let cy = b.y + b.h / 2;
+                        let _ = self.click(cx, cy, 1, 1, &[]);
+                    }
+                }
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     }
 }

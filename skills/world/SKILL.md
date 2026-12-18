@@ -1,50 +1,52 @@
 ---
 name: world
-description: Control local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), direct file read/write/transfer (write, read, push, pull), and fast batched GUI automation (status, windows, see, open, focus, ax, run). Use whenever a task involves acting on another machine or interacting with desktop apps.
+description: Control local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), direct file read/write/transfer (write, read, push, pull), system clipboard (clipboard), accessibility tree & hit-testing (ax on macOS & Linux AT-SPI2), and fast batched GUI automation (status, windows, see, open, focus, run). Use whenever a task involves acting on another machine or interacting with desktop apps.
 ---
 
-# World — Native Computer Control (v0.5.3)
+# World — Native Computer Control (v0.6)
 
-World gives you the whole computer — shell, filesystem, and GUI — over one fast surface.
+World gives you the whole computer — shell, filesystem, clipboard, accessibility tree, and batched GUI — over one fast surface across macOS and Linux.
 
 ## Pick the Fastest Tool for Each Step
 - **Files, scripts, installs, builds, data, headless automation → `world.write` + `world.sh`**
   - Writing scripts/configs/text? Use `tools.world.write({ host, path, content })` — zero bash-quoting bugs.
-  - Moving/organizing files, processing data, or generating artifacts? Script it via `world.write` + `world.sh`.
-- **Visual / interactive desktop apps → `world.open` / `world.focus` / `world.run` / `world.see` / `world.ax`**
-  - Use GUI when an app is genuinely visual/interactive or the user wants to see/inspect it live on screen.
-  - Always **batch** deterministic clicks/keys/pastes into ONE `world.run({ expect_window, see: true, steps: [...] })` call.
+  - `tools.world.sh` returns `{ ok, exit_code, stdout, stderr, timed_out }` cleanly **without** throwing on non-zero exit (so sibling `Promise.all` calls are never cancelled; pass `check: true` only when you want it to throw).
+- **Visual / interactive desktop apps → `world.open` / `world.focus` / `world.ax` / `world.run` / `world.see` / `world.clipboard`**
+  - **Prefer semantic controls over blind pixel clicks:** Call `tools.world.ax({ query })` (works on **both** macOS AX and Linux AT-SPI2!) or click by label directly via `{ op: "click", text: "Button Name" }` / `{ op: "press", query: "Save" }`.
+  - **Hit-test any coordinate** before guessing with `tools.world.ax({ at: [x, y] })`.
+  - **Instant GUI read-back:** Copy selected text/cells/URLs with `{ op: "key", combo: "ctrl+c" }` (or `cmd+c` on Mac) and read exact text via `tools.world.clipboard()`.
+  - **Batch** deterministic clicks/keys/pastes into ONE `world.run({ expect_window, see: true, steps: [...] })` call. Post-action visual settle runs automatically before `see: true` captures the frame.
+  - **Screenshots & PNG export:** `world.see({ format: "png", save_as: "~/Downloads/out.png", max_width: 0 })` saves a lossless full-res PNG directly in one call. Always inspect `res.scale_x` / `res.scale_y` if mapping pixels from a downscaled screenshot back to logical desktop coordinates.
 
 ## In Pi Codemode (`tools.world.*`)
-Run `await api("world")` once to see exact TypeScript input & output types.
+Inspect any tool's exact signature via `await api("world__run")` or `await describeNamespace("world")`.
 
 ```js
-// 1. Single-call situational awareness (~100ms): screen [W,H], active window, open_apps, hid_idle_ms
-const st = await tools.world.status({ host: "local" });
+// 1. Single-call orientation (~50ms): screen [W,H], active window, open_apps, accessibility
+const st = await tools.world.status();
 
-// 2. Write a file cleanly (no shell escaping) and execute via shell
-await tools.world.write({ host: "local", path: "~/Temp/job.py", content: source });
-const res = await tools.world.sh({ host: "local", command: "python3 ~/Temp/job.py" });
+// 2. Write a file cleanly (no shell escaping) and execute via shell (non-throwing by default)
+await tools.world.write({ path: "~/Temp/job.py", content: source });
+const res = await tools.world.sh({ command: "python3 ~/Temp/job.py" });
 
-// 3. When using GUI, batch steps with expect_window + see:true and view res.image
+// 3. Semantic GUI batch with focus guard + automatic post-action settle + PNG screenshot
 const gui = await tools.world.run({
-  host: "local",
   expect_window: "Browser",
-  yield_human_ms: 300,
   see: true,
   steps: [
-    { op: "click", x: 400, y: 300 },
-    { op: "paste", text: "example input" },
-    { op: "key", keys: "Return" },
-    { op: "settle", max_ms: 500 },
+    { op: "click", text: "Search" },
+    { op: "paste", text: "query", enter: true },
+    { op: "scroll", dy: 5 },
   ],
 });
 if (gui.image) image(gui.image);
+
+// 4. Read exact GUI text via clipboard (no OCR needed)
+const clip = await tools.world.clipboard();
 ```
 
 ## Key Rules
-1. **Fail loud:** `world.sh`, `world.focus`, and `world.run` throw automatically on failure (set `allow_failure: true` / `continue_on_error: true` only to handle errors inline).
-2. **Coordinates are logical pixels:** Always match `status().screen`, never HiDPI 2x pixels.
-3. **Never `read()` screenshots as text:** Pass `res.image` directly to `image(res.image)`.
-4. **Always guard foreground input:** Set `expect_window` or `expect_app` on `world.run()` so clicks/keys never land in an unintended window.
-5. **CLI parity:** Outside Pi codemode, use `world status`, `world write`, `world read`, `world sh`, `world run`.
+1. **Coordinates are logical pixels:** Always match `status().screen`. If measuring off a downscaled screenshot (`max_width > 0`), multiply by `res.scale_x` / `res.scale_y` (+ `region.x/y` if cropped).
+2. **Never `read()` screenshots as text:** Pass `res.image` directly to `image(res.image)`.
+3. **Always guard foreground input:** Set `expect_window` or `expect_app` on `world.run()` so clicks/keys never land in an unintended window.
+4. **URLs with `open`:** `world.open({ target: "https://...", wait: true, see: true })` waits smartly for the browser window without matching the raw URL string against the page title.

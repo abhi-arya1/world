@@ -192,6 +192,10 @@ impl Client {
         self.request(Method::POST, "/open", Some(req)).await
     }
 
+    pub async fn clipboard(&self, req: &ClipboardRequest) -> Result<ClipboardResponse> {
+        self.request(Method::POST, "/clipboard", Some(req)).await
+    }
+
     pub async fn ax(&self, req: &AxRequest) -> Result<AxResponse> {
         self.request(Method::POST, "/ax", Some(req)).await
     }

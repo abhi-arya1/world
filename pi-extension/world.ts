@@ -1,12 +1,9 @@
 import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
 
 const WORLD_BIN = existsSync(join(homedir(), ".local/bin/world"))
   ? join(homedir(), ".local/bin/world")
@@ -43,10 +40,12 @@ const PointerInfoSchema = Type.Object({
   hid_idle_ms: Type.Optional(Type.Integer()),
 });
 
+const ImageFormatSchema = Type.Union([Type.Literal("jpeg"), Type.Literal("png")]);
+
 const ImageBlockSchema = Type.Object({
   type: Type.Literal("image"),
-  data: Type.String({ description: "Base64 JPEG bytes — pass directly to image(res.image)" }),
-  mimeType: Type.Literal("image/jpeg"),
+  data: Type.String({ description: "Base64 image bytes — pass directly to image(res.image)" }),
+  mimeType: Type.Union([Type.Literal("image/jpeg"), Type.Literal("image/png")]),
 });
 
 const StepResultSchema = Type.Object({
@@ -66,8 +65,11 @@ const ButtonSchema = Type.Union([
 const StepSchema = Type.Union([
   Type.Object({
     op: Type.Literal("click"),
-    x: Type.Integer({ description: "Logical X coordinate (0..screen[0])" }),
-    y: Type.Integer({ description: "Logical Y coordinate (0..screen[1])" }),
+    x: Type.Optional(Type.Integer({ description: "Logical X coordinate (0..screen[0]). Omit when using text or id." })),
+    y: Type.Optional(Type.Integer({ description: "Logical Y coordinate (0..screen[1]). Omit when using text or id." })),
+    text: Type.Optional(Type.String({ description: "Locate & click accessibility control by label/role substring (macOS AX & Linux AT-SPI2)" })),
+    id: Type.Optional(Type.String({ description: "Exact AX control ID from world.ax()" })),
+    window: Type.Optional(Type.Integer({ description: "Optional window ID for text/id lookup" })),
     button: Type.Optional(ButtonSchema),
     clicks: Type.Optional(Type.Integer({ minimum: 1, maximum: 3, description: "1=single, 2=double, 3=triple" })),
     count: Type.Optional(Type.Integer({ minimum: 1, maximum: 50, description: "Repeat N times" })),
@@ -94,8 +96,8 @@ const StepSchema = Type.Union([
   }),
   Type.Object({
     op: Type.Literal("scroll"),
-    x: Type.Integer(),
-    y: Type.Integer(),
+    x: Type.Optional(Type.Integer({ description: "Optional logical X (defaults to pointer or active window center)" })),
+    y: Type.Optional(Type.Integer({ description: "Optional logical Y (defaults to pointer or active window center)" })),
     dy: Type.Optional(Type.Integer({ description: "Vertical scroll (+down, -up)" })),
     dx: Type.Optional(Type.Integer({ description: "Horizontal scroll" })),
     modifiers: Type.Optional(Type.Array(Type.String())),
@@ -143,7 +145,7 @@ const StepSchema = Type.Union([
     op: Type.Literal("press"),
     id: Type.Optional(Type.String({ description: "Exact AX control id from world.ax()" })),
     query: Type.Optional(Type.String({ description: "Case-insensitive AX label/role substring" })),
-    window: Type.Optional(Type.Integer({ description: "Optional background window ID" })),
+    window: Type.Optional(Type.Integer({ description: "Optional window ID" })),
   }),
   Type.Object({
     op: Type.Literal("expect"),
@@ -230,6 +232,9 @@ const SeeOutputSchema = Type.Object({
   screen: Type.Array(Type.Integer()),
   width: Type.Integer(),
   height: Type.Integer(),
+  scale_x: Type.Number({ description: "Multiply image pixel X by scale_x (+ region.x if cropped) to get logical screen X" }),
+  scale_y: Type.Number({ description: "Multiply image pixel Y by scale_y (+ region.y if cropped) to get logical screen Y" }),
+  format: Type.Optional(ImageFormatSchema),
   region: Type.Optional(RectSchema),
   active: Type.Optional(WindowInfoSchema),
   pointer: Type.Optional(PointerInfoSchema),
@@ -255,6 +260,12 @@ const FocusOutputSchema = Type.Object({
   pointer: Type.Optional(PointerInfoSchema),
   image_path: Type.Optional(Type.String()),
   image: Type.Optional(ImageBlockSchema),
+});
+
+const ClipboardOutputSchema = Type.Object({
+  ok: Type.Boolean(),
+  text: Type.String(),
+  size: Type.Integer(),
 });
 
 const AxControlSchema = Type.Object({
@@ -286,6 +297,9 @@ const RunOutputSchema = Type.Object({
   screen: Type.Array(Type.Integer()),
   active: Type.Optional(WindowInfoSchema),
   pointer: Type.Optional(PointerInfoSchema),
+  format: Type.Optional(ImageFormatSchema),
+  scale_x: Type.Optional(Type.Number()),
+  scale_y: Type.Optional(Type.Number()),
   image_path: Type.Optional(Type.String()),
   image: Type.Optional(ImageBlockSchema),
 });
@@ -306,6 +320,26 @@ function parseRegionObj(region?: { x: number; y: number; w: number; h: number } 
     throw new Error(`Invalid region string "${region}" — expected "x,y,w,h"`);
   }
   return { x: parts[0], y: parts[1], w: parts[2], h: parts[3] };
+}
+
+function expandTilde(p: string): string {
+  if (p === "~") return homedir();
+  if (p.startsWith("~/")) return join(homedir(), p.slice(2));
+  return p;
+}
+
+function resolveShotPath(saveAs?: string, format?: "jpeg" | "png"): { path: string; fmt: "jpeg" | "png" } {
+  const fmt: "jpeg" | "png" =
+    format ?? (saveAs && saveAs.toLowerCase().endsWith(".png") ? "png" : "jpeg");
+  if (saveAs) {
+    return { path: expandTilde(saveAs), fmt };
+  }
+  mkdirSync(SHOT_DIR, { recursive: true });
+  const ext = fmt === "png" ? "png" : "jpg";
+  return {
+    path: join(SHOT_DIR, `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.${ext}`),
+    fmt,
+  };
 }
 
 async function execWorld(
@@ -363,10 +397,12 @@ function attachImageBlock(data: any): { data: any; content: any[] } {
   const imagePath = copy.image_path;
   if (typeof imagePath === "string" && existsSync(imagePath)) {
     const bytes = readFileSync(imagePath);
+    const isPng = copy.format === "png" || imagePath.toLowerCase().endsWith(".png");
+    const mimeType = isPng ? ("image/png" as const) : ("image/jpeg" as const);
     const imgBlock = {
       type: "image" as const,
       data: bytes.toString("base64"),
-      mimeType: "image/jpeg" as const,
+      mimeType,
     };
     copy.image = imgBlock;
     return {
@@ -384,7 +420,9 @@ function attachImageBlock(data: any): { data: any; content: any[] } {
 }
 
 function okResult(data: any, withImage = false) {
-  const { data: finalData, content } = withImage ? attachImageBlock(data) : { data, content: [{ type: "text", text: JSON.stringify(data) }] };
+  const { data: finalData, content } = withImage
+    ? attachImageBlock(data)
+    : { data, content: [{ type: "text", text: JSON.stringify(data) }] };
   return {
     content,
     structuredContent: finalData,
@@ -392,32 +430,35 @@ function okResult(data: any, withImage = false) {
   };
 }
 
-function nextShotPath(): string {
-  mkdirSync(SHOT_DIR, { recursive: true });
-  return join(SHOT_DIR, `shot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
-}
-
 function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface.
+const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.6).
+
+ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
+- status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
+- sh({ command, cwd?, timeout_ms?, check?, host? }) — shell command. Returns { ok, exit_code, stdout, stderr, timed_out } WITHOUT throwing by default (set check:true to throw on nonzero).
+- write({ path, content, mode?, host? }) / read({ path, host? }) — direct UTF-8 file I/O (zero escaping).
+- push({ local, remote, host? }) / pull({ remote, local?, host? }) — binary file transfer up to 20 MiB.
+- clipboard({ set?, host? }) — read (omit set) or write (set: "text") the system clipboard (instant GUI read-back after Ctrl/Cmd+C!).
+- windows({ host? }) — list all visible windows with IDs, app, title, bounds.
+- see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, windows?, host? }) — screenshot + scale_x/scale_y + active + pointer + res.image.
+- open({ target, wait?: string|boolean, app?, timeout_ms?, see?, save_as?, format?, max_width?, host? }) — open URL/file/app (URL wait:true waits smartly for browser).
+- focus({ target|id, see?, max_width?, host? }) — raise & verify frontmost window.
+- ax({ query?, press?, window?, at?: [x,y], host? }) — macOS AX & Linux AT-SPI2 controls with bounds, hit-test via at:[x,y], or press by ID.
+- run({ steps, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (click supports x/y OR text/id; scroll supports optional x/y; post-action settle before see:true).
 
 OPERATING RULES:
-1. START WITH ONE DISCOVERY CALL: Call tools.world.status({ host }) first. It returns screen geometry [W,H], the active window, open_apps, pointer/hid_idle_ms, and exec_enabled in ~100ms.
-2. BACKGROUND/CODE FIRST, GUI WHEN VISUAL:
-   - Use tools.world.write({ host, path, content }) + tools.world.sh({ host, command }) for scripts, files, installs, data processing, headless automation, and generating artifacts. Zero bash-escaping bugs.
-   - Use GUI (open / focus / run / see / ax) when an app is genuinely interactive/visual or the user wants to see/inspect it live on screen.
-3. BATCH GUI ACTIONS & GUARD FOCUS:
-   - Put multiple clicks/keys/pastes/drags into ONE tools.world.run({ host, expect_window, see: true, steps: [...] }) call instead of 1-action-per-turn loops.
-   - Coordinates are ALWAYS logical desktop pixels matching status().screen (e.g. 1800x1169 on Mac).
-   - Always set expect_window (or expect_app) on foreground GUI batches so input never leaks into an unintended window.
-   - Every see/run/focus call with see:true returns res.image — pass image(res.image) directly to view it (never read() image files as text).`;
+1. Start with ONE tools.world.status() call to get screen [W,H], active window, open_apps, accessibility.
+2. Files, scripts, builds, data → tools.world.write + tools.world.sh. Visual/interactive apps → tools.world.open/ax/run/see/clipboard.
+3. Prefer world.ax() or { op: "click", text: "..." } over blind pixel guessing when accessibility controls exist; when using coordinates from a downscaled screenshot, multiply image coords by res.scale_x / res.scale_y (+ region.x/y if cropped) — logical desktop coords always match status().screen.
+4. Batch multi-step GUI sequences in ONE tools.world.run({ expect_window, see: true, steps: [...] }) call. Pass res.image to image(res.image) to view it.`;
 
 export default function (pi: ExtensionAPI) {
   const ns = {
     name: "world",
-    description: "Control local or Tailscale macOS/Linux machines: shell (sh), files (write/read/push/pull), and batched GUI (status/windows/see/open/focus/ax/run).",
+    description: "Control local or Tailscale macOS/Linux machines: shell (sh), files (write/read/push/pull), clipboard, accessibility (ax on macOS & Linux), and batched GUI (status/windows/see/open/focus/run).",
     instructions: WORLD_INSTRUCTIONS,
   };
 
@@ -426,9 +467,9 @@ export default function (pi: ExtensionAPI) {
     label: "world.status",
     namespace: ns,
     exposure: "codemode",
-    description: "Check machine health, logical screen size [W,H], currently active window, open apps, human idle time (hid_idle_ms), and permissions in one fast call.",
+    description: "Check machine health, logical screen size [W,H], active window, open apps, pointer/hid_idle_ms, and permissions in one fast call.",
     parameters: Type.Object({
-      host: Type.Optional(Type.String({ description: "Host alias from 'world hosts list' (e.g. 'macbook'). Omit for default/local." })),
+      host: Type.Optional(Type.String({ description: "Host alias from 'world hosts list' (e.g. 'macbook'). Omit for local." })),
     }),
     outputSchema: StatusOutputSchema,
     async execute(_id, params: any) {
@@ -442,13 +483,13 @@ export default function (pi: ExtensionAPI) {
     label: "world.sh",
     namespace: ns,
     exposure: "codemode",
-    description: "Run a shell command on the target machine (fast, deterministic, background-safe). Throws if exit_code != 0 unless allow_failure: true.",
+    description: "Run a shell command on the target machine. Returns { ok, exit_code, stdout, stderr, timed_out } without throwing on non-zero exit by default (set check: true to throw on non-zero).",
     parameters: Type.Object({
       command: Type.String({ description: "Shell command executed via sh -c" }),
       host: Type.Optional(Type.String({ description: "Host alias (e.g. 'macbook')" })),
       cwd: Type.Optional(Type.String({ description: "Working directory on target machine (supports ~/...)" })),
       timeout_ms: Type.Optional(Type.Integer({ minimum: 250, maximum: 300000, description: "Timeout in ms (default 30000)" })),
-      allow_failure: Type.Optional(Type.Boolean({ description: "If true, return non-zero exit codes instead of throwing (default false)" })),
+      check: Type.Optional(Type.Boolean({ description: "If true, throw an error on non-zero exit code (default false)" })),
     }),
     outputSchema: ShOutputSchema,
     async execute(_id, params: any) {
@@ -462,7 +503,7 @@ export default function (pi: ExtensionAPI) {
         stdin: params.command,
         allowNonZeroJson: true,
       });
-      if (!data.ok && !params.allow_failure) {
+      if (!data.ok && params.check) {
         const snippet = (data.stderr || data.stdout || "").trim().slice(0, 800);
         throw new Error(`world.sh failed (exit ${data.exit_code}${data.timed_out ? ", timed out" : ""}): ${snippet}`);
       }
@@ -557,6 +598,29 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerTool({
+    name: "world__clipboard",
+    label: "world.clipboard",
+    namespace: ns,
+    exposure: "codemode",
+    description: "Read or write the target machine's system clipboard (UTF-8 text). Omit 'set' to read (great after Ctrl/Cmd+C); pass 'set' to write.",
+    parameters: Type.Object({
+      set: Type.Optional(Type.String({ description: "If provided, writes this text to the clipboard; omit to read current clipboard" })),
+      host: Type.Optional(Type.String()),
+    }),
+    outputSchema: ClipboardOutputSchema,
+    async execute(_id, params: any) {
+      const args = ["clipboard"];
+      let stdin: string | undefined;
+      if (params.set !== undefined) {
+        args.push("--set", "-");
+        stdin = String(params.set);
+      }
+      const data = await execWorld(args, { host: resolveHostArg(params), stdin });
+      return okResult(data);
+    },
+  });
+
+  pi.registerTool({
     name: "world__windows",
     label: "world.windows",
     namespace: ns,
@@ -577,21 +641,23 @@ export default function (pi: ExtensionAPI) {
     label: "world.see",
     namespace: ns,
     exposure: "codemode",
-    description: "Capture a fresh screenshot + active window + cursor. Returns res.image — pass image(res.image) to inspect visually.",
+    description: "Capture a fresh screenshot (JPEG or PNG, optional save_as path) + scale_x/scale_y + active window + cursor. Pass res.image to image(res.image).",
     parameters: Type.Object({
       host: Type.Optional(Type.String()),
       region: Type.Optional(RegionInputSchema),
-      max_width: Type.Optional(Type.Integer({ minimum: 320, maximum: 2560, description: "Default 1280" })),
+      max_width: Type.Optional(Type.Integer({ minimum: 0, maximum: 3840, description: "Default 1280 (0 = native logical resolution)" })),
       quality: Type.Optional(Type.Integer({ minimum: 30, maximum: 95, description: "JPEG quality (default 78)" })),
+      format: Type.Optional(ImageFormatSchema),
+      save_as: Type.Optional(Type.String({ description: "Save screenshot to this path (supports ~/...; .png auto-selects PNG)" })),
       windows: Type.Optional(Type.Boolean({ description: "Include full window list" })),
     }),
     outputSchema: SeeOutputSchema,
     async execute(_id, params: any) {
-      const shot = nextShotPath();
-      const args = ["see", "-o", shot];
+      const { path: shot, fmt } = resolveShotPath(params.save_as, params.format);
+      const args = ["see", "-o", shot, "--format", fmt];
       const reg = formatRegion(params.region);
       if (reg) args.push("--region", reg);
-      if (params.max_width) args.push("--max-width", String(params.max_width));
+      if (params.max_width !== undefined) args.push("--max-width", String(params.max_width));
       if (params.quality) args.push("--quality", String(params.quality));
       if (params.windows) args.push("--windows");
       const data = await execWorld(args, { host: resolveHostArg(params) });
@@ -604,15 +670,17 @@ export default function (pi: ExtensionAPI) {
     label: "world.open",
     namespace: ns,
     exposure: "codemode",
-    description: "Open a URL, file, or installed application natively, optionally waiting for its window and capturing a screenshot.",
+    description: "Open a URL, file, or installed application natively, optionally waiting for its window (URL-smart when wait: true) and capturing a screenshot.",
     parameters: Type.Object({
       target: Type.String({ description: "URL (https://...), file path, or app name (e.g. 'Google Chrome', 'Keynote')" }),
       host: Type.Optional(Type.String()),
-      wait: Type.Optional(Type.Union([Type.String(), Type.Boolean()], { description: "Window title/app substring to wait for (or true to wait for target basename/app)" })),
+      wait: Type.Optional(Type.Union([Type.String(), Type.Boolean()], { description: "Window title/app substring to wait for, or true (smart browser wait for URLs)" })),
       app: Type.Optional(Type.String({ description: "Restrict wait match to this app name (e.g. 'Google Chrome')" })),
       timeout_ms: Type.Optional(Type.Integer({ description: "Wait timeout ms (default 6000)" })),
       settle_ms: Type.Optional(Type.Integer({ description: "Visual settle ms before screenshot (default 450)" })),
       see: Type.Optional(Type.Boolean({ description: "Capture screenshot after opening/waiting" })),
+      format: Type.Optional(ImageFormatSchema),
+      save_as: Type.Optional(Type.String({ description: "Optional path to save screenshot when see: true" })),
       max_width: Type.Optional(Type.Integer()),
     }),
     outputSchema: OpenOutputSchema,
@@ -621,16 +689,23 @@ export default function (pi: ExtensionAPI) {
       if (typeof params.wait === "string" && params.wait.length > 0) {
         args.push("--wait", params.wait);
       } else if (params.wait === true) {
-        const raw = String(params.target).replace(/^https?:\/\/(www\.)?/i, "");
-        const seg = raw.split(/[/?#]/).filter(Boolean).pop() || raw;
-        const inferred = params.app || seg.replace(/\.[^.]+$/, "") || String(params.target);
-        args.push("--wait", inferred);
+        const tgt = String(params.target).trim();
+        if (/^https?:\/\//i.test(tgt)) {
+          args.push("--wait", "__url__");
+        } else {
+          const seg = tgt.split(/[/?#]/).filter(Boolean).pop() || tgt;
+          const inferred = params.app || seg.replace(/\.[^.]+$/, "") || tgt;
+          args.push("--wait", inferred);
+        }
       }
       if (params.app) args.push("--app", params.app);
       if (params.timeout_ms) args.push("--timeout-ms", String(params.timeout_ms));
       if (params.settle_ms ?? params.settle) args.push("--settle", String(params.settle_ms ?? params.settle));
-      if (params.max_width) args.push("--max-width", String(params.max_width));
-      if (params.see) args.push("--see", "-o", nextShotPath());
+      if (params.max_width !== undefined) args.push("--max-width", String(params.max_width));
+      if (params.see) {
+        const { path: shot } = resolveShotPath(params.save_as, params.format);
+        args.push("--see", "-o", shot);
+      }
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data, Boolean(params.see));
     },
@@ -643,7 +718,7 @@ export default function (pi: ExtensionAPI) {
     exposure: "codemode",
     description: "Bring a window to the front by numeric ID or title/app substring. Verifies the window actually became frontmost and throws if focus failed.",
     parameters: Type.Object({
-      target: Type.Optional(Type.Union([Type.String(), Type.Integer()], { description: "Window ID or title/app substring (e.g. 'Firefox' or 'Terminal')" })),
+      target: Type.Optional(Type.Union([Type.String(), Type.Integer()], { description: "Window ID or title/app substring (e.g. 'Chrome' or 'Terminal')" })),
       id: Type.Optional(Type.Integer({ description: "Alias for numeric window ID" })),
       host: Type.Optional(Type.String()),
       see: Type.Optional(Type.Boolean()),
@@ -656,8 +731,11 @@ export default function (pi: ExtensionAPI) {
         throw new Error("world.focus requires 'target' (window ID or title/app substring) or 'id'");
       }
       const args = ["focus", String(tgt)];
-      if (params.max_width) args.push("--max-width", String(params.max_width));
-      if (params.see) args.push("--see", "-o", nextShotPath());
+      if (params.max_width !== undefined) args.push("--max-width", String(params.max_width));
+      if (params.see) {
+        const { path: shot } = resolveShotPath();
+        args.push("--see", "-o", shot);
+      }
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data, Boolean(params.see));
     },
@@ -668,12 +746,13 @@ export default function (pi: ExtensionAPI) {
     label: "world.ax",
     namespace: ns,
     exposure: "codemode",
-    description: "Inspect or press macOS Accessibility controls (works on background windows too when window ID is passed).",
+    description: "Inspect accessibility controls (macOS AX & Linux AT-SPI2), hit-test a point via at: [x, y], or press a control by ID.",
     parameters: Type.Object({
       host: Type.Optional(Type.String()),
       query: Type.Optional(Type.String({ description: "Filter controls by label/role substring" })),
-      press: Type.Optional(Type.String({ description: "Exact control ID (ax-...) to press via AXPress" })),
-      window: Type.Optional(Type.Integer({ description: "Optional window ID (allows background AX without stealing focus)" })),
+      press: Type.Optional(Type.String({ description: "Exact control ID (ax-...) to press natively" })),
+      window: Type.Optional(Type.Integer({ description: "Optional window ID (inspect/press without stealing focus)" })),
+      at: Type.Optional(Type.Array(Type.Integer(), { minItems: 2, maxItems: 2, description: "Logical [x, y] point to hit-test which control sits underneath" })),
     }),
     outputSchema: AxOutputSchema,
     async execute(_id, params: any) {
@@ -681,6 +760,9 @@ export default function (pi: ExtensionAPI) {
       if (params.query) args.push("-q", params.query);
       if (params.press) args.push("--press", params.press);
       if (params.window !== undefined) args.push("--window", String(params.window));
+      if (Array.isArray(params.at) && params.at.length === 2) {
+        args.push("--at", `${params.at[0]},${params.at[1]}`);
+      }
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data);
     },
@@ -691,7 +773,7 @@ export default function (pi: ExtensionAPI) {
     label: "world.run",
     namespace: ns,
     exposure: "codemode",
-    description: "Execute a batched sequence of typed GUI steps in ONE round-trip with optional focus guard, visual settle, and post-batch screenshot. Throws on step failure unless continue_on_error: true.",
+    description: "Execute a batched sequence of typed GUI steps in ONE round-trip with optional focus guard, automatic post-action settle, and screenshot (JPEG/PNG). Click supports x/y OR text/id; scroll supports optional x/y.",
     parameters: Type.Object({
       steps: Type.Array(StepSchema, { minItems: 1, description: "Typed GUI steps — each has an 'op' discriminator" }),
       host: Type.Optional(Type.String()),
@@ -699,19 +781,23 @@ export default function (pi: ExtensionAPI) {
       expect_app: Type.Optional(Type.String({ description: "Abort before any input if active app does not contain this substring" })),
       yield_human_ms: Type.Optional(Type.Integer({ description: "Abort if human used mouse/keyboard within this many ms (e.g. 400)" })),
       settle_ms: Type.Optional(Type.Integer({ description: "Visual settle wait ms after batch (default 350)" })),
-      see: Type.Optional(Type.Boolean({ description: "Capture post-batch screenshot (res.image)" })),
+      see: Type.Optional(Type.Boolean({ description: "Capture post-batch screenshot (res.image) after visual settle" })),
+      format: Type.Optional(ImageFormatSchema),
+      save_as: Type.Optional(Type.String({ description: "Optional path to save screenshot when see: true" })),
       region: Type.Optional(RegionInputSchema),
-      max_width: Type.Optional(Type.Integer({ description: "Screenshot max width (default 1280)" })),
+      max_width: Type.Optional(Type.Integer({ description: "Screenshot max width (default 1280; 0 = native)" })),
       continue_on_error: Type.Optional(Type.Boolean({ description: "If true, keep running remaining steps and return ok:false instead of throwing (default false)" })),
     }),
     outputSchema: RunOutputSchema,
     async execute(_id, params: any) {
+      const shotInfo = params.see ? resolveShotPath(params.save_as, params.format) : null;
       const payload = {
         steps: params.steps,
         settle_ms: params.settle_ms ?? params.settle ?? 350,
         see: Boolean(params.see),
         max_width: params.max_width ?? 1280,
         quality: 78,
+        format: shotInfo ? shotInfo.fmt : (params.format ?? "jpeg"),
         region: parseRegionObj(params.region),
         expect_window: params.expect_window,
         expect_app: params.expect_app,
@@ -719,7 +805,7 @@ export default function (pi: ExtensionAPI) {
         continue_on_error: Boolean(params.continue_on_error),
       };
       const args = ["run", "-"];
-      if (params.see) args.push("-o", nextShotPath());
+      if (shotInfo) args.push("-o", shotInfo.path);
       const data = await execWorld(args, {
         host: resolveHostArg(params),
         stdin: JSON.stringify(payload),

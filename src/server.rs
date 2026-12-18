@@ -257,14 +257,20 @@ async fn dispatch(
         }
         (Method::POST, "/see") => {
             let req: SeeRequest = if body.is_empty() {
-                SeeRequest { max_width: 1280, quality: 78, region: None, windows: false }
+                SeeRequest {
+                    max_width: 1280,
+                    quality: 78,
+                    format: ImageFormatKind::Jpeg,
+                    region: None,
+                    windows: false,
+                }
             } else {
                 serde_json::from_slice(&body).context("invalid SeeRequest JSON")?
             };
             let t0 = Instant::now();
             let resp = tokio::task::spawn_blocking(move || -> Result<SeeResponse> {
                 let st = driver.status()?;
-                let cap = driver.capture(req.max_width, req.quality, req.region)?;
+                let cap = driver.capture(req.max_width, req.quality, req.format, req.region)?;
                 let (active, wins) = driver.windows().unwrap_or((None, Vec::new()));
                 let pointer = driver.pointer();
                 Ok(SeeResponse {
@@ -272,6 +278,9 @@ async fn dispatch(
                     screen: st.screen,
                     width: cap.width,
                     height: cap.height,
+                    scale_x: cap.scale_x,
+                    scale_y: cap.scale_y,
+                    format: cap.format,
                     region: cap.region,
                     active,
                     pointer,
@@ -279,6 +288,26 @@ async fn dispatch(
                     jpeg_b64: B64.encode(&cap.bytes),
                     elapsed_ms: t0.elapsed().as_millis() as u64,
                 })
+            })
+            .await??;
+            Ok(json_resp(StatusCode::OK, &resp))
+        }
+        (Method::POST, "/clipboard") => {
+            let req: ClipboardRequest = if body.is_empty() {
+                ClipboardRequest { text: None }
+            } else {
+                serde_json::from_slice(&body).context("invalid ClipboardRequest JSON")?
+            };
+            let resp = tokio::task::spawn_blocking(move || -> Result<ClipboardResponse> {
+                let text = match req.text {
+                    Some(t) => {
+                        driver.clipboard_set(&t)?;
+                        t
+                    }
+                    None => driver.clipboard_get()?,
+                };
+                let size = text.len();
+                Ok(ClipboardResponse { ok: true, text, size })
             })
             .await??;
             Ok(json_resp(StatusCode::OK, &resp))
@@ -303,18 +332,17 @@ async fn dispatch(
                 let prev_active = driver.windows().ok().and_then(|(a, _)| a);
                 let note = driver.open(&req.target)?;
                 if let Some(ref wait_q) = req.wait {
-                    let exclude_id = prev_active
-                        .as_ref()
-                        .filter(|a| !matches_open_target(a, &req.target, req.app.as_deref()))
-                        .map(|a| a.id);
-                    let matched = wait_for_window(&*driver, wait_q, req.app.as_deref(), exclude_id, req.timeout_ms)?;
+                    let matched = wait_after_open(&*driver, &req.target, wait_q, req.app.as_deref(), prev_active.as_ref(), req.timeout_ms)?;
+                    let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
                     return Ok(serde_json::json!({
                         "ok": true,
                         "note": format!("{note} (matched {matched:?})"),
                         "matched_window": matched,
+                        "active": active,
                     }));
                 }
-                Ok(serde_json::json!({ "ok": true, "note": note }))
+                let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
+                Ok(serde_json::json!({ "ok": true, "note": note, "active": active }))
             })
             .await??;
             Ok(json_resp(StatusCode::OK, &resp))
@@ -345,7 +373,7 @@ async fn dispatch(
         }
         (Method::POST, "/ax") => {
             let req: AxRequest = if body.is_empty() {
-                AxRequest { query: None, press: None, window: None }
+                AxRequest { query: None, press: None, window: None, at: None }
             } else {
                 serde_json::from_slice(&body).context("invalid AxRequest")?
             };
@@ -373,7 +401,20 @@ async fn dispatch(
                         note: if pressed { None } else { Some(format!("control {pid} not found")) },
                     });
                 }
-                let (active, controls, note) = driver.ax_controls(req.query.as_deref(), req.window)?;
+                let (active, mut controls, note) = driver.ax_controls(req.query.as_deref(), req.window)?;
+                if let Some((px, py)) = req.at {
+                    // Hit-test: keep controls whose bounds contain (px, py), sorted smallest area first (most specific element first)
+                    controls.retain(|c| {
+                        c.bounds.is_some_and(|b| {
+                            px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h
+                        })
+                    });
+                    controls.sort_by_key(|c| {
+                        c.bounds
+                            .map(|b| i64::from(b.w.max(1)) * i64::from(b.h.max(1)))
+                            .unwrap_or(i64::MAX)
+                    });
+                }
                 Ok(AxResponse { ok: true, active, pressed: None, controls, note })
             })
             .await??;
@@ -509,6 +550,20 @@ fn win_matches(w: &WindowInfo, needle_lc: &str, app_lc: Option<&str>) -> bool {
     w.title.to_ascii_lowercase().contains(needle_lc) || w.app.to_ascii_lowercase().contains(needle_lc)
 }
 
+fn is_browser_app(app: &str) -> bool {
+    let app_lc = app.to_ascii_lowercase();
+    app_lc.contains("chrome")
+        || app_lc.contains("chromium")
+        || app_lc.contains("safari")
+        || app_lc.contains("firefox")
+        || app_lc.contains("arc")
+        || app_lc.contains("brave")
+        || app_lc.contains("edge")
+        || app_lc.contains("helium")
+        || app_lc.contains("vivaldi")
+        || app_lc.contains("browser")
+}
+
 fn wait_for_window(
     driver: &dyn DesktopDriver,
     needle: &str,
@@ -536,6 +591,80 @@ fn wait_for_window(
         std::thread::sleep(Duration::from_millis(80));
     }
     Err(anyhow!("timed out waiting for window matching {needle:?}"))
+}
+
+/// Smart post-open window wait:
+/// - If wait_q is "__url__" (auto-inferred from wait:true on an http(s) URL), wait until a browser
+///   window is active/changed title (or appears) without matching the raw URL string against page title.
+/// - If target is an http(s) URL and wait_q looks like a raw URL/host:port, also accept a browser
+///   title change so `world open http://127.0.0.1:8765 --wait 127.0.0.1:8765` never spuriously times out.
+fn wait_after_open(
+    driver: &dyn DesktopDriver,
+    target: &str,
+    wait_q: &str,
+    app_filter: Option<&str>,
+    prev_active: Option<&WindowInfo>,
+    timeout_ms: u64,
+) -> Result<String> {
+    let t_lc = target.trim().to_ascii_lowercase();
+    let is_http = t_lc.starts_with("http://") || t_lc.starts_with("https://");
+    let wait_trimmed = wait_q.trim();
+    let is_auto_url = wait_trimmed == "__url__" || (is_http && (wait_trimmed.contains("://") || wait_trimmed.contains("127.0.0.1") || wait_trimmed.contains("localhost")));
+
+    if is_auto_url {
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(50, 30_000));
+        let prev_title = prev_active.map(|w| w.title.clone());
+        let prev_was_browser = prev_active.is_some_and(|w| is_browser_app(&w.app));
+        let app_lc = app_filter.map(|s| s.to_ascii_lowercase());
+        let mut seen_browser_at: Option<Instant> = None;
+        while Instant::now() < deadline {
+            if let Ok((active, wins)) = driver.windows() {
+                if let Some(a) = active {
+                    let app_ok = match &app_lc {
+                        Some(al) => a.app.to_ascii_lowercase().contains(al),
+                        None => is_browser_app(&a.app),
+                    };
+                    if app_ok {
+                        let title_changed = prev_title.as_deref() != Some(a.title.as_str());
+                        if !prev_was_browser || title_changed {
+                            // Give the page a brief moment to finish first paint
+                            std::thread::sleep(Duration::from_millis(200));
+                            let title = driver
+                                .windows()
+                                .ok()
+                                .and_then(|(act, _)| act)
+                                .map(|w| format!("{} ({})", w.title, w.app))
+                                .unwrap_or_else(|| format!("{} ({})", a.title, a.app));
+                            return Ok(title);
+                        }
+                        if seen_browser_at.is_none() {
+                            seen_browser_at = Some(Instant::now());
+                        } else if seen_browser_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(900)) {
+                            // Same-title reload or already on that page
+                            return Ok(format!("{} ({})", a.title, a.app));
+                        }
+                    }
+                }
+                if seen_browser_at.is_none() {
+                    if let Some(w) = wins.into_iter().find(|w| match &app_lc {
+                        Some(al) => w.app.to_ascii_lowercase().contains(al),
+                        None => is_browser_app(&w.app),
+                    }) {
+                        if !prev_was_browser || prev_title.as_deref() != Some(w.title.as_str()) {
+                            return Ok(format!("{} ({})", w.title, w.app));
+                        }
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+        return Err(anyhow!("timed out waiting for browser window after opening {target:?}"));
+    }
+
+    let exclude_id = prev_active
+        .filter(|a| !matches_open_target(a, target, app_filter))
+        .map(|a| a.id);
+    wait_for_window(driver, wait_q, app_filter, exclude_id, timeout_ms)
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
@@ -701,20 +830,29 @@ fn wait_for_ax(driver: &dyn DesktopDriver, needle: &str, timeout_ms: u64) -> Res
     Err(anyhow!("timed out waiting for AX control matching {needle:?}"))
 }
 
-fn settle_visual(driver: &dyn DesktopDriver, max_ms: u64) -> u64 {
+fn settle_visual(driver: &dyn DesktopDriver, max_ms: u64, min_initial_ms: u64) -> u64 {
     if max_ms == 0 {
         return 0;
     }
     let settle_start = Instant::now();
     let cap = Duration::from_millis(max_ms.min(3000));
+    // Give the compositor/app at least one full frame + event loop cycle to start repainting
+    // before sampling luma; otherwise two identical pre-paint frames trigger an immediate false "quiet"!
+    let init_wait = min_initial_ms.min(max_ms);
+    if init_wait > 0 {
+        std::thread::sleep(Duration::from_millis(init_wait));
+    }
+    if settle_start.elapsed() >= cap {
+        return settle_start.elapsed().as_millis() as u64;
+    }
     if let Ok(Some(mut prev)) = driver.sample_luma() {
         let mut quiet = 0u8;
         while settle_start.elapsed() < cap {
-            std::thread::sleep(Duration::from_millis(35));
+            std::thread::sleep(Duration::from_millis(45));
             if let Ok(Some(curr)) = driver.sample_luma() {
                 let d = prev.diff(&curr);
                 prev = curr;
-                if d < 0.35 {
+                if d < 0.25 {
                     quiet += 1;
                     if quiet >= 2 {
                         break;
@@ -727,7 +865,7 @@ fn settle_visual(driver: &dyn DesktopDriver, max_ms: u64) -> u64 {
             }
         }
     } else {
-        std::thread::sleep(Duration::from_millis(max_ms.min(200)));
+        std::thread::sleep(Duration::from_millis(max_ms.saturating_sub(init_wait).min(150)));
     }
     settle_start.elapsed().as_millis() as u64
 }
@@ -750,11 +888,42 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
         let outcome: Result<Option<String>> = match precheck {
             Err(e) => Err(e),
             Ok(()) => match step {
-                Step::Click { x, y, button, clicks, count, gap_ms, modifiers } => {
+                Step::Click { x, y, text, id, window, button, clicks, count, gap_ms, modifiers } => {
+                    let (tx, ty, target_note) = match (x, y) {
+                        (Some(px), Some(py)) => (*px, *py, None),
+                        _ => {
+                            let lookup_q = text.as_deref();
+                            let (_, ctrls, _) = driver.ax_controls(lookup_q, *window)?;
+                            let matched = if let Some(exact_id) = id.as_deref() {
+                                ctrls.into_iter().find(|c| c.id == exact_id)
+                            } else if let Some(q) = lookup_q {
+                                let q_lc = q.to_ascii_lowercase();
+                                // Prefer exact name match, then enabled with bounds
+                                ctrls
+                                    .into_iter()
+                                    .filter(|c| c.bounds.is_some())
+                                    .max_by_key(|c| {
+                                        let exact = c.name.to_ascii_lowercase() == q_lc;
+                                        (exact, c.enabled, !c.name.is_empty())
+                                    })
+                            } else {
+                                bail!("click requires either (x, y) or 'text'/'id'");
+                            };
+                            let ctrl = matched.ok_or_else(|| {
+                                anyhow!("no accessibility control with bounds matching text={text:?} id={id:?}")
+                            })?;
+                            let b = ctrl.bounds.ok_or_else(|| {
+                                anyhow!("control {:?} ({}) has no screen bounds", ctrl.name, ctrl.id)
+                            })?;
+                            let cx = b.x + b.w / 2;
+                            let cy = b.y + b.h / 2;
+                            (cx, cy, Some(format!("clicked {:?} [{}] at ({cx},{cy})", ctrl.name, ctrl.role)))
+                        }
+                    };
                     let n = (*count).clamp(1, 50);
-                    let mut out = Ok(None);
+                    let mut out = Ok(target_note);
                     for i in 0..n {
-                        if let Err(e) = driver.click(*x, *y, *button, *clicks, modifiers) {
+                        if let Err(e) = driver.click(tx, ty, *button, *clicks, modifiers) {
                             out = Err(e);
                             break;
                         }
@@ -780,7 +949,20 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                     out
                 }
                 Step::Scroll { x, y, dx, dy, modifiers } => {
-                    driver.scroll(*x, *y, *dx, *dy, modifiers).map(|()| None)
+                    let (sx, sy) = match (x, y) {
+                        (Some(px), Some(py)) => (*px, *py),
+                        _ => {
+                            if let Some(p) = driver.pointer() {
+                                (x.unwrap_or(p.x), y.unwrap_or(p.y))
+                            } else if let Ok((Some(a), _)) = driver.windows() {
+                                (x.unwrap_or(a.bounds.x + a.bounds.w / 2), y.unwrap_or(a.bounds.y + a.bounds.h / 2))
+                            } else {
+                                let st = driver.status()?;
+                                (x.unwrap_or(i32::from(st.screen.0) / 2), y.unwrap_or(i32::from(st.screen.1) / 2))
+                            }
+                        }
+                    };
+                    driver.scroll(sx, sy, *dx, *dy, modifiers).map(|()| None)
                 }
                 Step::Key { combo, count } => driver.key(combo, *count).map(|()| None),
                 Step::KeyHold { key, ms } => driver.key_hold(key, *ms).map(|()| None),
@@ -804,11 +986,7 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                     let prev_active = driver.windows().ok().and_then(|(a, _)| a);
                     let note = driver.open(target)?;
                     if let Some(w) = wait {
-                        let exclude_id = prev_active
-                            .as_ref()
-                            .filter(|a| !matches_open_target(a, target, app.as_deref()))
-                            .map(|a| a.id);
-                        let matched = wait_for_window(driver, w, app.as_deref(), exclude_id, *timeout_ms)?;
+                        let matched = wait_after_open(driver, target, w, app.as_deref(), prev_active.as_ref(), *timeout_ms)?;
                         Ok(Some(format!("{note} (matched {matched:?})")))
                     } else {
                         Ok(Some(note))
@@ -844,7 +1022,7 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                     Ok(None)
                 }
                 Step::Settle { max_ms } => {
-                    let ms = settle_visual(driver, *max_ms);
+                    let ms = settle_visual(driver, *max_ms, 120);
                     Ok(Some(format!("settled in {ms}ms")))
                 }
                 Step::Wait { window, app, ax, timeout_ms } => {
@@ -874,17 +1052,25 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
         }
     }
 
-    let settled_ms = settle_visual(driver, req.settle_ms);
+    let effective_settle = if req.see && req.settle_ms == 0 { 220 } else { req.settle_ms };
+    let min_initial = if req.see { 160 } else { 80 };
+    let settled_ms = settle_visual(driver, effective_settle, min_initial);
     let st = driver.status()?;
     let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
     let pointer = driver.pointer();
-    let (jpeg_b64, image_size) = if req.see {
-        match driver.capture(req.max_width, req.quality, req.region) {
-            Ok(c) => (Some(B64.encode(&c.bytes)), Some((c.width, c.height))),
-            Err(_) => (None, None),
+    let (jpeg_b64, image_format, image_size, scale_x, scale_y) = if req.see {
+        match driver.capture(req.max_width, req.quality, req.format, req.region) {
+            Ok(c) => (
+                Some(B64.encode(&c.bytes)),
+                Some(c.format),
+                Some((c.width, c.height)),
+                Some(c.scale_x),
+                Some(c.scale_y),
+            ),
+            Err(_) => (None, None, None, None, None),
         }
     } else {
-        (None, None)
+        (None, None, None, None, None)
     };
 
     let first_err = results.iter().find(|r| !r.ok);
@@ -910,7 +1096,10 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
         active,
         pointer,
         jpeg_b64,
+        format: image_format,
         image_size,
+        scale_x,
+        scale_y,
     })
 }
 

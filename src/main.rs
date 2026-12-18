@@ -68,9 +68,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Capture the screen (saves JPEG and prints active window + cursor + path)
+    /// Capture the screen (saves JPEG or PNG and prints active window + cursor + scale + path)
     See {
-        /// Output JPEG path (defaults to ~/Temp/world-shots/shot-<ts>.jpg)
+        /// Output image path (defaults to ~/Temp/world-shots/shot-<ts>.<ext>; .png implies PNG format)
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// Max output image width in pixels (0 = native logical resolution)
@@ -79,6 +79,9 @@ enum Command {
         /// JPEG quality (30..95)
         #[arg(long, default_value_t = 78)]
         quality: u8,
+        /// Image format: jpeg or png (default jpeg; auto-detected from -o *.png)
+        #[arg(long)]
+        format: Option<String>,
         /// Crop region as x,y,w,h in logical desktop coordinates
         #[arg(long)]
         region: Option<String>,
@@ -328,17 +331,27 @@ enum Command {
         out: Option<PathBuf>,
     },
 
-    /// Inspect focused (or --window ID) Accessibility controls or press a control by ID
+    /// Read or write the target machine's system clipboard (UTF-8 text)
+    Clipboard {
+        /// Text to set into clipboard (omit to read current clipboard; pass '-' to read stdin)
+        #[arg(long)]
+        set: Option<String>,
+    },
+
+    /// Inspect focused (or --window ID) Accessibility controls, hit-test a point (--at x,y), or press by ID
     Ax {
         /// Filter controls by substring on name, role, or id
         #[arg(short, long)]
         query: Option<String>,
-        /// Press a specific control ID natively (AXPress)
+        /// Press a specific control ID natively
         #[arg(long)]
         press: Option<String>,
-        /// Optional window ID to inspect/press in the background (macOS)
+        /// Optional window ID to inspect/press (works on background windows)
         #[arg(short, long)]
         window: Option<u32>,
+        /// Optional logical screen point "x,y" to hit-test which control sits underneath
+        #[arg(long)]
+        at: Option<String>,
     },
 
     /// Run a batch of steps in ONE round-trip (from JSON stdin/file, --steps JSON, or repeatable -s/--step DSL)
@@ -373,6 +386,9 @@ enum Command {
         /// Max image width for trailing --see screenshot
         #[arg(long, default_value_t = 1280)]
         max_width: u32,
+        /// Image format for --see screenshot: jpeg or png
+        #[arg(long)]
+        format: Option<String>,
         /// Capture a fresh screenshot after the batch
         #[arg(long)]
         see: bool,
@@ -537,6 +553,35 @@ fn read_auth_key(file: Option<PathBuf>) -> Result<Option<String>> {
     Ok(std::env::var("WORLD_TS_AUTHKEY").ok().filter(|s| !s.trim().is_empty()))
 }
 
+fn parse_point(raw: &str) -> Result<(i32, i32)> {
+    let nums: Vec<i32> = raw
+        .split(',')
+        .map(|s| s.trim().parse::<i32>())
+        .collect::<std::result::Result<_, _>>()
+        .with_context(|| format!("expected point as x,y (got {raw:?})"))?;
+    ensure!(nums.len() == 2, "expected 2 integers x,y");
+    Ok((nums[0], nums[1]))
+}
+
+fn parse_image_format(fmt: Option<&str>, out: Option<&PathBuf>) -> Result<ImageFormatKind> {
+    if let Some(f) = fmt {
+        return match f.trim().to_ascii_lowercase().as_str() {
+            "jpeg" | "jpg" => Ok(ImageFormatKind::Jpeg),
+            "png" => Ok(ImageFormatKind::Png),
+            other => bail!("unsupported image format {other:?}; expected 'jpeg' or 'png'"),
+        };
+    }
+    if let Some(p) = out {
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("png"))
+        {
+            return Ok(ImageFormatKind::Png);
+        }
+    }
+    Ok(ImageFormatKind::Jpeg)
+}
+
 fn parse_region(raw: &str) -> Result<Rect> {
     let nums: Vec<i32> = raw
         .split(',')
@@ -596,7 +641,7 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
                 else if let Some(n) = lc.strip_prefix('x').and_then(|v| v.parse::<u8>().ok()) { count = n; }
                 else { modifiers.push(t.to_string()); }
             }
-            Ok(Step::Click { x, y, button, clicks, count, gap_ms: 60, modifiers })
+            Ok(Step::Click { x: Some(x), y: Some(y), text: None, id: None, window: None, button, clicks, count, gap_ms: 60, modifiers })
         }
         "move" => {
             ensure!(toks.len() >= 2, "move expects: move X Y [instant]");
@@ -630,7 +675,7 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
             let y: i32 = toks[1].parse()?;
             let dy: i32 = toks[2].parse()?;
             let dx: i32 = toks.get(3).and_then(|v| v.parse().ok()).unwrap_or(0);
-            Ok(Step::Scroll { x, y, dx, dy, modifiers: Vec::new() })
+            Ok(Step::Scroll { x: Some(x), y: Some(y), dx, dy, modifiers: Vec::new() })
         }
         "key" => {
             ensure!(!toks.is_empty(), "key expects: key COMBO [xN]");
@@ -691,10 +736,20 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
     }
 }
 
-fn save_jpeg(b64: &str, out: Option<PathBuf>) -> Result<PathBuf> {
-    let bytes = B64.decode(b64).context("invalid base64 JPEG from server")?;
+fn expand_tilde_local(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    if let Some(rest) = s.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    p
+}
+
+fn save_image(b64: &str, format: ImageFormatKind, out: Option<PathBuf>) -> Result<PathBuf> {
+    let bytes = B64.decode(b64).context("invalid base64 image from server")?;
     let path = match out {
-        Some(p) => p,
+        Some(p) => expand_tilde_local(p),
         None => {
             let dir = config::default_screenshots_dir();
             std::fs::create_dir_all(&dir)?;
@@ -702,7 +757,7 @@ fn save_jpeg(b64: &str, out: Option<PathBuf>) -> Result<PathBuf> {
                 .duration_since(UNIX_EPOCH)
                 .map(|d| d.as_millis())
                 .unwrap_or(0);
-            dir.join(format!("shot-{ts}.jpg"))
+            dir.join(format!("shot-{ts}.{}", format.ext()))
         }
     };
     if let Some(parent) = path.parent() {
@@ -732,8 +787,9 @@ fn fmt_pointer(p: &Option<PointerInfo>) -> String {
 }
 
 fn print_run_outcome(resp: &RunResponse, out: Option<PathBuf>, json_mode: bool) -> Result<()> {
+    let fmt = resp.format.unwrap_or(ImageFormatKind::Jpeg);
     let saved_path = match &resp.jpeg_b64 {
-        Some(b64) => Some(save_jpeg(b64, out)?),
+        Some(b64) => Some(save_image(b64, fmt, out)?),
         None => None,
     };
     if json_mode {
@@ -783,6 +839,7 @@ fn default_run_req(steps: Vec<Step>, settle_ms: u64, see: bool) -> RunRequest {
         see,
         max_width: 1280,
         quality: 78,
+        format: ImageFormatKind::Jpeg,
         region: None,
         expect_window: None,
         expect_app: None,
@@ -820,11 +877,12 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             print_status(&c, &st, cli.json)?;
             Ok(())
         }
-        Command::See { out, max_width, quality, region, windows } => {
+        Command::See { out, max_width, quality, format, region, windows } => {
             let region = region.as_deref().map(parse_region).transpose()?;
+            let fmt = parse_image_format(format.as_deref(), out.as_ref())?;
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c.see(&SeeRequest { max_width, quality, region, windows }).await?;
-            let path = save_jpeg(&resp.jpeg_b64, out)?;
+            let resp = c.see(&SeeRequest { max_width, quality, format: fmt, region, windows }).await?;
+            let path = save_image(&resp.jpeg_b64, resp.format, out)?;
             if cli.json {
                 let mut v = serde_json::to_value(&resp)?;
                 if let Some(obj) = v.as_object_mut() {
@@ -1074,7 +1132,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let resp = c
                 .run(&default_run_req(
-                    vec![Step::Click { x, y, button, clicks, count, gap_ms: gap, modifiers }],
+                    vec![Step::Click { x: Some(x), y: Some(y), text: None, id: None, window: None, button, clicks, count, gap_ms: gap, modifiers }],
                     settle,
                     see,
                 ))
@@ -1104,7 +1162,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let resp = c
                 .run(&default_run_req(
-                    vec![Step::Scroll { x, y, dx, dy, modifiers }],
+                    vec![Step::Scroll { x: Some(x), y: Some(y), dx, dy, modifiers }],
                     settle,
                     see,
                 ))
@@ -1139,9 +1197,28 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 .await?;
             print_run_outcome(&resp, out, cli.json)
         }
-        Command::Ax { query, press, window } => {
+        Command::Clipboard { set } => {
+            let text = match set {
+                Some(s) if s == "-" => {
+                    let mut buf = String::new();
+                    std::io::stdin().read_to_string(&mut buf)?;
+                    Some(buf)
+                }
+                other => other,
+            };
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c.ax(&AxRequest { query, press, window }).await?;
+            let resp = c.clipboard(&ClipboardRequest { text }).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                print!("{}", resp.text);
+            }
+            Ok(())
+        }
+        Command::Ax { query, press, window, at } => {
+            let at = at.as_deref().map(parse_point).transpose()?;
+            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
+            let resp = c.ax(&AxRequest { query, press, window, at }).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
@@ -1188,6 +1265,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             continue_on_error,
             region,
             max_width,
+            format,
             see,
             out,
         } => {
@@ -1227,6 +1305,9 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             if continue_on_error { req.continue_on_error = true; }
             if let Some(r) = region.as_deref() { req.region = Some(parse_region(r)?); }
             if max_width != 1280 { req.max_width = max_width; }
+            if format.is_some() || out.as_ref().is_some_and(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png"))) {
+                req.format = parse_image_format(format.as_deref(), out.as_ref())?;
+            }
             if see { req.see = true; }
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let resp = c.run(&req).await?;
@@ -1690,7 +1771,7 @@ mod tests {
         let steps: Vec<Step> = types::parse_steps_json(raw).unwrap();
         assert_eq!(steps.len(), 5);
         match &steps[0] {
-            Step::Click { x: 450, y: 240, button: 3, .. } => {}
+            Step::Click { x: Some(450), y: Some(240), button: 3, .. } => {}
             other => panic!("unexpected {other:?}"),
         }
         match &steps[2] {
@@ -1702,7 +1783,7 @@ mod tests {
     #[test]
     fn parse_step_dsl_works() {
         match parse_step_dsl("click 520 238 double x2").unwrap() {
-            Step::Click { x: 520, y: 238, clicks: 2, count: 2, .. } => {}
+            Step::Click { x: Some(520), y: Some(238), clicks: 2, count: 2, .. } => {}
             other => panic!("unexpected {other:?}"),
         }
         match parse_step_dsl("drag 1260 760 1260 360 350 x3").unwrap() {
@@ -1722,5 +1803,27 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert!(parse_step_dsl("bogus 1 2").is_err());
+    }
+
+    #[test]
+    fn v06_click_by_text_scroll_optional_and_png_format() {
+        let raw = r#"[
+            {"op": "click", "text": "Submit"},
+            {"op": "scroll", "dy": 5}
+        ]"#;
+        let steps = types::parse_steps_json(raw).unwrap();
+        assert_eq!(steps.len(), 2);
+        match &steps[0] {
+            Step::Click { x: None, y: None, text: Some(t), .. } if t == "Submit" => {}
+            other => panic!("unexpected {other:?}"),
+        }
+        match &steps[1] {
+            Step::Scroll { x: None, y: None, dy: 5, .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(parse_image_format(None, Some(&PathBuf::from("/tmp/x.png"))).unwrap(), ImageFormatKind::Png);
+        assert_eq!(parse_image_format(Some("png"), None).unwrap(), ImageFormatKind::Png);
+        assert_eq!(parse_image_format(None, None).unwrap(), ImageFormatKind::Jpeg);
+        assert_eq!(parse_point("120,340").unwrap(), (120, 340));
     }
 }
