@@ -88,8 +88,10 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" artifacts/*.tar.gz artifacts/SHA256SUMS.txt --clobber
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" artifacts/*.tar.gz artifacts/SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" artifacts/*.tar.gz artifacts/SHA256SUMS.txt               --title "world $TAG"               --generate-notes
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" artifacts/*.tar.gz artifacts/SHA256SUMS.txt \
+              --title "world $TAG" \
+              --generate-notes
           fi

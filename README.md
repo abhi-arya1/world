@@ -44,7 +44,7 @@ world see                          # Screenshot (JPEG/PNG) + scale + active wind
 world windows                      # List visible windows with IDs and bounds
 world ax -q "Save"                 # Inspect macOS AX / Linux AT-SPI2 controls
 world open https://desmos.com/3d --wait Desmos --see
-world run --see -s "click 520 238" -s "paste z=sin(x) enter" -s "drag 1260 760 1260 360 x3"
+world run --see -s "click 520 238" -s "paste_enter z=sin(x)" -s "drag 1260 760 1260 360 x3"
 ```
 
 Target any host on demand with `-S <host>` / `-H <host>` or `WORLD_SERVER=<host>`.
