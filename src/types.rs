@@ -137,7 +137,7 @@ pub struct SeeRequest {
     pub windows: bool,
 }
 
-fn default_max_width() -> u32 { 1280 }
+fn default_max_width() -> u32 { 1024 }
 fn default_quality() -> u8 { 78 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -599,7 +599,7 @@ pub struct RunRequest {
     pub continue_on_error: bool,
 }
 
-fn default_run_settle_ms() -> u64 { 350 }
+fn default_run_settle_ms() -> u64 { 550 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepResult {

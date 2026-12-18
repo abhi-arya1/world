@@ -55,6 +55,7 @@ struct ServerState {
     ts: std::sync::RwLock<TsRuntime>,
     auth_policy: AuthPolicy,
     exec_enabled: bool,
+    display: Option<String>,
 }
 
 fn json_resp<T: Serialize>(code: StatusCode, body: &T) -> Response<RespBody> {
@@ -352,7 +353,7 @@ async fn dispatch(
                 return Ok(err_resp(StatusCode::FORBIDDEN, "shell execution is disabled on this server (--no-exec)"));
             }
             let req: ExecRequest = serde_json::from_slice(&body).context("invalid ExecRequest")?;
-            let resp = execute_shell(req).await?;
+            let resp = execute_shell(req, state.display.as_deref()).await?;
             Ok(json_resp(StatusCode::OK, &resp))
         }
         (Method::POST, "/fs/read") => {
@@ -681,7 +682,7 @@ fn expand_tilde(path: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-async fn execute_shell(req: ExecRequest) -> Result<ExecResponse> {
+async fn execute_shell(req: ExecRequest, display: Option<&str>) -> Result<ExecResponse> {
     use tokio::io::AsyncWriteExt;
     use tokio::process::Command;
 
@@ -707,11 +708,23 @@ async fn execute_shell(req: ExecRequest) -> Result<ExecResponse> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(not(target_os = "linux"))]
+    let _ = display;
     #[cfg(target_os = "linux")]
-    if std::env::var("DISPLAY").map(|d| !d.is_empty()).unwrap_or(false) {
-        cmd.env_remove("WAYLAND_DISPLAY")
-            .env("GDK_BACKEND", "x11")
-            .env("QT_QPA_PLATFORM", "xcb");
+    {
+        let resolved_display = display
+            .map(str::to_string)
+            .or_else(|| std::env::var("DISPLAY").ok().filter(|d| !d.is_empty()));
+        if let Some(d) = resolved_display {
+            cmd.env("DISPLAY", d)
+                .env_remove("WAYLAND_DISPLAY")
+                .env("GDK_BACKEND", "x11")
+                .env("QT_QPA_PLATFORM", "xcb")
+                .env("GTK_MODULES", "gail:atk-bridge")
+                .env("SAL_USE_VCLPLUGIN", "gtk3")
+                .env("QT_ACCESSIBILITY", "1")
+                .env("ACCESSIBILITY_ENABLED", "1");
+        }
     }
     if req.stdin.is_some() {
         cmd.stdin(std::process::Stdio::piped());
@@ -830,31 +843,73 @@ fn wait_for_ax(driver: &dyn DesktopDriver, needle: &str, timeout_ms: u64) -> Res
     Err(anyhow!("timed out waiting for AX control matching {needle:?}"))
 }
 
-fn settle_visual(driver: &dyn DesktopDriver, max_ms: u64, min_initial_ms: u64) -> u64 {
+/// Two-phase visual settle:
+/// 1) If `before` is provided (sampled right before the batch ran), wait briefly for pixels to
+///    actually change vs `before` (up to `change_wait_ms`) so apps/compositors that take 60-200ms
+///    to repaint (LibreOffice Calc, Chrome, Electron) don't trigger a false "quiet" on stale pre-action pixels.
+/// 2) Once the display has changed (or the change window expires for no-op inputs), wait until two
+///    consecutive 45ms luma samples stabilize (< 0.25 mean diff) or `max_ms` elapses.
+fn settle_visual(
+    driver: &dyn DesktopDriver,
+    max_ms: u64,
+    min_initial_ms: u64,
+    before: Option<&crate::platform::LumaSample>,
+) -> u64 {
     if max_ms == 0 {
         return 0;
     }
     let settle_start = Instant::now();
     let cap = Duration::from_millis(max_ms.min(3000));
-    // Give the compositor/app at least one full frame + event loop cycle to start repainting
-    // before sampling luma; otherwise two identical pre-paint frames trigger an immediate false "quiet"!
-    let init_wait = min_initial_ms.min(max_ms);
-    if init_wait > 0 {
-        std::thread::sleep(Duration::from_millis(init_wait));
+
+    // Phase 1: wait for first visible paint change if we have a pre-action frame.
+    let mut saw_change = false;
+    let mut prev: Option<crate::platform::LumaSample> = None;
+    if let Some(base) = before {
+        let change_cap = Duration::from_millis(min_initial_ms.max(240).min(max_ms).min(450));
+        // Brief initial floor so XTest/CGEvent reaches the app before the first poll
+        std::thread::sleep(Duration::from_millis(35.min(max_ms)));
+        while settle_start.elapsed() < change_cap {
+            if let Ok(Some(curr)) = driver.sample_luma() {
+                if base.diff(&curr) >= 0.30 {
+                    saw_change = true;
+                    prev = Some(curr);
+                    break;
+                }
+                prev = Some(curr);
+            } else {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(35));
+        }
+    } else {
+        let init_wait = min_initial_ms.min(max_ms);
+        if init_wait > 0 {
+            std::thread::sleep(Duration::from_millis(init_wait));
+        }
     }
+
     if settle_start.elapsed() >= cap {
         return settle_start.elapsed().as_millis() as u64;
     }
-    if let Ok(Some(mut prev)) = driver.sample_luma() {
+
+    // Phase 2: once paint started (or if no baseline was supplied), wait for animation/paint to quiet down.
+    // If we had a baseline and saw zero change across the whole change window (e.g. clicking an already-focused field),
+    // one quick quiet check is enough so we don't burn the entire max_ms budget.
+    let required_quiet: u8 = if before.is_some() && !saw_change { 1 } else { 2 };
+    let first = match prev {
+        Some(p) => Some(p),
+        None => driver.sample_luma().ok().flatten(),
+    };
+    if let Some(mut last) = first {
         let mut quiet = 0u8;
         while settle_start.elapsed() < cap {
             std::thread::sleep(Duration::from_millis(45));
             if let Ok(Some(curr)) = driver.sample_luma() {
-                let d = prev.diff(&curr);
-                prev = curr;
+                let d = last.diff(&curr);
+                last = curr;
                 if d < 0.25 {
                     quiet += 1;
-                    if quiet >= 2 {
+                    if quiet >= required_quiet {
                         break;
                     }
                 } else {
@@ -865,7 +920,7 @@ fn settle_visual(driver: &dyn DesktopDriver, max_ms: u64, min_initial_ms: u64) -
             }
         }
     } else {
-        std::thread::sleep(Duration::from_millis(max_ms.saturating_sub(init_wait).min(150)));
+        std::thread::sleep(Duration::from_millis(max_ms.saturating_sub(min_initial_ms).min(150)));
     }
     settle_start.elapsed().as_millis() as u64
 }
@@ -874,6 +929,12 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
     let t0 = Instant::now();
     let mut results = Vec::with_capacity(req.steps.len());
     let mut all_ok = true;
+    let has_input = req.steps.iter().any(is_input_step);
+    let pre_luma = if req.see && has_input && req.settle_ms > 0 {
+        driver.sample_luma().ok().flatten()
+    } else {
+        None
+    };
 
     for (index, step) in req.steps.iter().enumerate() {
         let op = step_name(step).to_string();
@@ -1022,7 +1083,7 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                     Ok(None)
                 }
                 Step::Settle { max_ms } => {
-                    let ms = settle_visual(driver, *max_ms, 120);
+                    let ms = settle_visual(driver, *max_ms, 120, None);
                     Ok(Some(format!("settled in {ms}ms")))
                 }
                 Step::Wait { window, app, ax, timeout_ms } => {
@@ -1052,9 +1113,9 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
         }
     }
 
-    let effective_settle = if req.see && req.settle_ms == 0 { 220 } else { req.settle_ms };
-    let min_initial = if req.see { 160 } else { 80 };
-    let settled_ms = settle_visual(driver, effective_settle, min_initial);
+    let effective_settle = if req.see && req.settle_ms == 0 { 300 } else { req.settle_ms };
+    let min_initial = if req.see { 240 } else { 80 };
+    let settled_ms = settle_visual(driver, effective_settle, min_initial, pre_luma.as_ref());
     let st = driver.status()?;
     let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
     let pointer = driver.pointer();
@@ -1225,6 +1286,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         }),
         auth_policy,
         exec_enabled: !opts.no_exec,
+        display: opts.display.clone().or_else(|| std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())),
     });
 
     let login_watcher = if let Some(ref node) = managed_node {

@@ -434,28 +434,79 @@ function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.6).
+const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.6.1).
 
 ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
 - status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
-- sh({ command, cwd?, timeout_ms?, check?, host? }) — shell command. Returns { ok, exit_code, stdout, stderr, timed_out } WITHOUT throwing by default (set check:true to throw on nonzero).
+- sh({ command, cwd?, timeout_ms?, check?, host? }) — shell command (inherits DISPLAY & AT-SPI2 a11y env). Returns { ok, exit_code, stdout, stderr, timed_out } WITHOUT throwing by default (set check:true to throw on nonzero).
 - write({ path, content, mode?, host? }) / read({ path, host? }) — direct UTF-8 file I/O (zero escaping).
 - push({ local, remote, host? }) / pull({ remote, local?, host? }) — binary file transfer up to 20 MiB.
 - clipboard({ set?, host? }) — read (omit set) or write (set: "text") the system clipboard (instant GUI read-back after Ctrl/Cmd+C!).
 - windows({ host? }) — list all visible windows with IDs, app, title, bounds.
-- see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, windows?, host? }) — screenshot + scale_x/scale_y + active + pointer + res.image.
+- see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, windows?, host? }) — screenshot (default 1024px) + scale_x/scale_y + active + pointer + res.image.
 - open({ target, wait?: string|boolean, app?, timeout_ms?, see?, save_as?, format?, max_width?, host? }) — open URL/file/app (URL wait:true waits smartly for browser).
 - focus({ target|id, see?, max_width?, host? }) — raise & verify frontmost window.
 - ax({ query?, press?, window?, at?: [x,y], host? }) — macOS AX & Linux AT-SPI2 controls with bounds, hit-test via at:[x,y], or press by ID.
-- run({ steps, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (click supports x/y OR text/id; scroll supports optional x/y; post-action settle before see:true).
+- run({ steps, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (click supports x/y OR text/id; scroll supports optional x/y; two-phase pixel-change settle before see:true).
 
-OPERATING RULES:
+OPERATING RULES (SPEED & RELIABILITY):
 1. Start with ONE tools.world.status() call to get screen [W,H], active window, open_apps, accessibility.
-2. Files, scripts, builds, data → tools.world.write + tools.world.sh. Visual/interactive apps → tools.world.open/ax/run/see/clipboard.
-3. Prefer world.ax() or { op: "click", text: "..." } over blind pixel guessing when accessibility controls exist; when using coordinates from a downscaled screenshot, multiply image coords by res.scale_x / res.scale_y (+ region.x/y if cropped) — logical desktop coords always match status().screen.
-4. Batch multi-step GUI sequences in ONE tools.world.run({ expect_window, see: true, steps: [...] }) call. Pass res.image to image(res.image) to view it.`;
+2. Files, scripts, builds, data → tools.world.write + tools.world.sh (or tools.write for local scripts — avoid embedding huge Python/HTML scripts with '$' inside JS template literals to prevent syntax errors; prefer tools.write or String.raw/array join).
+3. Run independent web/shell/file checks in parallel (Promise.all). Do NOT add redundant bash sleep calls after world.run({ see: true }) — World waits for pixel change + settle automatically.
+4. Prefer world.ax() or { op: "click", text: "..." } over blind pixel guessing when accessibility controls exist; when using coordinates from a downscaled screenshot, multiply image coords by res.scale_x / res.scale_y (+ region.x/y if cropped) — logical desktop coords always match status().screen.
+5. Batch multi-step GUI sequences in ONE tools.world.run({ expect_window, see: true, steps: [...] }) call. Pass res.image to image(res.image) only when you actually need to look at it (older screenshots are auto-pruned in batches to keep context fast).`;
+
+// Cache-friendly batch image pruning: only prune when total image blocks across the transcript
+// exceed PRUNE_TRIGGER, then drop images older than the newest KEEP_RECENT. Because the watermark
+// only jumps every ~(PRUNE_TRIGGER - KEEP_RECENT) images, KV prompt cache stays hot between prunes.
+const IMAGE_PRUNE_TRIGGER = 9;
+const IMAGE_KEEP_RECENT = 4;
 
 export default function (pi: ExtensionAPI) {
+  let prunedBeforeMsgIdx = -1;
+
+  pi.on("context", (event) => {
+    const msgs = event.messages as any[];
+    if (!Array.isArray(msgs) || msgs.length === 0) return;
+
+    // Collect indices of messages carrying image blocks
+    const imgMsgIndices: number[] = [];
+    for (let i = 0; i < msgs.length; i++) {
+      const content = msgs[i]?.content;
+      if (Array.isArray(content) && content.some((b: any) => b?.type === "image")) {
+        imgMsgIndices.push(i);
+      }
+    }
+
+    // Count how many images are still live (at or after our current watermark)
+    const liveIndices = imgMsgIndices.filter((idx) => idx >= prunedBeforeMsgIdx);
+    if (liveIndices.length >= IMAGE_PRUNE_TRIGGER) {
+      const cutPos = liveIndices.length - IMAGE_KEEP_RECENT;
+      prunedBeforeMsgIdx = liveIndices[cutPos];
+    }
+
+    if (prunedBeforeMsgIdx <= 0) return;
+
+    // Replace image blocks strictly before prunedBeforeMsgIdx with tiny text placeholders
+    let changed = false;
+    const next = msgs.map((m, i) => {
+      if (i >= prunedBeforeMsgIdx) return m;
+      const content = m?.content;
+      if (!Array.isArray(content) || !content.some((b: any) => b?.type === "image")) return m;
+      changed = true;
+      const newContent = content.map((b: any) =>
+        b?.type === "image"
+          ? { type: "text", text: "[earlier screenshot omitted to keep context fast]" }
+          : b,
+      );
+      return { ...m, content: newContent };
+    });
+
+    if (changed) {
+      return { messages: next };
+    }
+  });
+
   const ns = {
     name: "world",
     description: "Control local or Tailscale macOS/Linux machines: shell (sh), files (write/read/push/pull), clipboard, accessibility (ax on macOS & Linux), and batched GUI (status/windows/see/open/focus/run).",
@@ -645,7 +696,7 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       host: Type.Optional(Type.String()),
       region: Type.Optional(RegionInputSchema),
-      max_width: Type.Optional(Type.Integer({ minimum: 0, maximum: 3840, description: "Default 1280 (0 = native logical resolution)" })),
+      max_width: Type.Optional(Type.Integer({ minimum: 0, maximum: 3840, description: "Default 1024 (0 = native logical resolution)" })),
       quality: Type.Optional(Type.Integer({ minimum: 30, maximum: 95, description: "JPEG quality (default 78)" })),
       format: Type.Optional(ImageFormatSchema),
       save_as: Type.Optional(Type.String({ description: "Save screenshot to this path (supports ~/...; .png auto-selects PNG)" })),
@@ -780,12 +831,12 @@ export default function (pi: ExtensionAPI) {
       expect_window: Type.Optional(Type.String({ description: "Abort before any input if active window title/app does not contain this substring" })),
       expect_app: Type.Optional(Type.String({ description: "Abort before any input if active app does not contain this substring" })),
       yield_human_ms: Type.Optional(Type.Integer({ description: "Abort if human used mouse/keyboard within this many ms (e.g. 400)" })),
-      settle_ms: Type.Optional(Type.Integer({ description: "Visual settle wait ms after batch (default 350)" })),
+      settle_ms: Type.Optional(Type.Integer({ description: "Visual settle wait ms after batch (default 550; two-phase pixel-change + quiet)" })),
       see: Type.Optional(Type.Boolean({ description: "Capture post-batch screenshot (res.image) after visual settle" })),
       format: Type.Optional(ImageFormatSchema),
       save_as: Type.Optional(Type.String({ description: "Optional path to save screenshot when see: true" })),
       region: Type.Optional(RegionInputSchema),
-      max_width: Type.Optional(Type.Integer({ description: "Screenshot max width (default 1280; 0 = native)" })),
+      max_width: Type.Optional(Type.Integer({ description: "Screenshot max width (default 1024; 0 = native)" })),
       continue_on_error: Type.Optional(Type.Boolean({ description: "If true, keep running remaining steps and return ok:false instead of throwing (default false)" })),
     }),
     outputSchema: RunOutputSchema,
@@ -793,9 +844,9 @@ export default function (pi: ExtensionAPI) {
       const shotInfo = params.see ? resolveShotPath(params.save_as, params.format) : null;
       const payload = {
         steps: params.steps,
-        settle_ms: params.settle_ms ?? params.settle ?? 350,
+        settle_ms: params.settle_ms ?? params.settle ?? 550,
         see: Boolean(params.see),
-        max_width: params.max_width ?? 1280,
+        max_width: params.max_width ?? 1024,
         quality: 78,
         format: shotInfo ? shotInfo.fmt : (params.format ?? "jpeg"),
         region: parseRegionObj(params.region),

@@ -1577,8 +1577,8 @@ fn resolve_key(tok: &str) -> Option<(CGKeyCode, bool)> {
         "capslock" | "caps_lock" => (K_VK_CAPS_LOCK, false),
         "home" => (K_VK_HOME, false),
         "end" => (K_VK_END, false),
-        "pageup" | "page_up" => (K_VK_PAGE_UP, false),
-        "pagedown" | "page_down" => (K_VK_PAGE_DOWN, false),
+        "pageup" | "page_up" | "pgup" | "prior" => (K_VK_PAGE_UP, false),
+        "pagedown" | "page_down" | "pgdn" | "pgdown" | "next" => (K_VK_PAGE_DOWN, false),
         "left" => (K_VK_LEFT_ARROW, false),
         "right" => (K_VK_RIGHT_ARROW, false),
         "down" => (K_VK_DOWN_ARROW, false),
@@ -2106,7 +2106,16 @@ impl DesktopDriver for Platform {
         };
         let action = cf_string("AXPress")?;
         let err = unsafe { AXUIElementPerformAction(elem.as_ptr(), action.as_ptr()) };
-        ensure!(err == K_AX_ERROR_SUCCESS, "AXPress failed with AXError {err}");
-        Ok(true)
+        if err == K_AX_ERROR_SUCCESS {
+            return Ok(true);
+        }
+        // Fallback: some macOS controls (AXTab, AXRow, AXCell) reject AXPress; click their bounds center instead
+        if let Some(b) = ax_bounds(elem.as_ptr()) {
+            let cx = b.x + b.w / 2;
+            let cy = b.y + b.h / 2;
+            self.click(cx, cy, 1, 1, &[])?;
+            return Ok(true);
+        }
+        bail!("AXPress failed with AXError {err} and control has no bounds")
     }
 }

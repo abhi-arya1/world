@@ -74,7 +74,7 @@ enum Command {
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// Max output image width in pixels (0 = native logical resolution)
-        #[arg(long, default_value_t = 1280)]
+        #[arg(long, default_value_t = 1024)]
         max_width: u32,
         /// JPEG quality (30..95)
         #[arg(long, default_value_t = 78)]
@@ -166,7 +166,7 @@ enum Command {
         #[arg(long)]
         see: bool,
         /// Max image width for --see screenshot
-        #[arg(long, default_value_t = 1280)]
+        #[arg(long, default_value_t = 1024)]
         max_width: u32,
         /// Optional path for --see screenshot
         #[arg(short, long)]
@@ -181,7 +181,7 @@ enum Command {
         #[arg(long)]
         see: bool,
         /// Max image width for --see screenshot
-        #[arg(long, default_value_t = 1280)]
+        #[arg(long, default_value_t = 1024)]
         max_width: u32,
         /// Optional path for --see screenshot
         #[arg(short, long)]
@@ -384,7 +384,7 @@ enum Command {
         #[arg(long)]
         region: Option<String>,
         /// Max image width for trailing --see screenshot
-        #[arg(long, default_value_t = 1280)]
+        #[arg(long, default_value_t = 1024)]
         max_width: u32,
         /// Image format for --see screenshot: jpeg or png
         #[arg(long)]
@@ -837,7 +837,7 @@ fn default_run_req(steps: Vec<Step>, settle_ms: u64, see: bool) -> RunRequest {
         steps,
         settle_ms,
         see,
-        max_width: 1280,
+        max_width: 1024,
         quality: 78,
         format: ImageFormatKind::Jpeg,
         region: None,
@@ -1304,7 +1304,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             if let Some(y) = yield_human_ms { req.yield_human_ms = Some(y); }
             if continue_on_error { req.continue_on_error = true; }
             if let Some(r) = region.as_deref() { req.region = Some(parse_region(r)?); }
-            if max_width != 1280 { req.max_width = max_width; }
+            if max_width != 1024 { req.max_width = max_width; }
             if format.is_some() || out.as_ref().is_some_and(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("png"))) {
                 req.format = parse_image_format(format.as_deref(), out.as_ref())?;
             }

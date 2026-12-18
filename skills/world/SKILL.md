@@ -3,19 +3,19 @@ name: world
 description: Control local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), direct file read/write/transfer (write, read, push, pull), system clipboard (clipboard), accessibility tree & hit-testing (ax on macOS & Linux AT-SPI2), and fast batched GUI automation (status, windows, see, open, focus, run). Use whenever a task involves acting on another machine or interacting with desktop apps.
 ---
 
-# World — Native Computer Control (v0.6)
+# World — Native Computer Control (v0.6.1)
 
 World gives you the whole computer — shell, filesystem, clipboard, accessibility tree, and batched GUI — over one fast surface across macOS and Linux.
 
 ## Pick the Fastest Tool for Each Step
 - **Files, scripts, installs, builds, data, headless automation → `world.write` + `world.sh`**
-  - Writing scripts/configs/text? Use `tools.world.write({ host, path, content })` — zero bash-quoting bugs.
+  - Writing scripts/configs/text? Use `tools.world.write({ host, path, content })` (or `tools.write` locally) — zero bash-quoting bugs; avoid embedding large Python/HTML strings containing `$` inside JS template literals.
   - `tools.world.sh` returns `{ ok, exit_code, stdout, stderr, timed_out }` cleanly **without** throwing on non-zero exit (so sibling `Promise.all` calls are never cancelled; pass `check: true` only when you want it to throw).
 - **Visual / interactive desktop apps → `world.open` / `world.focus` / `world.ax` / `world.run` / `world.see` / `world.clipboard`**
   - **Prefer semantic controls over blind pixel clicks:** Call `tools.world.ax({ query })` (works on **both** macOS AX and Linux AT-SPI2!) or click by label directly via `{ op: "click", text: "Button Name" }` / `{ op: "press", query: "Save" }`.
   - **Hit-test any coordinate** before guessing with `tools.world.ax({ at: [x, y] })`.
   - **Instant GUI read-back:** Copy selected text/cells/URLs with `{ op: "key", combo: "ctrl+c" }` (or `cmd+c` on Mac) and read exact text via `tools.world.clipboard()`.
-  - **Batch** deterministic clicks/keys/pastes into ONE `world.run({ expect_window, see: true, steps: [...] })` call. Post-action visual settle runs automatically before `see: true` captures the frame.
+  - **Batch** deterministic clicks/keys/pastes into ONE `world.run({ expect_window, see: true, steps: [...] })` call. Two-phase pixel-change + quiet settle runs automatically before `see: true` captures the frame (no manual `sleep` needed).
   - **Screenshots & PNG export:** `world.see({ format: "png", save_as: "~/Downloads/out.png", max_width: 0 })` saves a lossless full-res PNG directly in one call. Always inspect `res.scale_x` / `res.scale_y` if mapping pixels from a downscaled screenshot back to logical desktop coordinates.
 
 ## In Pi Codemode (`tools.world.*`)
