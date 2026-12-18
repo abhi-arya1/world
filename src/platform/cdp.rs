@@ -308,65 +308,92 @@ fn pick_page_ws_path(port: u16, active_title: Option<&str>) -> Result<String> {
     Ok(after_scheme[idx..].to_string())
 }
 
-/// Minimal RFC 6455 client over loopback TCP for a single CDP Runtime.evaluate call.
-fn ws_eval_json(port: u16, ws_path: &str, expression: &str, user_gesture: bool) -> Result<Value> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
-        .with_context(|| format!("CDP ws connect 127.0.0.1:{port} failed"))?;
-    let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+/// Minimal RFC 6455 loopback WebSocket session for multi-command CDP calls.
+struct CdpWs {
+    stream: TcpStream,
+    reader: BufReader<TcpStream>,
+    next_id: u64,
+}
 
-    // Standard RFC 6455 upgrade (fixed 16-byte nonce base64 is fine on loopback)
-    let upgrade = format!(
-        "GET {ws_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
-    );
-    stream.write_all(upgrade.as_bytes())?;
-    stream.flush()?;
+impl CdpWs {
+    fn connect(port: u16, ws_path: &str) -> Result<Self> {
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+            .with_context(|| format!("CDP ws connect 127.0.0.1:{port} failed"))?;
+        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
 
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut status_line = String::new();
-    reader.read_line(&mut status_line)?;
-    if !status_line.contains("101") {
-        bail!("CDP WebSocket handshake failed: {}", status_line.trim());
-    }
-    loop {
-        let mut line = String::new();
-        reader.read_line(&mut line)?;
-        if line == "\r\n" || line == "\n" || line.is_empty() {
-            break;
+        // Standard RFC 6455 upgrade (fixed 16-byte nonce base64 is fine on loopback)
+        let upgrade = format!(
+            "GET {ws_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+        );
+        stream.write_all(upgrade.as_bytes())?;
+        stream.flush()?;
+
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut status_line = String::new();
+        reader.read_line(&mut status_line)?;
+        if !status_line.contains("101") {
+            bail!("CDP WebSocket handshake failed: {}", status_line.trim());
         }
-    }
-
-    let payload = serde_json::json!({
-        "id": 1,
-        "method": "Runtime.evaluate",
-        "params": {
-            "expression": expression,
-            "returnByValue": true,
-            "awaitPromise": false,
-            "userGesture": user_gesture
-        }
-    })
-    .to_string();
-    ws_write_text_frame(&mut stream, payload.as_bytes())?;
-
-    // Read frames until we receive response id == 1
-    for _ in 0..32 {
-        let text = ws_read_text_frame(&mut reader)?;
-        if let Ok(msg) = serde_json::from_str::<Value>(&text) {
-            if msg.get("id").and_then(Value::as_u64) == Some(1) {
-                if let Some(err) = msg.get("error") {
-                    bail!("CDP error: {err}");
-                }
-                let val = msg
-                    .pointer("/result/result/value")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                return Ok(val);
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            if line == "\r\n" || line == "\n" || line.is_empty() {
+                break;
             }
         }
+
+        Ok(Self {
+            stream,
+            reader,
+            next_id: 1,
+        })
     }
-    bail!("CDP Runtime.evaluate returned no matching response")
+
+    fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let payload = serde_json::json!({
+            "id": id,
+            "method": method,
+            "params": params
+        })
+        .to_string();
+        ws_write_text_frame(&mut self.stream, payload.as_bytes())?;
+
+        for _ in 0..64 {
+            let text = ws_read_text_frame(&mut self.reader)?;
+            if let Ok(msg) = serde_json::from_str::<Value>(&text) {
+                if msg.get("id").and_then(Value::as_u64) == Some(id) {
+                    if let Some(err) = msg.get("error") {
+                        bail!("CDP {method} error: {err}");
+                    }
+                    return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                }
+            }
+        }
+        bail!("CDP {method} returned no matching response")
+    }
+
+    fn eval_json(&mut self, expression: &str, user_gesture: bool) -> Result<Value> {
+        let res = self.call(
+            "Runtime.evaluate",
+            serde_json::json!({
+                "expression": expression,
+                "returnByValue": true,
+                "awaitPromise": false,
+                "userGesture": user_gesture
+            }),
+        )?;
+        Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
+    }
+}
+
+/// Minimal RFC 6455 client over loopback TCP for a single CDP Runtime.evaluate call.
+fn ws_eval_json(port: u16, ws_path: &str, expression: &str, user_gesture: bool) -> Result<Value> {
+    let mut ws = CdpWs::connect(port, ws_path)?;
+    ws.eval_json(expression, user_gesture)
 }
 
 fn ws_write_text_frame(w: &mut impl Write, data: &[u8]) -> Result<()> {
@@ -461,7 +488,20 @@ pub fn list_controls(
         if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) continue;
         const st = getComputedStyle(el);
         if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
-        const role = el.getAttribute('role') || el.tagName.toLowerCase();
+        const tag = el.tagName.toLowerCase();
+        const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
+        const implicitRole =
+          tag === 'a' ? 'link' :
+          tag === 'textarea' ? 'textbox' :
+          tag === 'select' ? 'combobox' :
+          tag === 'input' ? (
+            inputType === 'checkbox' ? 'checkbox' :
+            inputType === 'radio' ? 'radio' :
+            (inputType === 'submit' || inputType === 'button' || inputType === 'reset') ? 'button' :
+            inputType === 'range' ? 'slider' :
+            'textbox'
+          ) : tag;
+        const role = (el.getAttribute('role') || implicitRole).toLowerCase();
         const name = (
           el.getAttribute('aria-label') ||
           el.getAttribute('title') ||
@@ -470,7 +510,7 @@ pub fn list_controls(
           el.value ||
           ''
         ).replace(/\s+/g, ' ').trim().slice(0, 120);
-        if (!name && role !== 'input' && role !== 'textarea') continue;
+        if (!name && tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
         out.push({
           id: 'cdp:' + i,
           role: role,
@@ -521,26 +561,78 @@ pub fn list_controls(
     ))
 }
 
-/// Trigger a `cdp:<idx>` control via DOM focus + click.
+/// Trigger a `cdp:<idx>` control with real trusted browser mouse events
+/// (`Input.dispatchMouseEvent`: mouseMoved -> mousePressed -> mouseReleased),
+/// matching Playwright/Puppeteer so clipboard writes, file pickers, popups,
+/// and pointerdown-driven UI components receive `isTrusted: true` user activation.
+/// Falls back to DOM `el.click()` only if the element has zero layout rect.
 pub fn press_control(port: u16, window: Option<&WindowInfo>, id: &str) -> Result<bool> {
     let idx: usize = id
         .strip_prefix("cdp:")
         .and_then(|s| s.parse().ok())
         .ok_or_else(|| anyhow!("invalid CDP control id {id:?}"))?;
     let ws_path = pick_page_ws_path(port, window.map(|w| w.title.as_str()))?;
+    let mut ws = CdpWs::connect(port, &ws_path)?;
+
     let js = format!(
         r#"(function(){{
           const sel = 'a[href],button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="tab"],[role="menuitem"],[role="checkbox"],[role="radio"],[role="combobox"],[role="slider"],[contenteditable="true"]';
           const el = document.querySelectorAll(sel)[{idx}];
-          if (!el) return false;
-          el.scrollIntoView({{block:'nearest',inline:'nearest'}});
+          if (!el) return {{ found: false }};
+          el.scrollIntoView({{block:'center',inline:'center',behavior:'instant'}});
+          const r = el.getBoundingClientRect();
+          if (r.width >= 1 && r.height >= 1) {{
+            const cx = Math.min(Math.max(r.left + r.width / 2, 1), Math.max(1, window.innerWidth - 1));
+            const cy = Math.min(Math.max(r.top + r.height / 2, 1), Math.max(1, window.innerHeight - 1));
+            return {{ found: true, hasRect: true, x: cx, y: cy }};
+          }}
           if (typeof el.focus === 'function') el.focus();
           if (typeof el.click === 'function') el.click();
-          return true;
+          return {{ found: true, hasRect: false }};
         }})()"#
     );
-    let val = ws_eval_json(port, &ws_path, &js, true)?;
-    Ok(val.as_bool().unwrap_or(false))
+    let info = ws.eval_json(&js, true)?;
+    if !info.get("found").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(false);
+    }
+    if info.get("hasRect").and_then(Value::as_bool).unwrap_or(false) {
+        let x = info.get("x").and_then(Value::as_f64).unwrap_or(0.0);
+        let y = info.get("y").and_then(Value::as_f64).unwrap_or(0.0);
+        // Dispatch full trusted mouse sequence on the page without touching OS cursor
+        let _ = ws.call(
+            "Input.dispatchMouseEvent",
+            serde_json::json!({
+                "type": "mouseMoved",
+                "x": x,
+                "y": y,
+                "button": "none",
+                "buttons": 0
+            }),
+        );
+        ws.call(
+            "Input.dispatchMouseEvent",
+            serde_json::json!({
+                "type": "mousePressed",
+                "x": x,
+                "y": y,
+                "button": "left",
+                "buttons": 1,
+                "clickCount": 1
+            }),
+        )?;
+        ws.call(
+            "Input.dispatchMouseEvent",
+            serde_json::json!({
+                "type": "mouseReleased",
+                "x": x,
+                "y": y,
+                "button": "left",
+                "buttons": 0,
+                "clickCount": 1
+            }),
+        )?;
+    }
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -675,5 +767,84 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body, r#"[{"id":"t1"}]"#);
         assert!(elapsed < Duration::from_millis(250), "http_request stalled {elapsed:?} on keep-alive");
+    }
+
+    #[test]
+    fn cdp_press_control_dispatches_trusted_mouse_events() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<String>>();
+        let handle = std::thread::spawn(move || {
+            let mut methods = Vec::new();
+            for _ in 0..2 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                        break;
+                    }
+                }
+                if req_line.starts_with("GET /json/list") {
+                    let body = format!(
+                        r#"[{{"id":"tab1","type":"page","title":"Demo","url":"https://example.com","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/page/tab1"}}]"#
+                    );
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+                } else if req_line.starts_with("GET /devtools/page/tab1") {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+                    );
+                    let _ = s.flush();
+                    for _ in 0..4 {
+                        let Ok(frame_txt) = ws_read_text_frame(&mut reader) else { break };
+                        let req: Value = serde_json::from_str(&frame_txt).unwrap();
+                        let id = req.get("id").and_then(Value::as_u64).unwrap();
+                        let method = req.get("method").and_then(Value::as_str).unwrap().to_string();
+                        let etype = req.pointer("/params/type").and_then(Value::as_str).unwrap_or("");
+                        methods.push(if etype.is_empty() { method.clone() } else { format!("{method}:{etype}") });
+                        let reply = if method == "Runtime.evaluate" {
+                            serde_json::json!({
+                                "id": id,
+                                "result": { "result": { "type": "object", "value": { "found": true, "hasRect": true, "x": 150.5, "y": 220.0 } } }
+                            }).to_string()
+                        } else {
+                            serde_json::json!({ "id": id, "result": {} }).to_string()
+                        };
+                        let bytes = reply.as_bytes();
+                        let mut frame = vec![0x81u8];
+                        if bytes.len() < 126 {
+                            frame.push(bytes.len() as u8);
+                        } else {
+                            frame.push(126);
+                            frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                        }
+                        frame.extend_from_slice(bytes);
+                        let _ = s.write_all(&frame);
+                        let _ = s.flush();
+                    }
+                }
+            }
+            let _ = tx.send(methods);
+        });
+
+        let ok = press_control(port, None, "cdp:2").unwrap();
+        assert!(ok);
+        let _ = handle.join();
+        let seq = rx.recv().unwrap();
+        assert_eq!(
+            seq,
+            vec![
+                "Runtime.evaluate",
+                "Input.dispatchMouseEvent:mouseMoved",
+                "Input.dispatchMouseEvent:mousePressed",
+                "Input.dispatchMouseEvent:mouseReleased",
+            ]
+        );
     }
 }

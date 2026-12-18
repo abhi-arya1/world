@@ -3,7 +3,7 @@ name: world
 description: Control local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), direct file read/write/transfer (write, read, push, pull), system clipboard (clipboard), accessibility tree & hit-testing (ax on macOS & Linux AT-SPI2), and fast batched GUI automation (status, windows, see, open, focus, run). Use whenever a task involves acting on another machine or interacting with desktop apps.
 ---
 
-# World — Native Computer Control (v0.1.3)
+# World — Native Computer Control (v0.1.4)
 
 World gives you the whole computer — shell, filesystem, clipboard, accessibility tree, and batched GUI — over one fast surface across macOS and Linux.
 

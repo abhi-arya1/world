@@ -3,8 +3,8 @@
 #
 # Usage:
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.1.3 sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.3
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.1.4 sh
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.4
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 
@@ -13,7 +13,7 @@ unset CDPATH
 
 REPO="${WORLD_REPO:-abhi-arya1/world}"
 VERSION="${WORLD_VERSION:-latest}"
-BIN_DIR="${WORLD_BIN_DIR:-$HOME/.local/bin}"
+BIN_DIR="${WORLD_BIN_DIR:-}"
 FORCE_SOURCE=0
 
 usage() {
@@ -24,13 +24,14 @@ Usage:
   install.sh [--version <tag|latest>] [--bin-dir <dir>] [--source]
 
 Options:
-  --version <tag>   Install a specific GitHub release tag (e.g. v0.1.3). Default: latest
-  --bin-dir <dir>   Destination directory for the world binary. Default: ~/.local/bin
+  --version <tag>   Install a specific GitHub release tag (e.g. v0.1.4). Default: latest
+  --bin-dir <dir>   Destination directory for the world binary.
+                    Default: first writable PATH dir (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin)
   --source          Build from source via cargo instead of downloading a release binary
   -h, --help        Show this help message
 
 Environment:
-  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.1.3)
+  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.1.4)
   WORLD_BIN_DIR     Same as --bin-dir
 EOF
 }
@@ -108,6 +109,53 @@ case "$ARCH" in
     exit 1
     ;;
 esac
+
+# Choose a default install directory already on PATH that we can write without sudo.
+# Priority:
+#   1. Existing 'world' binary directory (in-place upgrade if writable)
+#   2. /opt/homebrew/bin (Apple Silicon macOS — on PATH, user-writable)
+#   3. /usr/local/bin (Intel macOS, root/Docker/cloud VMs, or user-writable Linux)
+#   4. ~/.local/bin (XDG user bin — if already on PATH, or final fallback)
+in_path() {
+  case ":${PATH:-}:" in
+    *":$1:"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+can_write_dir() {
+  [ -d "$1" ] && [ -w "$1" ]
+}
+
+pick_default_bin_dir() {
+  existing="$(command -v world 2>/dev/null || true)"
+  if [ -n "$existing" ]; then
+    existing_dir="$(dirname "$existing")"
+    if can_write_dir "$existing_dir"; then
+      printf '%s' "$existing_dir"
+      return 0
+    fi
+  fi
+
+  for candidate in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin" "$HOME/bin"; do
+    if in_path "$candidate" && can_write_dir "$candidate"; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+
+  # If /usr/local/bin is in PATH and we are root, we can create it if missing
+  if [ "$(id -u)" -eq 0 ] && in_path /usr/local/bin; then
+    printf '%s' "/usr/local/bin"
+    return 0
+  fi
+
+  printf '%s' "$HOME/.local/bin"
+}
+
+if [ -z "$BIN_DIR" ]; then
+  BIN_DIR="$(pick_default_bin_dir)"
+fi
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/world-install.XXXXXX")"
 cleanup() { rm -rf "$TMP_DIR"; }
