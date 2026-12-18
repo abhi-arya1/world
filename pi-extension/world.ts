@@ -608,7 +608,7 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       target: Type.String({ description: "URL (https://...), file path, or app name (e.g. 'Google Chrome', 'Keynote')" }),
       host: Type.Optional(Type.String()),
-      wait: Type.Optional(Type.String({ description: "Wait for a window title/app containing this substring" })),
+      wait: Type.Optional(Type.Union([Type.String(), Type.Boolean()], { description: "Window title/app substring to wait for (or true to wait for target basename/app)" })),
       app: Type.Optional(Type.String({ description: "Restrict wait match to this app name (e.g. 'Google Chrome')" })),
       timeout_ms: Type.Optional(Type.Integer({ description: "Wait timeout ms (default 6000)" })),
       settle_ms: Type.Optional(Type.Integer({ description: "Visual settle ms before screenshot (default 450)" })),
@@ -618,7 +618,14 @@ export default function (pi: ExtensionAPI) {
     outputSchema: OpenOutputSchema,
     async execute(_id, params: any) {
       const args = ["open", params.target];
-      if (params.wait) args.push("--wait", params.wait);
+      if (typeof params.wait === "string" && params.wait.length > 0) {
+        args.push("--wait", params.wait);
+      } else if (params.wait === true) {
+        const inferred = params.app
+          || String(params.target).replace(/^https?://(www.)?/i, "").split(/[/?#]/).filter(Boolean).pop()?.replace(/.[^.]+$/, "")
+          || String(params.target);
+        args.push("--wait", inferred);
+      }
       if (params.app) args.push("--app", params.app);
       if (params.timeout_ms) args.push("--timeout-ms", String(params.timeout_ms));
       if (params.settle_ms ?? params.settle) args.push("--settle", String(params.settle_ms ?? params.settle));
@@ -636,14 +643,19 @@ export default function (pi: ExtensionAPI) {
     exposure: "codemode",
     description: "Bring a window to the front by numeric ID or title/app substring. Verifies the window actually became frontmost and throws if focus failed.",
     parameters: Type.Object({
-      target: Type.Union([Type.String(), Type.Integer()], { description: "Window ID or title/app substring (e.g. 'Desmos' or 'Google Chrome')" }),
+      target: Type.Optional(Type.Union([Type.String(), Type.Integer()], { description: "Window ID or title/app substring (e.g. 'Desmos' or 'Google Chrome')" })),
+      id: Type.Optional(Type.Integer({ description: "Alias for numeric window ID" })),
       host: Type.Optional(Type.String()),
       see: Type.Optional(Type.Boolean()),
       max_width: Type.Optional(Type.Integer()),
     }),
     outputSchema: FocusOutputSchema,
     async execute(_id, params: any) {
-      const args = ["focus", String(params.target)];
+      const tgt = params.target ?? params.id;
+      if (tgt === undefined || tgt === null || String(tgt).trim() === "") {
+        throw new Error("world.focus requires 'target' (window ID or title/app substring) or 'id'");
+      }
+      const args = ["focus", String(tgt)];
       if (params.max_width) args.push("--max-width", String(params.max_width));
       if (params.see) args.push("--see", "-o", nextShotPath());
       const data = await execWorld(args, { host: resolveHostArg(params) });

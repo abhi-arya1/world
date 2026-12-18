@@ -578,6 +578,12 @@ async fn execute_shell(req: ExecRequest) -> Result<ExecResponse> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(target_os = "linux")]
+    if std::env::var("DISPLAY").map(|d| !d.is_empty()).unwrap_or(false) {
+        cmd.env_remove("WAYLAND_DISPLAY")
+            .env("GDK_BACKEND", "x11")
+            .env("QT_QPA_PLATFORM", "xcb");
+    }
     if req.stdin.is_some() {
         cmd.stdin(std::process::Stdio::piped());
     } else {
