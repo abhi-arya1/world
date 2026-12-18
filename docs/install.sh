@@ -309,9 +309,9 @@ case ":${PATH}:" in
     echo ""
     echo "Add ${BIN_DIR} to your PATH:"
     if [ "$OS_SLUG" = "darwin" ]; then
-      printf '  echo '''export PATH="%s:$PATH"''' >> ~/.zshrc && source ~/.zshrc\n' "$BIN_DIR"
+      printf "  echo 'export PATH=\"%s:\$PATH\"' >> ~/.zshrc && source ~/.zshrc\n" "$BIN_DIR"
     else
-      printf '  echo '''export PATH="%s:$PATH"''' >> ~/.bashrc && source ~/.bashrc\n' "$BIN_DIR"
+      printf "  echo 'export PATH=\"%s:\$PATH\"' >> ~/.bashrc && source ~/.bashrc\n" "$BIN_DIR"
     fi
     ;;
 esac
