@@ -434,7 +434,7 @@ function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.1.0).
+const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.1.1).
 
 ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
 - status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
@@ -443,17 +443,17 @@ ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); ins
 - push({ local, remote, host? }) / pull({ remote, local?, host? }) — binary file transfer up to 20 MiB.
 - clipboard({ set?, host? }) — read (omit set) or write (set: "text") the system clipboard (instant GUI read-back after Ctrl/Cmd+C!).
 - windows({ host? }) — list all visible windows with IDs, app, title, bounds.
-- see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, windows?, host? }) — screenshot (default 1024px) + scale_x/scale_y + active + pointer + res.image (save_as writes on the local caller machine; use world.push for remote hosts).
-- open({ target, wait?: string|boolean, app?, timeout_ms?, see?, save_as?, format?, max_width?, host? }) — open URL/file/app (URL wait:true waits smartly for browser).
-- focus({ target|id, see?, max_width?, host? }) — raise & verify frontmost window.
-- ax({ query?, press?, window?, at?: [x,y], host? }) — macOS AX & Linux AT-SPI2 controls with bounds, hit-test via at:[x,y], or press by ID.
-- run({ steps, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (click supports x/y OR text/id; scroll supports optional x/y; two-phase pixel-change settle before see:true).
+- see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, cursor?, windows?, host? }) — screenshot (default 1024px) + scale_x/scale_y + active + pointer + res.image (pass cursor:true to draw a crosshair at the pointer; save_as writes on the local caller machine; use world.push for remote hosts).
+- open({ target, wait?: string|boolean, app?, timeout_ms?, see?, cursor?, save_as?, format?, max_width?, host? }) — open URL/file/app (URL wait:true waits smartly for browser; fast-fails if launcher errors).
+- focus({ target|id, see?, cursor?, max_width?, host? }) — raise & verify frontmost window.
+- ax({ query?, press?, window?, at?: [x,y], coord_space?: "image"|"screen", host? }) — macOS AX & Linux AT-SPI2 controls with bounds, hit-test via at:[x,y], or press by ID.
+- run({ steps, coord_space?: "image"|"screen", coord_width?, coord_height?, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, cursor?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (pass coord_space:"image" to use coordinates directly from the last screenshot with zero mental scaling; click supports x/y OR text/id; scroll supports optional x/y; two-phase pixel-change settle before see:true).
 
 OPERATING RULES (SPEED & RELIABILITY):
 1. Start with ONE tools.world.status() call to get screen [W,H], active window, open_apps, accessibility.
 2. Files, scripts, builds, data → tools.world.write + tools.world.sh (or tools.write for local scripts — avoid embedding huge Python/HTML scripts with '$' inside JS template literals to prevent syntax errors; prefer tools.write or String.raw/array join).
 3. Run independent web/shell/file checks in parallel (Promise.all). Do NOT add redundant bash sleep calls after world.run({ see: true }) — World waits for pixel change + settle automatically.
-4. Prefer world.ax() or { op: "click", text: "..." } over blind pixel guessing when accessibility controls exist; when using coordinates from a downscaled screenshot, multiply image coords by res.scale_x / res.scale_y (+ region.x/y if cropped) — logical desktop coords always match status().screen.
+4. Prefer world.ax() or { op: "click", text: "..." } over blind pixel guessing when accessibility controls exist; when clicking visually off a screenshot, pass coord_space: "image" to world.run() / world.ax() so World auto-maps image pixels (including cropped region offsets) to logical desktop coords with zero math.
 5. Batch multi-step GUI sequences in ONE tools.world.run({ expect_window, see: true, steps: [...] }) call. Pass res.image to image(res.image) only when you actually need to look at it (older screenshots are auto-pruned in batches to keep context fast).`;
 
 // Cache-friendly batch image pruning: only prune when total image blocks across the transcript
@@ -700,6 +700,7 @@ export default function (pi: ExtensionAPI) {
       quality: Type.Optional(Type.Integer({ minimum: 30, maximum: 95, description: "JPEG quality (default 78)" })),
       format: Type.Optional(ImageFormatSchema),
       save_as: Type.Optional(Type.String({ description: "Save screenshot on the local caller machine at this path (supports ~/...; .png auto-selects PNG). Use world.push to copy to a remote host." })),
+      cursor: Type.Optional(Type.Boolean({ description: "Draw a high-contrast crosshair overlay at the current cursor position" })),
       windows: Type.Optional(Type.Boolean({ description: "Include full window list" })),
     }),
     outputSchema: SeeOutputSchema,
@@ -710,6 +711,7 @@ export default function (pi: ExtensionAPI) {
       if (reg) args.push("--region", reg);
       if (params.max_width !== undefined) args.push("--max-width", String(params.max_width));
       if (params.quality) args.push("--quality", String(params.quality));
+      if (params.cursor) args.push("--cursor");
       if (params.windows) args.push("--windows");
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data, true);
@@ -730,6 +732,7 @@ export default function (pi: ExtensionAPI) {
       timeout_ms: Type.Optional(Type.Integer({ description: "Wait timeout ms (default 12000)" })),
       settle_ms: Type.Optional(Type.Integer({ description: "Visual settle ms before screenshot (default 450)" })),
       see: Type.Optional(Type.Boolean({ description: "Capture screenshot after opening/waiting" })),
+      cursor: Type.Optional(Type.Boolean({ description: "Draw cursor crosshair overlay on screenshot" })),
       format: Type.Optional(ImageFormatSchema),
       save_as: Type.Optional(Type.String({ description: "Optional local caller path to save screenshot when see: true" })),
       max_width: Type.Optional(Type.Integer()),
@@ -756,6 +759,7 @@ export default function (pi: ExtensionAPI) {
       if (params.see) {
         const { path: shot } = resolveShotPath(params.save_as, params.format);
         args.push("--see", "-o", shot);
+        if (params.cursor) args.push("--cursor");
       }
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data, Boolean(params.see));
@@ -773,6 +777,7 @@ export default function (pi: ExtensionAPI) {
       id: Type.Optional(Type.Integer({ description: "Alias for numeric window ID" })),
       host: Type.Optional(Type.String()),
       see: Type.Optional(Type.Boolean()),
+      cursor: Type.Optional(Type.Boolean({ description: "Draw cursor crosshair overlay on screenshot" })),
       max_width: Type.Optional(Type.Integer()),
     }),
     outputSchema: FocusOutputSchema,
@@ -786,6 +791,7 @@ export default function (pi: ExtensionAPI) {
       if (params.see) {
         const { path: shot } = resolveShotPath();
         args.push("--see", "-o", shot);
+        if (params.cursor) args.push("--cursor");
       }
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data, Boolean(params.see));
@@ -803,7 +809,8 @@ export default function (pi: ExtensionAPI) {
       query: Type.Optional(Type.String({ description: "Filter controls by label/role substring" })),
       press: Type.Optional(Type.String({ description: "Exact control ID (ax-...) to press natively" })),
       window: Type.Optional(Type.Integer({ description: "Optional window ID (inspect/press without stealing focus)" })),
-      at: Type.Optional(Type.Array(Type.Integer(), { minItems: 2, maxItems: 2, description: "Logical [x, y] point to hit-test which control sits underneath" })),
+      at: Type.Optional(Type.Array(Type.Integer(), { minItems: 2, maxItems: 2, description: "[x, y] point to hit-test which control sits underneath" })),
+      coord_space: Type.Optional(Type.Union([Type.Literal("screen"), Type.Literal("image")], { description: "Coordinate space for 'at': 'screen' (default logical) or 'image' (last see screenshot pixels)" })),
     }),
     outputSchema: AxOutputSchema,
     async execute(_id, params: any) {
@@ -814,6 +821,7 @@ export default function (pi: ExtensionAPI) {
       if (Array.isArray(params.at) && params.at.length === 2) {
         args.push("--at", `${params.at[0]},${params.at[1]}`);
       }
+      if (params.coord_space) args.push("--coord-space", String(params.coord_space));
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data);
     },
@@ -828,11 +836,15 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       steps: Type.Array(StepSchema, { minItems: 1, description: "Typed GUI steps — each has an 'op' discriminator" }),
       host: Type.Optional(Type.String()),
+      coord_space: Type.Optional(Type.Union([Type.Literal("screen"), Type.Literal("image")], { description: "Coordinate space for x/y steps: 'screen' (default logical) or 'image' (auto-scaled from last see image, incl. cropped region offset)" })),
+      coord_width: Type.Optional(Type.Integer({ minimum: 1, description: "Optional explicit source image width (implies coord_space: 'image')" })),
+      coord_height: Type.Optional(Type.Integer({ minimum: 1, description: "Optional explicit source image height (implies coord_space: 'image')" })),
       expect_window: Type.Optional(Type.String({ description: "Abort before any input if active window title/app does not contain this substring" })),
       expect_app: Type.Optional(Type.String({ description: "Abort before any input if active app does not contain this substring" })),
       yield_human_ms: Type.Optional(Type.Integer({ description: "Abort if human used mouse/keyboard within this many ms (e.g. 400)" })),
       settle_ms: Type.Optional(Type.Integer({ description: "Visual settle wait ms after batch (default 550; two-phase pixel-change + quiet)" })),
       see: Type.Optional(Type.Boolean({ description: "Capture post-batch screenshot (res.image) after visual settle" })),
+      cursor: Type.Optional(Type.Boolean({ description: "Draw cursor crosshair overlay on post-batch screenshot" })),
       format: Type.Optional(ImageFormatSchema),
       save_as: Type.Optional(Type.String({ description: "Optional local caller path to save screenshot when see: true" })),
       region: Type.Optional(RegionInputSchema),
@@ -850,6 +862,10 @@ export default function (pi: ExtensionAPI) {
         quality: 78,
         format: shotInfo ? shotInfo.fmt : (params.format ?? "jpeg"),
         region: parseRegionObj(params.region),
+        cursor: Boolean(params.cursor),
+        coord_space: params.coord_space ?? "screen",
+        coord_width: params.coord_width,
+        coord_height: params.coord_height,
         expect_window: params.expect_window,
         expect_app: params.expect_app,
         yield_human_ms: params.yield_human_ms,

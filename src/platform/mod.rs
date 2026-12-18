@@ -76,9 +76,75 @@ pub use linux::Platform;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("world currently supports macOS and Linux");
 
+/// Draw a crisp, high-contrast crosshair + ring at the current pointer location on a captured RGB image.
+pub fn draw_cursor_overlay(
+    img: &mut image::RgbImage,
+    pointer_xy: (i32, i32),
+    region: Option<Rect>,
+    scale_x: f32,
+    scale_y: f32,
+) {
+    let (ox, oy) = match region {
+        Some(r) => (r.x, r.y),
+        None => (0, 0),
+    };
+    let fx = (pointer_xy.0 - ox) as f32 / scale_x.max(1e-4);
+    let fy = (pointer_xy.1 - oy) as f32 / scale_y.max(1e-4);
+    let cx = fx.round() as i32;
+    let cy = fy.round() as i32;
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    if cx < -12 || cy < -12 || cx >= w + 12 || cy >= h + 12 {
+        return;
+    }
+    let put = |im: &mut image::RgbImage, x: i32, y: i32, rgb: [u8; 3]| {
+        if x >= 0 && y >= 0 && x < w && y < h {
+            im.put_pixel(x as u32, y as u32, image::Rgb(rgb));
+        }
+    };
+    let red = [239u8, 68, 68];
+    let white = [255u8, 255, 255];
+    let dark = [20u8, 20, 20];
+
+    // Outer contrast halo + red ring (radius ~7px)
+    for dy in -9..=9i32 {
+        for dx in -9..=9i32 {
+            let d2 = dx * dx + dy * dy;
+            if (58..=81).contains(&d2) {
+                put(img, cx + dx, cy + dy, white);
+            } else if (36..=57).contains(&d2) {
+                put(img, cx + dx, cy + dy, red);
+            } else if (25..=35).contains(&d2) {
+                put(img, cx + dx, cy + dy, dark);
+            }
+        }
+    }
+    // Crosshair arms outside the ring
+    for d in 9..=13i32 {
+        for (px, py) in [(cx + d, cy), (cx - d, cy), (cx, cy + d), (cx, cy - d)] {
+            put(img, px, py, red);
+            put(img, px, py - 1, white);
+            put(img, px, py + 1, white);
+        }
+    }
+    // Center dot (3x3 white outline, 1x1 red core)
+    for dy in -1..=1i32 {
+        for dx in -1..=1i32 {
+            put(img, cx + dx, cy + dy, if dx == 0 && dy == 0 { red } else { white });
+        }
+    }
+}
+
 pub trait DesktopDriver: Send + Sync {
     fn status(&self) -> Result<PlatformStatus>;
-    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage>;
+    fn capture(
+        &self,
+        max_width: u32,
+        quality: u8,
+        format: ImageFormatKind,
+        region: Option<Rect>,
+        draw_cursor: bool,
+    ) -> Result<CapturedImage>;
     fn sample_luma(&self) -> Result<Option<LumaSample>>;
     fn windows(&self) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)>;
     fn pointer(&self) -> Option<PointerInfo>;

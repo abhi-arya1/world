@@ -801,7 +801,7 @@ fn capture_cgimage(display: CGDirectDisplayID, crop: Option<Rect>) -> Result<CgI
     Ok(img)
 }
 
-fn capture_image(max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage> {
+fn capture_image(max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>, draw_cursor: bool) -> Result<CapturedImage> {
     ensure!(unsafe { CGPreflightScreenCaptureAccess() }, "Screen Recording permission required on macOS");
     let display = unsafe { CGMainDisplayID() };
     let (sw, sh) = display_dimensions()?;
@@ -863,9 +863,14 @@ fn capture_image(max_width: u32, quality: u8, format: ImageFormatKind, region: O
         rgb.push(px[1]);
         rgb.push(px[2]);
     }
-    let img = RgbImage::from_raw(out_w, out_h, rgb).context("failed to build RGB image")?;
+    let mut img = RgbImage::from_raw(out_w, out_h, rgb).context("failed to build RGB image")?;
     let scale_x = (src_w as f32) / (out_w.max(1) as f32);
     let scale_y = (src_h as f32) / (out_h.max(1) as f32);
+    if draw_cursor {
+        if let Some(p) = read_pointer_info() {
+            super::draw_cursor_overlay(&mut img, (p.x, p.y), actual_crop, scale_x, scale_y);
+        }
+    }
     let mut buf = Vec::with_capacity(64 * 1024);
     match format {
         ImageFormatKind::Jpeg => {
@@ -1810,8 +1815,8 @@ impl DesktopDriver for Platform {
         })
     }
 
-    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage> {
-        capture_image(max_width, quality, format, region)
+    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>, draw_cursor: bool) -> Result<CapturedImage> {
+        capture_image(max_width, quality, format, region, draw_cursor)
     }
 
     fn sample_luma(&self) -> Result<Option<LumaSample>> {

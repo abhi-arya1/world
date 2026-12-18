@@ -225,7 +225,7 @@
 		<h1>world</h1>
 
 		<div class="header-row">
-			<span class="version">v0.1.0</span>
+			<span class="version">v0.1.1</span>
 			<a class="btn" href="https://github.com/abhi-arya1/world">
 				<svg viewBox="0 0 16 16" aria-hidden="true">
 					<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
@@ -281,9 +281,9 @@ world server status</pre>
 			<pre>world hosts discover
 world hosts add macbook &lt;tailscale-host&gt; --default
 
-world see
+world see --cursor
 world open https://desmos.com/3d --wait Desmos --see
-world run --see -s "click 520 238" -s "paste_enter z=sin(x)"</pre>
+world run --see --coord-space image -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 			<button class="copy-btn" data-copy="world hosts discover">copy</button>
 		</div>
 
@@ -296,10 +296,16 @@ world run --see -s "click 520 238" -s "paste_enter z=sin(x)"</pre>
 				native GUI control over the same endpoint.
 			</li>
 			<li>
-				<strong>Fast batched GUI</strong> — send multi-step UI sequences in one
-				<code>world run</code> round-trip with <code>expect_window</code> focus
-				guards, human-activity yield, and automatic two-phase pixel-change
-				settle before screenshots.
+				<strong>Fast batched GUI + image-space coords</strong> — send multi-step
+				UI sequences in one <code>world run</code> round-trip with
+				<code>--coord-space image</code> (click directly in screenshot pixels),
+				<code>--cursor</code> overlay, <code>expect_window</code> focus guards,
+				and automatic two-phase pixel-change settle.
+			</li>
+			<li>
+				<strong>Built-in MCP server</strong> — run <code>world mcp</code> to
+				connect Devin, Claude Code, Codex, or Cursor over stdio with inline
+				screenshot returns in a single tool call.
 			</li>
 			<li>
 				<strong>Native accessibility on macOS &amp; Linux</strong> — queries
@@ -342,7 +348,11 @@ world run --see -s "click 520 238" -s "paste_enter z=sin(x)"</pre>
 			</tr>
 			<tr>
 				<td><code>world run --see</code></td>
-				<td>Run batched GUI steps (JSON stdin or <code>-s</code> DSL) with guards</td>
+				<td>Run batched GUI steps (JSON or <code>-s</code> DSL) with <code>--coord-space image</code></td>
+			</tr>
+			<tr>
+				<td><code>world mcp</code></td>
+				<td>Start the built-in stdio MCP server with inline screenshots</td>
 			</tr>
 			<tr>
 				<td><code>world sh &lt;cmd&gt;</code></td>
@@ -376,15 +386,17 @@ world run --see -s "click 520 238" -s "paste_enter z=sin(x)"</pre>
 
 		<h2>Agent Setup</h2>
 		<p class="muted">
-			Every command supports <code>--json</code> and <code>-S &lt;host&gt;</code>.
-			Use <code>world skill</code> for the built-in prompt, or drop
+			Connect any MCP client (Devin, Claude Code, Codex, Cursor) via
+			<code>world mcp</code> for single-call inline screenshots and image-space
+			coordinates. Every CLI command also supports <code>--json</code> and
+			<code>-S &lt;host&gt;</code>, <code>world skill</code> prints the built-in
+			prompt, and
 			<a
 				class="inline"
 				href="https://github.com/abhi-arya1/world/blob/main/pi-extension/world.ts"
 				>pi-extension/world.ts</a
 			>
-			into <code>~/.pi/agent/extensions/</code> for typed
-			<code>tools.world.*</code> codemode tools in
+			adds typed <code>tools.world.*</code> codemode tools in
 			<a class="inline" href="https://pi.dev">Pi</a>.
 		</p>
 

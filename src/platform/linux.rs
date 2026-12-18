@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::xfixes::{self, ConnectionExt as XFixesExt};
@@ -26,14 +26,19 @@ const LUMA_STEP: u32 = 4;
 // In-process pure-Rust X11 CLIPBOARD selection owner
 // ---------------------------------------------------------------------------
 
+enum ClipboardCmd {
+    Set { bytes: Vec<u8>, ack: mpsc::Sender<Result<()>> },
+    Get { ack: mpsc::Sender<Result<String>> },
+}
+
 struct ClipboardOwner {
-    tx: mpsc::Sender<(Vec<u8>, mpsc::Sender<Result<()>>)>,
+    tx: mpsc::Sender<ClipboardCmd>,
 }
 
 impl ClipboardOwner {
     fn spawn(display: &str) -> Result<Self> {
         let disp = display.to_string();
-        let (tx, rx) = mpsc::channel::<(Vec<u8>, mpsc::Sender<Result<()>>)>();
+        let (tx, rx) = mpsc::channel::<ClipboardCmd>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<()>>();
         thread::Builder::new()
             .name("world-x11-clipboard".into())
@@ -49,7 +54,7 @@ impl ClipboardOwner {
                         0, 0, 1, 1, 0,
                         WindowClass::INPUT_ONLY,
                         0,
-                        &CreateWindowAux::new(),
+                        &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
                     )?;
                     let intern = |n: &[u8]| -> Result<Atom> {
                         Ok(conn.intern_atom(false, n)?.reply()?.atom)
@@ -58,10 +63,12 @@ impl ClipboardOwner {
                     let targets = intern(b"TARGETS")?;
                     let utf8 = intern(b"UTF8_STRING")?;
                     let text_plain = intern(b"text/plain;charset=utf-8")?;
+                    let prop = intern(b"WORLD_CLIPBOARD_PROP")?;
+                    let incr = intern(b"INCR")?;
                     conn.flush()?;
-                    Ok((conn, win, clipboard, targets, utf8, text_plain))
+                    Ok((conn, win, clipboard, targets, utf8, text_plain, prop, incr))
                 })();
-                let (conn, win, clipboard, targets, utf8, text_plain) = match init {
+                let (conn, win, clipboard, targets, utf8, text_plain, prop, incr) = match init {
                     Ok(v) => {
                         let _ = ready_tx.send(Ok(()));
                         v
@@ -73,13 +80,23 @@ impl ClipboardOwner {
                 };
                 let mut payload: Vec<u8> = Vec::new();
                 loop {
-                    while let Ok((bytes, ack)) = rx.try_recv() {
-                        payload = bytes;
-                        let r = conn
-                            .set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
-                            .and_then(|_| conn.flush())
-                            .map_err(anyhow::Error::from);
-                        let _ = ack.send(r);
+                    while let Ok(cmd) = rx.try_recv() {
+                        match cmd {
+                            ClipboardCmd::Set { bytes, ack } => {
+                                payload = bytes;
+                                let r = conn
+                                    .set_selection_owner(win, clipboard, x11rb::CURRENT_TIME)
+                                    .and_then(|_| conn.flush())
+                                    .map_err(anyhow::Error::from);
+                                let _ = ack.send(r);
+                            }
+                            ClipboardCmd::Get { ack } => {
+                                let res = read_x11_clipboard_selection(
+                                    &conn, win, clipboard, targets, utf8, text_plain, prop, incr, &payload,
+                                );
+                                let _ = ack.send(res);
+                            }
+                        }
                     }
                     loop {
                         match conn.poll_for_event() {
@@ -103,10 +120,101 @@ impl ClipboardOwner {
     fn set(&self, text: &str) -> Result<()> {
         let (ack_tx, ack_rx) = mpsc::channel();
         self.tx
-            .send((text.as_bytes().to_vec(), ack_tx))
+            .send(ClipboardCmd::Set { bytes: text.as_bytes().to_vec(), ack: ack_tx })
             .map_err(|_| anyhow::anyhow!("clipboard thread exited"))?;
         ack_rx.recv().context("clipboard ack failed")?
     }
+
+    fn get(&self) -> Result<String> {
+        let (ack_tx, ack_rx) = mpsc::channel();
+        self.tx
+            .send(ClipboardCmd::Get { ack: ack_tx })
+            .map_err(|_| anyhow::anyhow!("clipboard thread exited"))?;
+        ack_rx.recv().context("clipboard get ack failed")?
+    }
+}
+
+/// Pure-Rust X11 CLIPBOARD selection reader (handles own-ownership, UTF8_STRING/text/plain/STRING, and INCR transfers).
+fn read_x11_clipboard_selection(
+    conn: &RustConnection,
+    win: Window,
+    clipboard: Atom,
+    targets: Atom,
+    utf8: Atom,
+    text_plain: Atom,
+    prop: Atom,
+    incr: Atom,
+    own_payload: &[u8],
+) -> Result<String> {
+    let owner = conn.get_selection_owner(clipboard)?.reply()?.owner;
+    if owner == x11rb::NONE {
+        return Ok(String::new());
+    }
+    if owner == win {
+        return Ok(String::from_utf8_lossy(own_payload).into_owned());
+    }
+
+    let candidate_targets = [utf8, text_plain, Atom::from(AtomEnum::STRING)];
+    for &target in &candidate_targets {
+        let _ = conn.delete_property(win, prop);
+        conn.convert_selection(win, clipboard, target, prop, x11rb::CURRENT_TIME)?;
+        conn.flush()?;
+
+        let deadline = Instant::now() + Duration::from_millis(600);
+        let mut notified_prop: Option<Atom> = None;
+        while Instant::now() < deadline {
+            match conn.poll_for_event()? {
+                Some(Event::SelectionRequest(req)) => {
+                    handle_selection_request(conn, &req, clipboard, targets, utf8, text_plain, own_payload);
+                }
+                Some(Event::SelectionNotify(ev)) if ev.selection == clipboard => {
+                    notified_prop = Some(ev.property);
+                    break;
+                }
+                Some(_) => continue,
+                None => thread::sleep(Duration::from_millis(3)),
+            }
+        }
+
+        let Some(p) = notified_prop else {
+            continue;
+        };
+        if p == Atom::from(AtomEnum::NONE) {
+            continue;
+        }
+
+        let reply = conn.get_property(true, win, p, AtomEnum::ANY, 0, 1024 * 1024)?.reply()?;
+        if reply.type_ == incr {
+            let mut acc = Vec::new();
+            let incr_deadline = Instant::now() + Duration::from_millis(2000);
+            while Instant::now() < incr_deadline {
+                match conn.poll_for_event()? {
+                    Some(Event::SelectionRequest(req)) => {
+                        handle_selection_request(conn, &req, clipboard, targets, utf8, text_plain, own_payload);
+                    }
+                    Some(Event::PropertyNotify(pe))
+                        if pe.window == win
+                            && pe.atom == p
+                            && pe.state == x11rb::protocol::xproto::Property::NEW_VALUE =>
+                    {
+                        let chunk = conn.get_property(true, win, p, AtomEnum::ANY, 0, 1024 * 1024)?.reply()?;
+                        if chunk.value.is_empty() {
+                            break;
+                        }
+                        acc.extend_from_slice(&chunk.value);
+                        if acc.len() > 8 * 1024 * 1024 {
+                            break;
+                        }
+                    }
+                    Some(_) => continue,
+                    None => thread::sleep(Duration::from_millis(3)),
+                }
+            }
+            return Ok(String::from_utf8_lossy(&acc).into_owned());
+        }
+        return Ok(String::from_utf8_lossy(&reply.value).into_owned());
+    }
+    Ok(String::new())
 }
 
 fn handle_selection_request(
@@ -485,7 +593,7 @@ impl X11State {
         (!s.is_empty()).then_some(s)
     }
 
-    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage> {
+    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>, draw_cursor: bool) -> Result<CapturedImage> {
         let crop = region.map(|r| {
             let x = r.x.clamp(0, i32::from(self.width).saturating_sub(1));
             let y = r.y.clamp(0, i32::from(self.height).saturating_sub(1));
@@ -520,6 +628,11 @@ impl X11State {
         }
         let scale_x = (logical_w as f32) / (img.width().max(1) as f32);
         let scale_y = (logical_h as f32) / (img.height().max(1) as f32);
+        if draw_cursor {
+            if let Some((px, py, _, _)) = self.pointer_pos() {
+                super::draw_cursor_overlay(&mut img, (px, py), crop, scale_x, scale_y);
+            }
+        }
         let mut buf = Vec::with_capacity(64 * 1024);
         match format {
             ImageFormatKind::Jpeg => {
@@ -719,6 +832,31 @@ impl Platform {
         }
         None
     }
+
+    /// Fallback when xdg-open fails (e.g. headless Linux VM with no default HTTPS handler):
+    /// find an installed browser binary on PATH or common Chrome-for-Testing locations.
+    fn build_fallback_browser_open_cmd(&self, url: &str) -> Option<(String, Command)> {
+        let candidates = [
+            "google-chrome",
+            "google-chrome-stable",
+            "chromium",
+            "chromium-browser",
+            "brave-browser",
+            "firefox",
+        ];
+        let path_env = std::env::var("PATH").unwrap_or_default();
+        for name in candidates {
+            for dir in path_env.split(':').filter(|d| !d.is_empty()) {
+                let p = std::path::Path::new(dir).join(name);
+                if p.is_file() {
+                    let mut c = Command::new(&p);
+                    c.arg(url);
+                    return Some((name.to_string(), c));
+                }
+            }
+        }
+        None
+    }
 }
 
 fn build_keysym_map(conn: &RustConnection) -> Result<(HashMap<u32, (Keycode, bool)>, Keycode)> {
@@ -848,8 +986,8 @@ impl DesktopDriver for Platform {
         }
     }
 
-    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>) -> Result<CapturedImage> {
-        self.with_x11(|x| x.capture(max_width, quality, format, region))
+    fn capture(&self, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>, draw_cursor: bool) -> Result<CapturedImage> {
+        self.with_x11(|x| x.capture(max_width, quality, format, region, draw_cursor))
     }
 
     fn sample_luma(&self) -> Result<Option<LumaSample>> {
@@ -887,41 +1025,93 @@ impl DesktopDriver for Platform {
         let is_http = t.starts_with("http://") || t.starts_with("https://");
         let is_url = t.contains("://");
         let is_path = t.starts_with('/') || t.starts_with('~') || t.starts_with("./");
-        let mut cmd = if is_http {
-            // If a Chromium-family browser is already open on THIS X11 display, open the URL
-            // directly in that instance (inheriting its --user-data-dir if set). Otherwise xdg-open
-            // can route URLs to a default-profile browser running on a different display/session.
-            if let Some(c) = self.build_existing_browser_open_cmd(t) {
-                c
-            } else {
-                let mut c = Command::new("xdg-open");
-                c.arg(t);
-                c
+        let expanded = if let Some(rest) = t.strip_prefix("~/") {
+            let home = std::env::var("HOME").unwrap_or_default();
+            format!("{home}/{rest}")
+        } else {
+            t.to_string()
+        };
+
+        let configure_env = |c: &mut Command| {
+            c.env("DISPLAY", &self.display)
+                .env_remove("WAYLAND_DISPLAY")
+                .env("GDK_BACKEND", "x11")
+                .env("QT_QPA_PLATFORM", "xcb")
+                .env("GTK_MODULES", "gail:atk-bridge")
+                .env("SAL_USE_VCLPLUGIN", "gtk3")
+                .env("QT_ACCESSIBILITY", "1")
+                .env("ACCESSIBILITY_ENABLED", "1")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped());
+        };
+
+        let spawn_and_check_fast_fail = |mut c: Command, label: &str| -> Result<()> {
+            configure_env(&mut c);
+            let mut child = c.spawn().with_context(|| format!("failed to launch {label}"))?;
+            // Poll briefly (up to 300ms) so fast-failing launchers like xdg-open without a default
+            // handler fail immediately instead of burning a 12s --wait timeout.
+            let check_deadline = Instant::now() + Duration::from_millis(300);
+            while Instant::now() < check_deadline {
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        if status.success() {
+                            return Ok(());
+                        }
+                        let mut err_buf = String::new();
+                        if let Some(mut se) = child.stderr.take() {
+                            use std::io::Read;
+                            let _ = se.read_to_string(&mut err_buf);
+                        }
+                        let detail = err_buf.trim();
+                        if detail.is_empty() {
+                            bail!("{label} exited with status {status}");
+                        } else {
+                            bail!("{label} exited with status {status}: {detail}");
+                        }
+                    }
+                    Ok(None) => thread::sleep(Duration::from_millis(20)),
+                    Err(_) => break,
+                }
+            }
+            let _ = thread::Builder::new()
+                .name("world-open-reap".into())
+                .spawn(move || {
+                    let _ = child.wait();
+                });
+            Ok(())
+        };
+
+        if is_http {
+            if let Some(c) = self.build_existing_browser_open_cmd(&expanded) {
+                spawn_and_check_fast_fail(c, &format!("existing browser for {t:?}"))?;
+                return Ok(format!("opened {t}"));
+            }
+            let mut xdg = Command::new("xdg-open");
+            xdg.arg(&expanded);
+            match spawn_and_check_fast_fail(xdg, &format!("xdg-open {t:?}")) {
+                Ok(()) => return Ok(format!("opened {t}")),
+                Err(xdg_err) => {
+                    if let Some((bin_name, c)) = self.build_fallback_browser_open_cmd(&expanded) {
+                        spawn_and_check_fast_fail(c, &format!("{bin_name} {t:?}"))?;
+                        return Ok(format!("opened {t} via {bin_name}"));
+                    }
+                    return Err(xdg_err.context("no default HTTPS handler or installed browser found"));
+                }
             }
         } else if is_url || is_path {
             let mut c = Command::new("xdg-open");
-            c.arg(t);
-            c
+            c.arg(&expanded);
+            spawn_and_check_fast_fail(c, &format!("xdg-open {t:?}"))?;
+            Ok(format!("opened {t}"))
         } else {
             let mut parts = t.split_whitespace();
             let bin = parts.next().context("empty command")?;
             let mut c = Command::new(bin);
             c.args(parts);
-            c
-        };
-        cmd.env("DISPLAY", &self.display)
-            .env_remove("WAYLAND_DISPLAY")
-            .env("GDK_BACKEND", "x11")
-            .env("QT_QPA_PLATFORM", "xcb")
-            .env("GTK_MODULES", "gail:atk-bridge")
-            .env("SAL_USE_VCLPLUGIN", "gtk3")
-            .env("QT_ACCESSIBILITY", "1")
-            .env("ACCESSIBILITY_ENABLED", "1")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        cmd.spawn().with_context(|| format!("failed to launch {t:?}"))?;
-        Ok(format!("opened {t}"))
+            spawn_and_check_fast_fail(c, bin)?;
+            Ok(format!("opened {t}"))
+        }
     }
 
     fn click(&self, x: i32, y: i32, button: u8, clicks: u8, modifiers: &[String]) -> Result<()> {
@@ -1047,31 +1237,7 @@ impl DesktopDriver for Platform {
     }
 
     fn clipboard_get(&self) -> Result<String> {
-        if let Ok(out) = Command::new("xclip")
-            .args(["-o", "-selection", "clipboard"])
-            .env("DISPLAY", &self.display)
-            .env_remove("WAYLAND_DISPLAY")
-            .output()
-        {
-            if out.status.success() {
-                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-            }
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            if stderr.contains("target") && stderr.contains("not available") {
-                return Ok(String::new());
-            }
-        }
-        if let Ok(out) = Command::new("xsel")
-            .args(["--clipboard", "--output"])
-            .env("DISPLAY", &self.display)
-            .env_remove("WAYLAND_DISPLAY")
-            .output()
-        {
-            if out.status.success() {
-                return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-            }
-        }
-        bail!("failed to read X11 clipboard (install xclip or xsel)")
+        self.with_x11(|s| s.clipboard.get())
     }
 
     fn clipboard_set(&self, text: &str) -> Result<()> {

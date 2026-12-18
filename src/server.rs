@@ -48,11 +48,95 @@ struct TsRuntime {
     auth_url: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct LastView {
+    screen: (u16, u16),
+    width: u32,
+    height: u32,
+    scale_x: f32,
+    scale_y: f32,
+    region: Option<Rect>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CoordMapper {
+    scale_x: f32,
+    scale_y: f32,
+    offset_x: i32,
+    offset_y: i32,
+}
+
+impl CoordMapper {
+    fn identity() -> Self {
+        Self { scale_x: 1.0, scale_y: 1.0, offset_x: 0, offset_y: 0 }
+    }
+
+    fn resolve(
+        coord_space: CoordSpace,
+        coord_width: Option<u32>,
+        coord_height: Option<u32>,
+        screen: (u16, u16),
+        last_view: Option<LastView>,
+    ) -> Result<Self> {
+        let wants_image = coord_space == CoordSpace::Image || coord_width.is_some() || coord_height.is_some();
+        if !wants_image {
+            return Ok(Self::identity());
+        }
+        let (sw, sh) = (f32::from(screen.0.max(1)), f32::from(screen.1.max(1)));
+        if let (Some(cw), Some(ch)) = (coord_width, coord_height) {
+            ensure!(cw > 0 && ch > 0, "coord_width and coord_height must be > 0");
+            return Ok(Self {
+                scale_x: sw / (cw as f32),
+                scale_y: sh / (ch as f32),
+                offset_x: 0,
+                offset_y: 0,
+            });
+        }
+        if let Some(cw) = coord_width {
+            ensure!(cw > 0, "coord_width must be > 0");
+            let s = sw / (cw as f32);
+            return Ok(Self { scale_x: s, scale_y: s, offset_x: 0, offset_y: 0 });
+        }
+        if let Some(ch) = coord_height {
+            ensure!(ch > 0, "coord_height must be > 0");
+            let s = sh / (ch as f32);
+            return Ok(Self { scale_x: s, scale_y: s, offset_x: 0, offset_y: 0 });
+        }
+        if let Some(lv) = last_view {
+            if lv.screen == screen && lv.width > 0 && lv.height > 0 {
+                let (ox, oy) = lv.region.map(|r| (r.x, r.y)).unwrap_or((0, 0));
+                return Ok(Self {
+                    scale_x: lv.scale_x,
+                    scale_y: lv.scale_y,
+                    offset_x: ox,
+                    offset_y: oy,
+                });
+            }
+        }
+        // Fallback if no prior `see` has been recorded yet: assume default max_width=1024 full-screen capture
+        let out_w = (screen.0 as u32).min(1024).max(1);
+        let out_h = ((u64::from(screen.1) * u64::from(out_w)) / u64::from(screen.0.max(1))).max(1) as u32;
+        Ok(Self {
+            scale_x: sw / (out_w as f32),
+            scale_y: sh / (out_h as f32),
+            offset_x: 0,
+            offset_y: 0,
+        })
+    }
+
+    fn map_xy(&self, x: i32, y: i32) -> (i32, i32) {
+        let sx = (x as f32 * self.scale_x).round() as i32 + self.offset_x;
+        let sy = (y as f32 * self.scale_y).round() as i32 + self.offset_y;
+        (sx, sy)
+    }
+}
+
 struct ServerState {
     driver: Arc<Platform>,
     exec_lock: Arc<Semaphore>,
     hostname: String,
     ts: std::sync::RwLock<TsRuntime>,
+    last_view: Arc<std::sync::RwLock<Option<LastView>>>,
     auth_policy: AuthPolicy,
     exec_enabled: bool,
     display: Option<String>,
@@ -259,19 +343,31 @@ async fn dispatch(
         (Method::POST, "/see") => {
             let req: SeeRequest = if body.is_empty() {
                 SeeRequest {
-                    max_width: 1280,
+                    max_width: 1024,
                     quality: 78,
                     format: ImageFormatKind::Jpeg,
                     region: None,
                     windows: false,
+                    cursor: false,
                 }
             } else {
                 serde_json::from_slice(&body).context("invalid SeeRequest JSON")?
             };
             let t0 = Instant::now();
+            let last_view = state.last_view.clone();
             let resp = tokio::task::spawn_blocking(move || -> Result<SeeResponse> {
                 let st = driver.status()?;
-                let cap = driver.capture(req.max_width, req.quality, req.format, req.region)?;
+                let cap = driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor)?;
+                if let Ok(mut lv) = last_view.write() {
+                    *lv = Some(LastView {
+                        screen: st.screen,
+                        width: cap.width,
+                        height: cap.height,
+                        scale_x: cap.scale_x,
+                        scale_y: cap.scale_y,
+                        region: cap.region,
+                    });
+                }
                 let (active, wins) = driver.windows().unwrap_or((None, Vec::new()));
                 let pointer = driver.pointer();
                 Ok(SeeResponse {
@@ -374,7 +470,15 @@ async fn dispatch(
         }
         (Method::POST, "/ax") => {
             let req: AxRequest = if body.is_empty() {
-                AxRequest { query: None, press: None, window: None, at: None }
+                AxRequest {
+                    query: None,
+                    press: None,
+                    window: None,
+                    at: None,
+                    coord_space: CoordSpace::Screen,
+                    coord_width: None,
+                    coord_height: None,
+                }
             } else {
                 serde_json::from_slice(&body).context("invalid AxRequest")?
             };
@@ -390,6 +494,7 @@ async fn dispatch(
             } else {
                 None
             };
+            let last_view = state.last_view.clone();
             let resp = tokio::task::spawn_blocking(move || -> Result<AxResponse> {
                 if let Some(ref pid) = req.press {
                     let pressed = driver.ax_press(pid, req.window)?;
@@ -403,7 +508,11 @@ async fn dispatch(
                     });
                 }
                 let (active, mut controls, note) = driver.ax_controls(req.query.as_deref(), req.window)?;
-                if let Some((px, py)) = req.at {
+                if let Some((raw_x, raw_y)) = req.at {
+                    let st = driver.status()?;
+                    let lv = last_view.read().ok().and_then(|g| *g);
+                    let mapper = CoordMapper::resolve(req.coord_space, req.coord_width, req.coord_height, st.screen, lv)?;
+                    let (px, py) = mapper.map_xy(raw_x, raw_y);
                     // Hit-test: keep controls whose bounds contain (px, py), sorted smallest area first (most specific element first)
                     controls.retain(|c| {
                         c.bounds.is_some_and(|b| {
@@ -424,7 +533,8 @@ async fn dispatch(
         (Method::POST, "/run") => {
             let req: RunRequest = serde_json::from_slice(&body).context("invalid RunRequest")?;
             ensure!(!req.steps.is_empty() && req.steps.len() <= 256, "steps must be 1..=256");
-            let resp = tokio::task::spawn_blocking(move || execute_run(&*driver, req)).await??;
+            let last_view = state.last_view.clone();
+            let resp = tokio::task::spawn_blocking(move || execute_run(&*driver, req, &last_view)).await??;
             Ok(json_resp(StatusCode::OK, &resp))
         }
         _ => Ok(err_resp(StatusCode::NOT_FOUND, format!("unknown route {path}"))),
@@ -925,11 +1035,24 @@ fn settle_visual(
     settle_start.elapsed().as_millis() as u64
 }
 
-fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunResponse> {
+fn execute_run(
+    driver: &dyn DesktopDriver,
+    req: RunRequest,
+    last_view: &std::sync::RwLock<Option<LastView>>,
+) -> Result<RunResponse> {
     let t0 = Instant::now();
     let mut results = Vec::with_capacity(req.steps.len());
     let mut all_ok = true;
     let has_input = req.steps.iter().any(is_input_step);
+    let initial_screen = driver.status()?.screen;
+    let lv_snapshot = last_view.read().ok().and_then(|g| *g);
+    let mapper = CoordMapper::resolve(
+        req.coord_space,
+        req.coord_width,
+        req.coord_height,
+        initial_screen,
+        lv_snapshot,
+    )?;
     let pre_luma = if req.see && has_input && req.settle_ms > 0 {
         driver.sample_luma().ok().flatten()
     } else {
@@ -951,7 +1074,10 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
             Ok(()) => match step {
                 Step::Click { x, y, text, id, window, button, clicks, count, gap_ms, modifiers } => {
                     let (tx, ty, target_note) = match (x, y) {
-                        (Some(px), Some(py)) => (*px, *py, None),
+                        (Some(px), Some(py)) => {
+                            let (mx, my) = mapper.map_xy(*px, *py);
+                            (mx, my, None)
+                        }
                         _ => {
                             let lookup_q = text.as_deref();
                             let (_, ctrls, _) = driver.ax_controls(lookup_q, *window)?;
@@ -994,12 +1120,17 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                     }
                     out
                 }
-                Step::Move { x, y, instant } => driver.move_cursor(*x, *y, *instant).map(|()| None),
+                Step::Move { x, y, instant } => {
+                    let (mx, my) = mapper.map_xy(*x, *y);
+                    driver.move_cursor(mx, my, *instant).map(|()| None)
+                }
                 Step::Drag { x1, y1, x2, y2, button, ms, count, gap_ms, modifiers } => {
+                    let (mx1, my1) = mapper.map_xy(*x1, *y1);
+                    let (mx2, my2) = mapper.map_xy(*x2, *y2);
                     let n = (*count).clamp(1, 20);
                     let mut out = Ok(None);
                     for i in 0..n {
-                        if let Err(e) = driver.drag(*x1, *y1, *x2, *y2, *button, *ms, modifiers) {
+                        if let Err(e) = driver.drag(mx1, my1, mx2, my2, *button, *ms, modifiers) {
                             out = Err(e);
                             break;
                         }
@@ -1011,7 +1142,7 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                 }
                 Step::Scroll { x, y, dx, dy, modifiers } => {
                     let (sx, sy) = match (x, y) {
-                        (Some(px), Some(py)) => (*px, *py),
+                        (Some(px), Some(py)) => mapper.map_xy(*px, *py),
                         _ => {
                             if let Some(p) = driver.pointer() {
                                 (x.unwrap_or(p.x), y.unwrap_or(p.y))
@@ -1120,14 +1251,26 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
     let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
     let pointer = driver.pointer();
     let (jpeg_b64, image_format, image_size, scale_x, scale_y) = if req.see {
-        match driver.capture(req.max_width, req.quality, req.format, req.region) {
-            Ok(c) => (
-                Some(B64.encode(&c.bytes)),
-                Some(c.format),
-                Some((c.width, c.height)),
-                Some(c.scale_x),
-                Some(c.scale_y),
-            ),
+        match driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor) {
+            Ok(c) => {
+                if let Ok(mut lv) = last_view.write() {
+                    *lv = Some(LastView {
+                        screen: st.screen,
+                        width: c.width,
+                        height: c.height,
+                        scale_x: c.scale_x,
+                        scale_y: c.scale_y,
+                        region: c.region,
+                    });
+                }
+                (
+                    Some(B64.encode(&c.bytes)),
+                    Some(c.format),
+                    Some((c.width, c.height)),
+                    Some(c.scale_x),
+                    Some(c.scale_y),
+                )
+            }
             Err(_) => (None, None, None, None, None),
         }
     } else {
@@ -1284,6 +1427,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
             url: ts_url.clone(),
             auth_url: ts_auth_url.clone(),
         }),
+        last_view: Arc::new(std::sync::RwLock::new(None)),
         auth_policy,
         exec_enabled: !opts.no_exec,
         display: opts.display.clone().or_else(|| std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())),
@@ -1706,5 +1850,49 @@ pub fn uninstall_service() -> Result<String> {
         let _ = std::fs::remove_file(&unit_path);
         let _ = std::process::Command::new("systemctl").args(["--user", "daemon-reload"]).status();
         Ok(format!("removed {}", unit_path.display()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coord_mapper_screen_and_image_spaces() {
+        // Screen space is identity
+        let id = CoordMapper::resolve(CoordSpace::Screen, None, None, (2560, 1920), None).unwrap();
+        assert_eq!(id.map_xy(500, 300), (500, 300));
+
+        // Explicit WxH scales directly (2560x1920 / 1024x768 = 2.5x)
+        let explicit = CoordMapper::resolve(CoordSpace::Image, Some(1024), Some(768), (2560, 1920), None).unwrap();
+        assert_eq!(explicit.map_xy(100, 200), (250, 500));
+
+        // Tracks last_view full-screen capture
+        let lv = LastView {
+            screen: (1800, 1169),
+            width: 1024,
+            height: 665,
+            scale_x: 1800.0 / 1024.0,
+            scale_y: 1169.0 / 665.0,
+            region: None,
+        };
+        let from_lv = CoordMapper::resolve(CoordSpace::Image, None, None, (1800, 1169), Some(lv)).unwrap();
+        assert_eq!(from_lv.map_xy(512, 332), (900, 584));
+
+        // Tracks last_view cropped region offset!
+        let lv_crop = LastView {
+            screen: (2560, 1920),
+            width: 800,
+            height: 600,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            region: Some(Rect { x: 400, y: 200, w: 800, h: 600 }),
+        };
+        let from_crop = CoordMapper::resolve(CoordSpace::Image, None, None, (2560, 1920), Some(lv_crop)).unwrap();
+        assert_eq!(from_crop.map_xy(50, 75), (450, 275));
+
+        // Fallback before any see call assumes default max_width=1024
+        let fb = CoordMapper::resolve(CoordSpace::Image, None, None, (2560, 1920), None).unwrap();
+        assert_eq!(fb.map_xy(100, 200), (250, 500));
     }
 }

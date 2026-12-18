@@ -5,6 +5,7 @@
 //! any macOS or Linux desktop with clean subcommands and single-round-trip batches.
 mod client;
 mod config;
+mod mcp;
 mod platform;
 mod server;
 mod tailscale;
@@ -33,7 +34,8 @@ use types::*;
   world hosts add macbook my-macbook-pro --default
   world -S macbook see                    Capture screenshot + active window + cursor
   world -S macbook open https://desmos.com/3d --wait Desmos --see
-  world -S macbook run --see -s "click 520 238" -s "paste z=sin(x) enter" -s "drag 1260 760 1260 360 x3"
+  world -S macbook run --see --coord-space image -s "click 300 180" -s "paste_enter z=sin(x)" -s "drag 720 440 720 200 x3"
+  world mcp                               Start stdio MCP server (inline screenshots for Devin/Claude/Codex)
   world -S macbook run --see <<'EOF'
     [{"op":"click","x":520,"y":238},{"op":"paste_lines","lines":["z=sin(x)","x^2+y^2+z^2=4"]},{"op":"settle"}]
   EOF"#
@@ -88,6 +90,9 @@ enum Command {
         /// Include full window list in output
         #[arg(long)]
         windows: bool,
+        /// Draw a crosshair overlay at the current pointer position on the screenshot
+        #[arg(long)]
+        cursor: bool,
     },
 
     /// List visible windows and the active window
@@ -168,6 +173,9 @@ enum Command {
         /// Max image width for --see screenshot
         #[arg(long, default_value_t = 1024)]
         max_width: u32,
+        /// Draw cursor crosshair overlay on --see screenshot
+        #[arg(long)]
+        cursor: bool,
         /// Optional path for --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -183,6 +191,9 @@ enum Command {
         /// Max image width for --see screenshot
         #[arg(long, default_value_t = 1024)]
         max_width: u32,
+        /// Draw cursor crosshair overlay on --see screenshot
+        #[arg(long)]
+        cursor: bool,
         /// Optional path for --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -216,9 +227,15 @@ enum Command {
         /// Visual settle budget in ms after acting (default 350)
         #[arg(long, default_value_t = 350)]
         settle: u64,
+        /// Coordinate space: screen (default), image (last see image), or WxH (e.g. 1024x768)
+        #[arg(long)]
+        coord_space: Option<String>,
         /// Capture a fresh screenshot after acting
         #[arg(long)]
         see: bool,
+        /// Draw cursor crosshair overlay on --see screenshot
+        #[arg(long)]
+        cursor: bool,
         /// Optional path for --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -228,6 +245,9 @@ enum Command {
     Move {
         x: i32,
         y: i32,
+        /// Coordinate space: screen (default), image (last see image), or WxH
+        #[arg(long)]
+        coord_space: Option<String>,
         /// Warp immediately without eased glide
         #[arg(long)]
         instant: bool,
@@ -254,12 +274,18 @@ enum Command {
         /// Modifier keys to hold
         #[arg(long = "mod")]
         modifiers: Vec<String>,
+        /// Coordinate space: screen (default), image (last see image), or WxH
+        #[arg(long)]
+        coord_space: Option<String>,
         /// Visual settle budget in ms after acting
         #[arg(long, default_value_t = 350)]
         settle: u64,
         /// Capture a fresh screenshot after acting
         #[arg(long)]
         see: bool,
+        /// Draw cursor crosshair overlay on --see screenshot
+        #[arg(long)]
+        cursor: bool,
         /// Optional path for --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -275,10 +301,16 @@ enum Command {
         dx: i32,
         #[arg(long = "mod")]
         modifiers: Vec<String>,
+        /// Coordinate space: screen (default), image (last see image), or WxH
+        #[arg(long)]
+        coord_space: Option<String>,
         #[arg(long, default_value_t = 250)]
         settle: u64,
         #[arg(long)]
         see: bool,
+        /// Draw cursor crosshair overlay on --see screenshot
+        #[arg(long)]
+        cursor: bool,
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
@@ -349,9 +381,12 @@ enum Command {
         /// Optional window ID to inspect/press (works on background windows)
         #[arg(short, long)]
         window: Option<u32>,
-        /// Optional logical screen point "x,y" to hit-test which control sits underneath
+        /// Optional point "x,y" to hit-test which control sits underneath
         #[arg(long)]
         at: Option<String>,
+        /// Coordinate space for --at: screen (default), image (last see image), or WxH
+        #[arg(long)]
+        coord_space: Option<String>,
     },
 
     /// Run a batch of steps in ONE round-trip (from JSON stdin/file, --steps JSON, or repeatable -s/--step DSL)
@@ -362,9 +397,12 @@ enum Command {
         /// Inline JSON array of steps (or RunRequest object)
         #[arg(long)]
         steps: Option<String>,
-        /// Repeatable compact step shorthand, e.g. -s "click 520 238" -s "paste z=sin(x) enter" -s "drag 1260 760 1260 360 x3"
+        /// Repeatable compact step shorthand, e.g. -s "click 520 238" -s "paste_enter z=sin(x)" -s "drag 1260 760 1260 360 x3"
         #[arg(short = 's', long = "step")]
         step: Vec<String>,
+        /// Coordinate space for pointer steps: screen (default), image (last see image), or WxH (e.g. 1024x768)
+        #[arg(long)]
+        coord_space: Option<String>,
         /// Override visual settle budget in ms
         #[arg(long)]
         settle: Option<u64>,
@@ -392,10 +430,16 @@ enum Command {
         /// Capture a fresh screenshot after the batch
         #[arg(long)]
         see: bool,
+        /// Draw cursor crosshair overlay on --see screenshot
+        #[arg(long)]
+        cursor: bool,
         /// Optional path for --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
+
+    /// Start the built-in stdio MCP server (returns inline screenshots for Devin, Claude Code, Codex, Cursor, etc.)
+    Mcp,
 
     /// Show identity, permissions, and server connection info (like `rex whoami`)
     Status,
@@ -561,6 +605,24 @@ fn parse_point(raw: &str) -> Result<(i32, i32)> {
         .with_context(|| format!("expected point as x,y (got {raw:?})"))?;
     ensure!(nums.len() == 2, "expected 2 integers x,y");
     Ok((nums[0], nums[1]))
+}
+
+/// Parse --coord-space flag: "screen" | "image" | "WxH" (e.g. "1024x768").
+fn parse_coord_space_flag(raw: &str) -> Result<(CoordSpace, Option<u32>, Option<u32>)> {
+    let s = raw.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "screen" | "logical" => Ok((CoordSpace::Screen, None, None)),
+        "image" | "img" => Ok((CoordSpace::Image, None, None)),
+        other => {
+            if let Some((w, h)) = other.split_once('x') {
+                let cw: u32 = w.trim().parse().with_context(|| format!("invalid coord-space width in {raw:?}"))?;
+                let ch: u32 = h.trim().parse().with_context(|| format!("invalid coord-space height in {raw:?}"))?;
+                ensure!(cw > 0 && ch > 0, "coord-space dimensions must be > 0");
+                return Ok((CoordSpace::Image, Some(cw), Some(ch)));
+            }
+            bail!("invalid --coord-space {raw:?}; expected 'screen', 'image', or 'WxH' (e.g. '1024x768')")
+        }
+    }
 }
 
 fn parse_image_format(fmt: Option<&str>, out: Option<&PathBuf>) -> Result<ImageFormatKind> {
@@ -841,6 +903,10 @@ fn default_run_req(steps: Vec<Step>, settle_ms: u64, see: bool) -> RunRequest {
         quality: 78,
         format: ImageFormatKind::Jpeg,
         region: None,
+        cursor: false,
+        coord_space: CoordSpace::Screen,
+        coord_width: None,
+        coord_height: None,
         expect_window: None,
         expect_app: None,
         yield_human_ms: None,
@@ -869,6 +935,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             print!("{}", SKILL_GUIDE);
             Ok(())
         }
+        Command::Mcp => mcp::run_stdio(cli.server, timeout, autostart).await,
         Command::Server { cmd } => handle_server(cmd, cli.server.as_deref(), timeout, cli.json).await,
         Command::Hosts { cmd } => handle_hosts(cmd.unwrap_or(HostsCmd::List), cli.json).await,
         Command::Status => {
@@ -877,11 +944,11 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             print_status(&c, &st, cli.json)?;
             Ok(())
         }
-        Command::See { out, max_width, quality, format, region, windows } => {
+        Command::See { out, max_width, quality, format, region, windows, cursor } => {
             let region = region.as_deref().map(parse_region).transpose()?;
             let fmt = parse_image_format(format.as_deref(), out.as_ref())?;
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c.see(&SeeRequest { max_width, quality, format: fmt, region, windows }).await?;
+            let resp = c.see(&SeeRequest { max_width, quality, format: fmt, region, windows, cursor }).await?;
             let path = save_image(&resp.jpeg_b64, resp.format, out)?;
             if cli.json {
                 let mut v = serde_json::to_value(&resp)?;
@@ -1086,7 +1153,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             Ok(())
         }
         Command::Use { label } => handle_hosts(HostsCmd::Default { label }, cli.json).await,
-        Command::Open { target, wait, app, timeout_ms, settle, see, max_width, out } => {
+        Command::Open { target, wait, app, timeout_ms, settle, see, max_width, cursor, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             if see {
                 let mut req = default_run_req(
@@ -1095,6 +1162,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                     true,
                 );
                 req.max_width = max_width;
+                req.cursor = cursor;
                 let resp = c.run(&req).await?;
                 return print_run_outcome(&resp, out, cli.json);
             }
@@ -1106,7 +1174,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             Ok(())
         }
-        Command::Focus { target, see, max_width, out } => {
+        Command::Focus { target, see, max_width, cursor, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let (id, query) = match target.trim().parse::<u32>() {
                 Ok(id) => (Some(id), None),
@@ -1115,6 +1183,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             if see {
                 let mut req = default_run_req(vec![Step::Focus { id, query }], 250, true);
                 req.max_width = max_width;
+                req.cursor = cursor;
                 let resp = c.run(&req).await?;
                 return print_run_outcome(&resp, out, cli.json);
             }
@@ -1126,47 +1195,70 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             Ok(())
         }
-        Command::Click { x, y, right, middle, double, triple, count, gap, modifiers, settle, see, out } => {
+        Command::Click { x, y, right, middle, double, triple, count, gap, modifiers, coord_space, settle, see, cursor, out } => {
             let button = if right { 3 } else if middle { 2 } else { 1 };
             let clicks = if triple { 3 } else if double { 2 } else { 1 };
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c
-                .run(&default_run_req(
-                    vec![Step::Click { x: Some(x), y: Some(y), text: None, id: None, window: None, button, clicks, count, gap_ms: gap, modifiers }],
-                    settle,
-                    see,
-                ))
-                .await?;
+            let mut req = default_run_req(
+                vec![Step::Click { x: Some(x), y: Some(y), text: None, id: None, window: None, button, clicks, count, gap_ms: gap, modifiers }],
+                settle,
+                see,
+            );
+            req.cursor = cursor;
+            if let Some(cs) = coord_space.as_deref() {
+                let (space, cw, ch) = parse_coord_space_flag(cs)?;
+                req.coord_space = space;
+                req.coord_width = cw;
+                req.coord_height = ch;
+            }
+            let resp = c.run(&req).await?;
             print_run_outcome(&resp, out, cli.json)
         }
-        Command::Move { x, y, instant } => {
+        Command::Move { x, y, coord_space, instant } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c
-                .run(&default_run_req(vec![Step::Move { x, y, instant }], 0, false))
-                .await?;
+            let mut req = default_run_req(vec![Step::Move { x, y, instant }], 0, false);
+            if let Some(cs) = coord_space.as_deref() {
+                let (space, cw, ch) = parse_coord_space_flag(cs)?;
+                req.coord_space = space;
+                req.coord_width = cw;
+                req.coord_height = ch;
+            }
+            let resp = c.run(&req).await?;
             print_run_outcome(&resp, None, cli.json)
         }
-        Command::Drag { x1, y1, x2, y2, right, ms, count, gap, modifiers, settle, see, out } => {
+        Command::Drag { x1, y1, x2, y2, right, ms, count, gap, modifiers, coord_space, settle, see, cursor, out } => {
             let button = if right { 3 } else { 1 };
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c
-                .run(&default_run_req(
-                    vec![Step::Drag { x1, y1, x2, y2, button, ms, count, gap_ms: gap, modifiers }],
-                    settle,
-                    see,
-                ))
-                .await?;
+            let mut req = default_run_req(
+                vec![Step::Drag { x1, y1, x2, y2, button, ms, count, gap_ms: gap, modifiers }],
+                settle,
+                see,
+            );
+            req.cursor = cursor;
+            if let Some(cs) = coord_space.as_deref() {
+                let (space, cw, ch) = parse_coord_space_flag(cs)?;
+                req.coord_space = space;
+                req.coord_width = cw;
+                req.coord_height = ch;
+            }
+            let resp = c.run(&req).await?;
             print_run_outcome(&resp, out, cli.json)
         }
-        Command::Scroll { x, y, dy, dx, modifiers, settle, see, out } => {
+        Command::Scroll { x, y, dy, dx, modifiers, coord_space, settle, see, cursor, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c
-                .run(&default_run_req(
-                    vec![Step::Scroll { x: Some(x), y: Some(y), dx, dy, modifiers }],
-                    settle,
-                    see,
-                ))
-                .await?;
+            let mut req = default_run_req(
+                vec![Step::Scroll { x: Some(x), y: Some(y), dx, dy, modifiers }],
+                settle,
+                see,
+            );
+            req.cursor = cursor;
+            if let Some(cs) = coord_space.as_deref() {
+                let (space, cw, ch) = parse_coord_space_flag(cs)?;
+                req.coord_space = space;
+                req.coord_width = cw;
+                req.coord_height = ch;
+            }
+            let resp = c.run(&req).await?;
             print_run_outcome(&resp, out, cli.json)
         }
         Command::Key { combo, count, settle, see, out } => {
@@ -1215,10 +1307,14 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             Ok(())
         }
-        Command::Ax { query, press, window, at } => {
+        Command::Ax { query, press, window, at, coord_space } => {
             let at = at.as_deref().map(parse_point).transpose()?;
+            let (space, cw, ch) = match coord_space.as_deref() {
+                Some(cs) => parse_coord_space_flag(cs)?,
+                None => (CoordSpace::Screen, None, None),
+            };
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c.ax(&AxRequest { query, press, window, at }).await?;
+            let resp = c.ax(&AxRequest { query, press, window, at, coord_space: space, coord_width: cw, coord_height: ch }).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
@@ -1258,6 +1354,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             input,
             steps: inline_json,
             step: dsl_steps,
+            coord_space,
             settle,
             expect_window,
             expect_app,
@@ -1267,6 +1364,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             max_width,
             format,
             see,
+            cursor,
             out,
         } => {
             let mut req: RunRequest = if !dsl_steps.is_empty() {
@@ -1298,6 +1396,12 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                     bail!("input must be a JSON object ({{steps:[...]}}) or JSON array ([...])");
                 }
             };
+            if let Some(cs) = coord_space.as_deref() {
+                let (space, cw, ch) = parse_coord_space_flag(cs)?;
+                req.coord_space = space;
+                req.coord_width = cw;
+                req.coord_height = ch;
+            }
             if let Some(s) = settle { req.settle_ms = s; }
             if let Some(w) = expect_window { req.expect_window = Some(w); }
             if let Some(a) = expect_app { req.expect_app = Some(a); }
@@ -1309,6 +1413,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 req.format = parse_image_format(format.as_deref(), out.as_ref())?;
             }
             if see { req.see = true; }
+            if cursor { req.cursor = true; }
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let resp = c.run(&req).await?;
             print_run_outcome(&resp, out, cli.json)
@@ -1681,17 +1786,19 @@ Always batch multiple deterministic UI actions into ONE `world run --see` call s
 
 ## Core Commands
 - `world hosts list` / `world hosts check` / `world hosts discover`
-- `world -S macbook status` — check screen size (logical coords!), permissions, Tailscale mode
-- `world -S macbook see [-o PATH] [--region x,y,w,h] [--windows]` — capture JPEG + active window + cursor
+- `world -S macbook status` — check screen size, active window, open apps, permissions, Tailscale mode
+- `world -S macbook see [-o PATH] [--region x,y,w,h] [--cursor] [--windows]` — capture JPEG/PNG + scale + active window + cursor
 - `world -S macbook windows` — list visible windows + IDs + bounds
-- `world -S macbook open TARGET [--wait SUBSTR] [--see]` — open app, URL, or file natively
+- `world -S macbook open TARGET [--wait SUBSTR] [--see]` — open app, URL, or file natively (fast-fails on bad launcher; browser fallback on Linux)
 - `world -S macbook focus ID_OR_QUERY [--see]` — bring window forward
-- `world -S macbook ax [-q QUERY] [--press ID] [--window WID]` — inspect/press macOS Accessibility controls (even background windows!)
-- Single actions (all accept `--see [-o PATH]`, `--settle MS`): `click X Y`, `drag X1 Y1 X2 Y2 [--ms N] [-n COUNT]`, `scroll X Y DY`, `key COMBO [-n N]`, `paste TEXT [--enter]`, `type TEXT [--enter]`
+- `world -S macbook ax [-q QUERY] [--at x,y] [--coord-space image] [--press ID] [--window WID]` — inspect/press macOS AX & Linux AT-SPI2 controls
+- `world -S macbook clipboard [--set TEXT]` — pure-Rust system clipboard read/write (macOS & Linux X11, zero xclip/xsel needed)
+- `world mcp` — start built-in stdio MCP server (inline screenshots + image-space coords by default)
+- Single actions (all accept `--see [-o PATH] [--cursor]`, `--coord-space image|screen|WxH`, `--settle MS`): `click X Y`, `drag X1 Y1 X2 Y2 [--ms N] [-n COUNT]`, `scroll X Y DY`, `key COMBO [-n N]`, `paste TEXT [--enter]`, `type TEXT [--enter]`
 
 ## High-Speed Batching (PREFERRED)
 Use `-s/--step` shorthand OR JSON stdin (`world -S macbook run --see <<'EOF'`).
-Coordinates are ALWAYS logical desktop pixels matching `screen: WxH` (e.g. 1800x1169 on Mac).
+Pass `--coord-space image` (or `"coord_space": "image"` in JSON) to click directly in the pixel space of the last `see` image — zero mental scaling!
 
 ### Compact `-s` shorthand (zero JSON quoting overhead)
 ```bash
@@ -1825,5 +1932,10 @@ mod tests {
         assert_eq!(parse_image_format(Some("png"), None).unwrap(), ImageFormatKind::Png);
         assert_eq!(parse_image_format(None, None).unwrap(), ImageFormatKind::Jpeg);
         assert_eq!(parse_point("120,340").unwrap(), (120, 340));
+        assert_eq!(parse_coord_space_flag("image").unwrap(), (CoordSpace::Image, None, None));
+        assert_eq!(parse_coord_space_flag("screen").unwrap(), (CoordSpace::Screen, None, None));
+        assert_eq!(parse_coord_space_flag("1024x768").unwrap(), (CoordSpace::Image, Some(1024), Some(768)));
+        assert!(parse_coord_space_flag("0x768").is_err());
+        assert!(parse_coord_space_flag("bogus").is_err());
     }
 }

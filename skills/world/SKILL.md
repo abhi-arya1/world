@@ -3,7 +3,7 @@ name: world
 description: Control local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), direct file read/write/transfer (write, read, push, pull), system clipboard (clipboard), accessibility tree & hit-testing (ax on macOS & Linux AT-SPI2), and fast batched GUI automation (status, windows, see, open, focus, run). Use whenever a task involves acting on another machine or interacting with desktop apps.
 ---
 
-# World — Native Computer Control (v0.1.0)
+# World — Native Computer Control (v0.1.1)
 
 World gives you the whole computer — shell, filesystem, clipboard, accessibility tree, and batched GUI — over one fast surface across macOS and Linux.
 
@@ -17,7 +17,8 @@ World gives you the whole computer — shell, filesystem, clipboard, accessibili
   - **Instant GUI read-back:** Copy selected text/cells/URLs with `{ op: "key", combo: "ctrl+c" }` (or `cmd+c` on Mac) and read exact text via `tools.world.clipboard()`.
   - **Batch** deterministic clicks/keys/pastes into ONE `world.run({ expect_window, see: true, steps: [...] })` call. Two-phase pixel-change + quiet settle runs automatically before `see: true` captures the frame (no manual `sleep` needed).
   - **Prefer `paste` over `type` for structured text/URLs/math:** `{ op: "paste", text: "..." }` inserts strings atomically without triggering auto-pairing/auto-closing editor traps (e.g., math boxes, IDEs). Use `type` only when you specifically need keystroke events.
-  - **Screenshots & PNG export:** `world.see({ format: "png", save_as: "~/Temp/out.png", max_width: 0 })` saves a lossless full-res PNG on the **local caller machine** in one call (use `world.push` if you also need that file on a remote host). Always inspect `res.scale_x` / `res.scale_y` if mapping pixels from a downscaled screenshot back to logical desktop coordinates.
+  - **Image-space coordinates (zero mental scaling):** Pass `coord_space: "image"` on `world.run()` / `world.ax()` (or `--coord-space image` on CLI) to pass `(x, y)` directly in the pixel space of the last `see` screenshot — World automatically maps both downscale factors and cropped `region` offsets back to logical desktop coordinates. Pass `cursor: true` (`--cursor`) on `see` / `run` to draw a high-contrast crosshair at the current pointer.
+  - **Screenshots & PNG export:** `world.see({ format: "png", save_as: "~/Temp/out.png", max_width: 0 })` saves a lossless full-res PNG on the **local caller machine** in one call (use `world.push` if you also need that file on a remote host).
 
 ## In Pi Codemode (`tools.world.*`)
 Inspect any tool's exact signature via `await api("world__run")` or `await describeNamespace("world")`.
@@ -47,7 +48,7 @@ const clip = await tools.world.clipboard();
 ```
 
 ## Key Rules
-1. **Coordinates are logical pixels:** Always match `status().screen`. If measuring off a downscaled screenshot (`max_width > 0`), multiply by `res.scale_x` / `res.scale_y` (+ `region.x/y` if cropped).
+1. **Coordinates:** Default is logical desktop pixels (`status().screen`). Pass `coord_space: "image"` to click directly in the last `see` screenshot's pixel space without multiplying by `scale_x`/`scale_y`.
 2. **Never `read()` screenshots as text:** Pass `res.image` directly to `image(res.image)`.
 3. **Always guard foreground input:** Set `expect_window` or `expect_app` on `world.run()` so clicks/keys never land in an unintended window.
 4. **URLs with `open`:** `world.open({ target: "https://...", wait: true, see: true })` waits smartly for the browser window without matching the raw URL string against the page title.

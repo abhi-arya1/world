@@ -123,6 +123,18 @@ impl ImageFormatKind {
     }
 }
 
+/// Coordinate space for pointer steps (`click`, `move`, `drag`, `scroll`) and `ax --at`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CoordSpace {
+    /// Logical desktop coordinates `0..screen_w x 0..screen_h` (default for backward compatibility).
+    #[default]
+    Screen,
+    /// Pixel coordinates directly matching the last `see` screenshot (or explicit `coord_width`/`coord_height`),
+    /// automatically mapped back to logical desktop coordinates (including cropped `region` offsets).
+    Image,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeeRequest {
     #[serde(default = "default_max_width")]
@@ -135,6 +147,9 @@ pub struct SeeRequest {
     pub region: Option<Rect>,
     #[serde(default)]
     pub windows: bool,
+    /// Draw a subtle crosshair/dot at the current cursor position on the returned image.
+    #[serde(default)]
+    pub cursor: bool,
 }
 
 fn default_max_width() -> u32 { 1024 }
@@ -210,9 +225,15 @@ pub struct AxRequest {
     pub press: Option<String>,
     #[serde(default)]
     pub window: Option<u32>,
-    /// Optional logical desktop point [x, y] to hit-test which accessibility control sits underneath.
+    /// Optional point [x, y] to hit-test which accessibility control sits underneath.
     #[serde(default)]
     pub at: Option<(i32, i32)>,
+    #[serde(default)]
+    pub coord_space: CoordSpace,
+    #[serde(default)]
+    pub coord_width: Option<u32>,
+    #[serde(default)]
+    pub coord_height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -589,6 +610,18 @@ pub struct RunRequest {
     pub format: ImageFormatKind,
     #[serde(default)]
     pub region: Option<Rect>,
+    /// Draw a subtle crosshair/dot at the current cursor position on the trailing `see` image.
+    #[serde(default)]
+    pub cursor: bool,
+    /// Coordinate space for pointer steps (`screen` logical desktop pixels or `image` screenshot pixels).
+    #[serde(default)]
+    pub coord_space: CoordSpace,
+    /// Optional explicit source image width when mapping image-space coordinates (implies `coord_space: image`).
+    #[serde(default)]
+    pub coord_width: Option<u32>,
+    /// Optional explicit source image height when mapping image-space coordinates (implies `coord_space: image`).
+    #[serde(default)]
+    pub coord_height: Option<u32>,
     #[serde(default)]
     pub expect_window: Option<String>,
     #[serde(default)]

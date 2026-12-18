@@ -16,7 +16,7 @@ Installs `world` to `~/.local/bin/world` using prebuilt GitHub Release binaries 
 
 Options:
 ```bash
-curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.0
+curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.1
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 ```
@@ -40,11 +40,12 @@ world hosts discover               # List Tailscale devices & probe live World s
 world hosts add macbook my-macbook-pro --default
 
 world status                       # Screen size, active window, open apps, cursor (~50ms)
-world see                          # Screenshot (JPEG/PNG) + scale + active window + cursor
+world see --cursor                 # Screenshot (JPEG/PNG) + cursor crosshair + scale + active window
 world windows                      # List visible windows with IDs and bounds
 world ax -q "Save"                 # Inspect macOS AX / Linux AT-SPI2 controls
 world open https://desmos.com/3d --wait Desmos --see
-world run --see -s "click 520 238" -s "paste_enter z=sin(x)" -s "drag 1260 760 1260 360 x3"
+world run --see --coord-space image -s "click 300 180" -s "paste_enter z=sin(x)" -s "drag 720 440 720 200 x3"
+world mcp                          # Built-in stdio MCP server (inline screenshots for Devin/Claude/Codex)
 ```
 
 Target any host on demand with `-S <host>` / `-H <host>` or `WORLD_SERVER=<host>`.
@@ -52,7 +53,9 @@ Target any host on demand with `-S <host>` / `-H <host>` or `WORLD_SERVER=<host>
 ## Capabilities
 
 - **Unified surface** — mix shell (`sh`), clean file I/O (`write`, `read`, `push`, `pull`), clipboard (`clipboard`), accessibility (`ax`), and GUI (`open`, `focus`, `run`, `see`) over the same endpoint.
-- **Single-round-trip GUI batching** — send multi-step JSON or `-s` DSL sequences to `world run` with `expect_window` / `expect_app` focus guards, human-activity yield (`--yield-human`), and automatic two-phase pixel-change + quiet settle before capturing a screenshot.
+- **Single-round-trip GUI batching + image-space coords** — send multi-step JSON or `-s` DSL sequences to `world run` with `--coord-space image` (click directly in the last screenshot's pixels with zero math), `expect_window` / `expect_app` focus guards, human-activity yield (`--yield-human`), optional `--cursor` overlay, and automatic two-phase pixel-change + quiet settle.
+- **Built-in stdio MCP server (`world mcp`)** — connect Devin, Claude Code, Codex, Cursor, or any MCP client directly to `world` with inline screenshot returns and image-space coordinates by default.
+- **Zero-dependency Linux X11** — pure-Rust `x11rb` handles screen capture, XTest input, EWMH window control, AND full `CLIPBOARD` read/write (no `xclip`/`xsel` required).
 - **Native accessibility on both OSes** — macOS Accessibility (AXUIElement) and pure-Rust Linux AT-SPI2 over D-Bus, supporting semantic queries, point hit-testing (`--at x,y`), and native press / click-by-label without pixel guessing.
 - **Tailscale-native security** — binds strictly to your tailnet and verifies every caller via `tailscaled` LocalAPI / CLI `WhoIs` (owner-only by default). No API keys to rotate and no public ports exposed.
 
@@ -70,12 +73,13 @@ Target any host on demand with `-S <host>` / `-H <host>` or `WORLD_SERVER=<host>
 | Command | Purpose |
 | --- | --- |
 | `world status` | Screen geometry, active window, open apps, cursor, permissions, Tailscale state |
-| `world see [-o path] [--format png] [--max-width 0]` | Capture screenshot + active window + cursor + `scale_x`/`scale_y` |
+| `world see [-o path] [--format png] [--cursor] [--max-width 0]` | Capture screenshot + active window + cursor + `scale_x`/`scale_y` |
 | `world windows` | List visible windows with IDs, app, title, and bounds |
 | `world open <url\|file\|app> [--wait <str>] [--see]` | Open natively and optionally wait for its window + screenshot |
 | `world focus <id\|query> [--see]` | Raise and verify the frontmost window |
 | `world ax [-q <str>] [--at x,y] [--press <id>]` | Query accessibility controls, hit-test a point, or press by ID |
-| `world run [-s <step>...] [--see]` | Execute batched GUI steps (JSON stdin or `-s` DSL) with guards & settle |
+| `world run [-s <step>...] [--coord-space image] [--see] [--cursor]` | Execute batched GUI steps (JSON stdin or `-s` DSL) with guards & settle |
+| `world mcp` | Start the built-in stdio MCP server (inline screenshots + image-space coords) |
 | `world sh <cmd>` | Run a shell command on the target machine (inherits display & a11y env) |
 | `world write <remote> / read <remote>` | Direct UTF-8 file read/write with zero shell escaping |
 | `world push <local> <remote> / pull <remote> [local]` | Binary file transfer up to 20 MiB |
@@ -88,6 +92,7 @@ All commands accept `--json` for structured output.
 
 ## Agent Integrations
 
+- **MCP (Devin, Claude Code, Codex, Cursor, Windsurf):** run `world mcp` (or `world -S macbook mcp`) as a stdio MCP server — screenshots come back inline in a single tool call and pointer coordinates default to `coord_space: "image"`.
 - **Built-in skill:** run `world skill` or load [`skills/world/SKILL.md`](skills/world/SKILL.md).
 - **Pi coding agent:** drop [`pi-extension/world.ts`](pi-extension/world.ts) into `~/.pi/agent/extensions/` to expose typed `tools.world.*` codemode tools with automatic cache-friendly screenshot pruning.
 
