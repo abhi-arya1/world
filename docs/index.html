@@ -36,22 +36,61 @@
 				font-size: 1.6rem;
 				font-weight: 600;
 				margin-top: 64px;
-				margin-bottom: 6px;
+				margin-bottom: 10px;
 				color: #1a1a1a;
 				letter-spacing: -0.02em;
 			}
 
+			.header-row {
+				display: flex;
+				align-items: center;
+				flex-wrap: wrap;
+				gap: 8px;
+				margin-bottom: 20px;
+			}
+
 			.version {
+				display: inline-flex;
+				align-items: center;
 				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				font-size: 0.72rem;
+				font-size: 0.74rem;
 				font-weight: 500;
+				line-height: 1;
 				color: #666;
 				background: #efede8;
 				border: 1px solid #e3e0d9;
-				border-radius: 4px;
-				padding: 1px 6px;
-				margin-left: 8px;
-				vertical-align: 0.15em;
+				border-radius: 5px;
+				padding: 6px 8px;
+			}
+
+			.btn {
+				display: inline-flex;
+				align-items: center;
+				gap: 5px;
+				font-family: "Instrument Sans", sans-serif;
+				font-size: 0.78rem;
+				font-weight: 500;
+				line-height: 1;
+				color: #2a2a2a;
+				background: #ffffff;
+				border: 1px solid #dcd9d0;
+				border-radius: 5px;
+				padding: 5px 10px;
+				text-decoration: none;
+				transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+			}
+
+			.btn:hover {
+				color: #111;
+				border-color: #b8b4a8;
+				background: #f3f1ec;
+			}
+
+			.btn svg {
+				width: 13px;
+				height: 13px;
+				fill: currentColor;
+				opacity: 0.8;
 			}
 
 			h2 {
@@ -62,27 +101,6 @@
 				color: #1a1a1a;
 				text-transform: uppercase;
 				letter-spacing: 0.04em;
-			}
-
-			.links {
-				margin-bottom: 18px;
-			}
-
-			.links a {
-				color: #555;
-				text-decoration: none;
-				font-size: 0.85rem;
-				transition: color 0.15s ease;
-			}
-
-			.links a:hover {
-				color: #1a1a1a;
-			}
-
-			.links .separator {
-				color: #bbb;
-				margin: 0 6px;
-				pointer-events: none;
 			}
 
 			p {
@@ -204,16 +222,22 @@
 		</style>
 	</head>
 	<body>
-		<h1>world<span class="version">v0.1.0</span></h1>
+		<h1>world</h1>
 
-		<div class="links">
-			<a href="https://github.com/abhi-arya1/world">GitHub</a>
-			<span class="separator">·</span>
-			<a href="https://github.com/abhi-arya1/world/releases">Releases</a>
-			<span class="separator">·</span>
-			<a href="./install.sh">install.sh</a>
-			<span class="separator">·</span>
-			<a href="https://abhi-arya1.github.io/">Abhi Arya</a>
+		<div class="header-row">
+			<span class="version">v0.1.0</span>
+			<a class="btn" href="https://github.com/abhi-arya1/world">
+				<svg viewBox="0 0 16 16" aria-hidden="true">
+					<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
+				</svg>
+				GitHub
+			</a>
+			<a class="btn" href="https://github.com/abhi-arya1/world/releases">
+				<svg viewBox="0 0 16 16" aria-hidden="true">
+					<path d="M1 7.775V2.75C1 1.784 1.784 1 2.75 1h5.025c.464 0 .91.184 1.238.513l6.25 6.25a1.75 1.75 0 010 2.474l-5.026 5.026a1.75 1.75 0 01-2.474 0l-6.25-6.25A1.752 1.752 0 011 7.775zm1.5 0c0 .066.026.13.073.177l6.25 6.25a.25.25 0 00.354 0l5.025-5.025a.25.25 0 000-.354l-6.25-6.25a.25.25 0 00-.177-.073H2.75a.25.25 0 00-.25.25v5.025zM6 5a1 1 0 110 2 1 1 0 010-2z" />
+				</svg>
+				Releases
+			</a>
 		</div>
 
 		<p>
