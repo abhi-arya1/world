@@ -558,6 +558,15 @@ pub enum Step {
         #[serde(default)]
         query: Option<String>,
     },
+    /// Chromium only: require exactly one matching, actionable element.
+    WebFill {
+        selector: String,
+        text: String,
+        #[serde(default)]
+        enter: bool,
+    },
+    WebClick { selector: String },
+    WebWait { selector: String },
     Press {
         #[serde(default)]
         id: Option<String>,

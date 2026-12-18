@@ -142,6 +142,20 @@ const StepSchema = Type.Union([
     query: Type.Optional(Type.String()),
   }),
   Type.Object({
+    op: Type.Literal("web_fill"),
+    selector: Type.String({ description: "Unique CSS selector for a text field in focused Chromium (requires CDP)" }),
+    text: Type.String({ minLength: 1, description: "Replace the field contents without the clipboard" }),
+    enter: Type.Optional(Type.Boolean({ description: "Press Enter after filling (default false)" })),
+  }),
+  Type.Object({
+    op: Type.Literal("web_click"),
+    selector: Type.String({ description: "Unique CSS selector for a clickable element in focused Chromium (requires CDP)" }),
+  }),
+  Type.Object({
+    op: Type.Literal("web_wait"),
+    selector: Type.String({ description: "Wait up to two seconds for one visible CSS match in focused Chromium (requires CDP)" }),
+  }),
+  Type.Object({
     op: Type.Literal("press"),
     id: Type.Optional(Type.String({ description: "Exact AX control id from world.ax()" })),
     query: Type.Optional(Type.String({ description: "Case-insensitive AX label/role substring" })),

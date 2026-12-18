@@ -245,7 +245,7 @@ fn tool_definitions() -> Value {
                     "steps": {
                         "type": "array",
                         "minItems": 1,
-                        "description": "Array of step objects with 'op' (click, move, drag, scroll, key, key_hold, type, paste, paste_lines, open, focus, press, expect, sleep, settle, wait)",
+                        "description": "Array of step objects with 'op' (click, move, drag, scroll, key, key_hold, type, paste, paste_lines, open, focus, press, expect, sleep, settle, wait). With focused Chromium and CDP: web_fill (selector, text, optional enter), web_click (selector), web_wait (selector). Use a unique CSS selector.",
                         "items": { "type": "object" }
                     },
                     "host": { "type": "string" },

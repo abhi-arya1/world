@@ -4,10 +4,11 @@
 //! `--remote-debugging-port=<port>` (auto-detected from process command lines).
 //! Zero external crates: uses plain loopback TCP for HTTP/1.1 and RFC 6455 WebSocket.
 //!
-//! Covers three narrow gaps without over-indexing on browsers:
+//! Chrome integration:
 //! 1. Opening URLs via `/json/new?<url>` (or `Target.createTarget`) when Chrome's SingletonLock blocks `--new-tab`.
 //! 2. DOM/ARIA control fallback for `world ax` when OS accessibility (e.g. AT-SPI2) is unavailable or empty.
 //! 3. Pressing a `cdp:<idx>` control via `world ax --press`.
+//! 4. Explicit selector-based fill, click and wait steps on the focused page.
 
 use crate::types::{ControlInfo, Rect, WindowInfo};
 use anyhow::{anyhow, bail, Context, Result};
@@ -487,7 +488,9 @@ pub fn list_controls(
         if (r.width < 2 || r.height < 2) continue;
         if (r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth) continue;
         const st = getComputedStyle(el);
-        if (st.visibility === 'hidden' || st.display === 'none' || st.opacity === '0') continue;
+        if (st.visibility === 'hidden' || st.display === 'none') continue;
+        if (st.opacity === '0' && !(el.matches('input[type=checkbox],input[type=radio]') &&
+            document.elementFromPoint(r.left + r.width/2, r.top + r.height/2) === el)) continue;
         const tag = el.tagName.toLowerCase();
         const inputType = tag === 'input' ? (el.getAttribute('type') || 'text').toLowerCase() : '';
         const implicitRole =
@@ -504,6 +507,8 @@ pub fn list_controls(
         const role = (el.getAttribute('role') || implicitRole).toLowerCase();
         const name = (
           el.getAttribute('aria-label') ||
+          (el.getAttribute('aria-labelledby') || '').split(/\s+/)
+            .map(id => document.getElementById(id)?.textContent?.trim()).filter(Boolean).join(' ') ||
           el.getAttribute('title') ||
           el.getAttribute('placeholder') ||
           el.innerText ||
@@ -598,41 +603,102 @@ pub fn press_control(port: u16, window: Option<&WindowInfo>, id: &str) -> Result
     if info.get("hasRect").and_then(Value::as_bool).unwrap_or(false) {
         let x = info.get("x").and_then(Value::as_f64).unwrap_or(0.0);
         let y = info.get("y").and_then(Value::as_f64).unwrap_or(0.0);
-        // Dispatch full trusted mouse sequence on the page without touching OS cursor
-        let _ = ws.call(
-            "Input.dispatchMouseEvent",
-            serde_json::json!({
-                "type": "mouseMoved",
-                "x": x,
-                "y": y,
-                "button": "none",
-                "buttons": 0
-            }),
-        );
-        ws.call(
-            "Input.dispatchMouseEvent",
-            serde_json::json!({
-                "type": "mousePressed",
-                "x": x,
-                "y": y,
-                "button": "left",
-                "buttons": 1,
-                "clickCount": 1
-            }),
-        )?;
-        ws.call(
-            "Input.dispatchMouseEvent",
-            serde_json::json!({
-                "type": "mouseReleased",
-                "x": x,
-                "y": y,
-                "button": "left",
-                "buttons": 0,
-                "clickCount": 1
-            }),
-        )?;
+        dispatch_click(&mut ws, x, y)?;
     }
     Ok(true)
+}
+
+fn dispatch_click(ws: &mut CdpWs, x: f64, y: f64) -> Result<()> {
+    // Dispatch full trusted mouse sequence on the page without touching OS cursor
+    let _ = ws.call(
+        "Input.dispatchMouseEvent",
+        serde_json::json!({
+            "type": "mouseMoved",
+            "x": x,
+            "y": y,
+            "button": "none",
+            "buttons": 0
+        }),
+    );
+    ws.call(
+        "Input.dispatchMouseEvent",
+        serde_json::json!({
+            "type": "mousePressed",
+            "x": x,
+            "y": y,
+            "button": "left",
+            "buttons": 1,
+            "clickCount": 1
+        }),
+    )?;
+    ws.call(
+        "Input.dispatchMouseEvent",
+        serde_json::json!({
+            "type": "mouseReleased",
+            "x": x,
+            "y": y,
+            "button": "left",
+            "buttons": 0,
+            "clickCount": 1
+        }),
+    )?;
+    Ok(())
+}
+
+/// Explicit browser actions only. Never fall back to another Chrome process or
+/// to typing in the OS window. Only retry the readiness probe, not the action.
+pub fn web_step(win: &WindowInfo, step: &crate::types::Step) -> Result<()> {
+    if !is_chromium_app(&win.app) {
+        bail!("active window is not Chromium");
+    }
+    let port = port_for_pid(win.pid).context("active browser needs a CDP port")?;
+    let path = pick_page_ws_path(port, Some(&win.title))?;
+    let mut ws = CdpWs::connect(port, &path)?;
+    run_web_action(&mut ws, step)
+}
+
+fn run_web_action(ws: &mut CdpWs, step: &crate::types::Step) -> Result<()> {
+    use crate::types::Step;
+    use serde_json::json;
+    let (selector, op) = match step {
+        Step::WebClick { selector } => (selector, "click"),
+        Step::WebFill { text, .. } if text.is_empty() => bail!("empty fill not supported"),
+        Step::WebFill { selector, .. } => (selector, "fill"),
+        Step::WebWait { selector } => (selector, "wait"),
+        _ => bail!("expected a web step"),
+    };
+    // Never interpolate raw selectors or field contents into JavaScript.
+    let probe = format!("{}({}, '{}')", include_str!("web_probe.js"), serde_json::to_string(selector)?, op);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let value = loop {
+        let v = ws.eval_json(&probe, false)?;
+        if let Some(error) = v.as_str() { bail!("{error}"); }
+        if !v.is_null() { break v; }
+        if std::time::Instant::now() >= deadline { bail!("selector not ready: {selector}"); }
+        std::thread::sleep(Duration::from_millis(16));
+    };
+    match step {
+        Step::WebClick { .. } => {
+            let x = value["x"].as_f64().context("missing x")?;
+            let y = value["y"].as_f64().context("missing y")?;
+            dispatch_click(ws, x, y)?;
+        }
+        Step::WebFill { text, enter, .. } => {
+            if value != true { bail!("field is not ready for input"); }
+            ws.call("Input.insertText", json!({"text":text}))?;
+            if *enter {
+                for kind in ["keyDown", "keyUp"] {
+                    ws.call("Input.dispatchKeyEvent", json!({
+                        "type":kind,"key":"Enter","code":"Enter",
+                        "text":if kind == "keyDown" { "\r" } else { "" },
+                        "windowsVirtualKeyCode":13, "nativeVirtualKeyCode":13
+                    }))?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -767,6 +833,69 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(body, r#"[{"id":"t1"}]"#);
         assert!(elapsed < Duration::from_millis(250), "http_request stalled {elapsed:?} on keep-alive");
+    }
+
+    // Drive the same WebSocket command loop as Chrome without a browser or display.
+    fn web_action_trace(step: crate::types::Step, probes: Vec<Value>) -> (Result<()>, Vec<Value>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        stream.set_read_timeout(Some(IO_TIMEOUT)).unwrap();
+        let mut ws = CdpWs {
+            reader: BufReader::new(stream.try_clone().unwrap()),
+            stream,
+            next_id: 1,
+        };
+        let handle = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut probes = probes.into_iter();
+            let mut trace = vec![];
+            while let Ok(frame) = ws_read_text_frame(&mut peer) {
+                let request: Value = serde_json::from_str(&frame).unwrap();
+                let result = if request["method"] == "Runtime.evaluate" {
+                    serde_json::json!({"result":{"value":probes.next().unwrap()}})
+                } else {
+                    serde_json::json!({})
+                };
+                let response = serde_json::json!({"id":request["id"],"result":result});
+                ws_write_text_frame(&mut peer, response.to_string().as_bytes()).unwrap();
+                trace.push(request);
+            }
+            trace
+        });
+        let result = run_web_action(&mut ws, &step);
+        drop(ws);
+        (result, handle.join().unwrap())
+    }
+
+    #[test]
+    fn web_fill_retries_only_the_probe_and_submits_once() {
+        let selector = r#"input[name="query"]"#;
+        let step = crate::types::Step::WebFill {
+            selector: selector.into(),
+            text: "café 日本".into(),
+            enter: true,
+        };
+        let (result, trace) = web_action_trace(step, vec![Value::Null, Value::Bool(true)]);
+        result.unwrap();
+        assert_eq!(trace.len(), 5);
+        assert_eq!(trace[0]["method"], "Runtime.evaluate");
+        assert_eq!(trace[1]["method"], "Runtime.evaluate");
+        let js = trace[0]["params"]["expression"].as_str().unwrap();
+        assert!(js.contains(&serde_json::to_string(selector).unwrap()));
+        assert!(!js.contains("café"));
+        assert_eq!(trace[2]["method"], "Input.insertText");
+        assert_eq!(trace[2]["params"]["text"], "café 日本");
+        assert_eq!(trace[3]["params"]["type"], "keyDown");
+        assert_eq!(trace[3]["params"]["key"], "Enter");
+        assert_eq!(trace[4]["params"]["type"], "keyUp");
+    }
+
+    #[test]
+    fn web_click_does_not_send_input_on_ambiguous_match() {
+        let step = crate::types::Step::WebClick { selector: "button".into() };
+        let (result, trace) = web_action_trace(step, vec![Value::from("ambiguous selector")]);
+        assert!(result.unwrap_err().to_string().contains("ambiguous selector"));
+        assert_eq!(trace.len(), 1);
     }
 
     #[test]

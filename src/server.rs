@@ -554,6 +554,9 @@ fn step_name(s: &Step) -> &'static str {
         Step::PasteLines { .. } => "paste_lines",
         Step::Open { .. } => "open",
         Step::Focus { .. } => "focus",
+        Step::WebFill { .. } => "web_fill",
+        Step::WebClick { .. } => "web_click",
+        Step::WebWait { .. } => "web_wait",
         Step::Press { .. } => "press",
         Step::Expect { .. } => "expect",
         Step::Sleep { .. } => "sleep",
@@ -574,6 +577,8 @@ fn is_input_step(s: &Step) -> bool {
             | Step::Type { .. }
             | Step::Paste { .. }
             | Step::PasteLines { .. }
+            | Step::WebFill { .. }
+            | Step::WebClick { .. }
             | Step::Press { .. }
     )
 }
@@ -1198,6 +1203,13 @@ fn execute_run(
                 Step::Focus { id, query } => driver.focus(*id, query.as_deref()).map(|w| {
                     w.map(|info| format!("focused {} [{}] ({})", info.title, info.app, info.id))
                 }),
+                Step::WebFill { .. } | Step::WebClick { .. } | Step::WebWait { .. } => {
+                    driver.windows().and_then(|(active, _)| {
+                        let win = active.context("no active browser window")?;
+                        crate::platform::cdp::web_step(&win, step)?;
+                        Ok(None)
+                    })
+                }
                 Step::Press { id, query, window } => {
                     if let Some(exact_id) = id {
                         let ok = driver.ax_press(exact_id, *window)?;

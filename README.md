@@ -90,6 +90,36 @@ Target any host on demand with `-S <host>` / `-H <host>` or `WORLD_SERVER=<host>
 
 All commands accept `--json` for structured output.
 
+### Chromium actions in a batch
+
+If the focused Chromium browser was launched with an explicit local
+`--remote-debugging-port=<port>`, you can use CSS selectors in JSON steps.
+Use a dedicated test profile and keep the debugging port private. World does
+not start a browser or enable debugging for you.
+
+For example, on a page with a search form:
+
+```sh
+world run --settle 0 - <<'JSON'
+[
+  {"op":"web_fill","selector":"input[name=q]","text":"example","enter":true},
+  {"op":"web_wait","selector":"#results"},
+  {"op":"web_click","selector":"#results li:first-child a"}
+]
+JSON
+```
+
+- `web_fill` selects the contents of a text input or textarea and inserts
+  nonempty text without using the OS clipboard. `enter` defaults to false.
+- `web_click` scrolls the element into view and clicks its center using CDP.
+- `web_wait` checks visibility, not network idle. After navigation, wait for
+  something unique to the destination, not a selector shared by both pages.
+
+Each step expects a unique match in the top-level document. It retries
+readiness for up to two seconds, not the input itself. Ambiguous selectors
+fail rather than choosing the first match. There is no desktop input fallback.
+Keep visual settling enabled if you need a screenshot of the result.
+
 ## Agent Integrations
 
 - **MCP (Devin, Claude Code, Codex, Cursor, Windsurf):** run `world mcp` (or `world -S macbook mcp`) as a stdio MCP server — screenshots come back inline in a single tool call and pointer coordinates default to `coord_space: "image"`.
