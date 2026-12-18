@@ -119,6 +119,24 @@ enum Command {
         local: Option<PathBuf>,
     },
 
+    /// Write UTF-8 text (from --content or stdin) directly to a file on the target machine (zero bash escaping)
+    Write {
+        /// Destination path on the target machine (supports ~/...)
+        remote: String,
+        /// Text content to write (reads stdin if omitted)
+        #[arg(long)]
+        content: Option<String>,
+        /// Optional octal file mode (e.g. 755)
+        #[arg(long)]
+        mode: Option<String>,
+    },
+
+    /// Read a UTF-8 text file directly from the target machine to stdout
+    Read {
+        /// Source path on the target machine (supports ~/...)
+        remote: String,
+    },
+
     /// Set the default target host (shortcut for `world hosts default <LABEL>`; use `local` to clear)
     Use {
         /// Host label from `world hosts list` (or `local`)
@@ -954,6 +972,61 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             Ok(())
         }
+        Command::Write { remote, content, mode } => {
+            let text = match content {
+                Some(s) => s,
+                None => {
+                    let mut s = String::new();
+                    std::io::stdin().read_to_string(&mut s)?;
+                    s
+                }
+            };
+            let bytes = text.as_bytes();
+            ensure!(
+                bytes.len() <= MAX_TRANSFER_BYTES,
+                "content exceeds {} MiB transfer limit",
+                MAX_TRANSFER_BYTES / (1024 * 1024)
+            );
+            let parsed_mode = match mode {
+                Some(m) => Some(u32::from_str_radix(m.trim_start_matches("0o"), 8).context("invalid octal --mode")?),
+                None => None,
+            };
+            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
+            let resp = c
+                .fs_write(&FileWriteRequest {
+                    path: remote,
+                    data_b64: B64.encode(bytes),
+                    mkdirs: true,
+                    mode: parsed_mode,
+                })
+                .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                println!("wrote {} ({} bytes)", resp.path, resp.size);
+            }
+            Ok(())
+        }
+        Command::Read { remote } => {
+            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
+            let resp = c.fs_read(&FileReadRequest { path: remote }).await?;
+            let bytes = B64.decode(&resp.data_b64).context("invalid base64 from server")?;
+            let content = String::from_utf8_lossy(&bytes).into_owned();
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "path": resp.path,
+                        "size": resp.size,
+                        "content": content,
+                    }))?
+                );
+            } else {
+                print!("{content}");
+            }
+            Ok(())
+        }
         Command::Use { label } => handle_hosts(HostsCmd::Default { label }, cli.json).await,
         Command::Open { target, wait, app, timeout_ms, settle, see, max_width, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
@@ -1140,7 +1213,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                     serde_json::from_str::<RunRequest>(trimmed)
                         .context("invalid RunRequest JSON object")?
                 } else if trimmed.starts_with('[') {
-                    let steps: Vec<Step> = serde_json::from_str(trimmed)
+                    let steps: Vec<Step> = types::parse_steps_json(trimmed)
                         .context("invalid JSON array of steps")?;
                     default_run_req(steps, 300, false)
                 } else {
@@ -1170,6 +1243,14 @@ fn print_status(client: &Client, st: &StatusResponse, json_mode: bool) -> Result
     println!("endpoint:    {}", client.display_endpoint());
     println!("host:        {} ({}, v{}, pid {})", st.hostname, st.platform, st.version, st.pid);
     println!("screen:      {}x{}", st.screen.0, st.screen.1);
+    println!("active:      {}", fmt_active(&st.active));
+    if let Some(p) = &st.pointer {
+        let idle = p.hid_idle_ms.map(|ms| format!(" idle={}ms", ms)).unwrap_or_default();
+        println!("pointer:     ({},{}){idle}", p.x, p.y);
+    }
+    if !st.open_apps.is_empty() {
+        println!("open_apps:   {}", st.open_apps.join(", "));
+    }
     println!("permissions: screen_recording={} accessibility={} exec={}", st.screen_recording, st.accessibility, st.exec_enabled);
     if let Some(dns) = &st.tailscale_dns {
         let ip = st.tailscale_ip.as_deref().unwrap_or("-");
@@ -1594,6 +1675,28 @@ mod tests {
         assert_eq!(req.steps.len(), 8);
         assert_eq!(req.expect_window.as_deref(), Some("Desmos"));
         assert_eq!(req.yield_human_ms, Some(200));
+    }
+
+    #[test]
+    fn forgiving_externally_tagged_steps_parse() {
+        // Agents sometimes guess {click: {x, y}} instead of {op: "click", x, y} — accept both!
+        let raw = r#"[
+            {"click": {"x": 450, "y": 240, "button": "right"}},
+            {"paste": {"text": "r = cos(4\theta)", "enter": true}},
+            {"focus": {"target": "Desmos"}},
+            {"key": {"combo": "cmd+l"}},
+            {"sleep": {"ms": 100}}
+        ]"#;
+        let steps: Vec<Step> = types::parse_steps_json(raw).unwrap();
+        assert_eq!(steps.len(), 5);
+        match &steps[0] {
+            Step::Click { x: 450, y: 240, button: 3, .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+        match &steps[2] {
+            Step::Focus { query: Some(t), .. } if t == "Desmos" => {}
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

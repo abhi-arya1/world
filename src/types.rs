@@ -73,6 +73,12 @@ pub struct StatusResponse {
     pub exec_enabled: bool,
     pub pid: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<WindowInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<PointerInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub open_apps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale_dns: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailscale_ip: Option<String>,
@@ -266,6 +272,107 @@ where
     deserializer.deserialize_any(ButtonVisitor)
 }
 
+/// Normalize forgiving step JSON shapes before deserializing into `Step`:
+/// - Accepts canonical `{"op": "click", "x": 10, "y": 20}`
+/// - Also accepts externally-tagged `{"click": {"x": 10, "y": 20}}` or `{"sleep": 250}`
+/// - Also normalizes `{"op": "focus", "target": "Chrome"}` or `{"op": "focus", "target": 81742}` into `query`/`id`
+pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
+    let serde_json::Value::Object(mut map) = val else {
+        return val;
+    };
+    // Case 1: externally-tagged single-key object without "op" (e.g. {"click": {"x": 10, "y": 20}})
+    if !map.contains_key("op") && map.len() == 1 {
+        let key = map.keys().next().cloned().unwrap_or_default();
+        if let Some(inner) = map.remove(&key) {
+            match inner {
+                serde_json::Value::Object(mut inner_map) => {
+                    inner_map.insert("op".into(), serde_json::Value::String(key));
+                    map = inner_map;
+                }
+                serde_json::Value::Number(n) if key == "sleep" || key == "pause" => {
+                    map.insert("op".into(), serde_json::Value::String("sleep".into()));
+                    map.insert("ms".into(), serde_json::Value::Number(n));
+                }
+                serde_json::Value::Number(n) if key == "settle" || key == "wait_settle" => {
+                    map.insert("op".into(), serde_json::Value::String("settle".into()));
+                    map.insert("max_ms".into(), serde_json::Value::Number(n));
+                }
+                serde_json::Value::String(s) if key == "key" || key == "hotkey" || key == "press_key" => {
+                    map.insert("op".into(), serde_json::Value::String("key".into()));
+                    map.insert("combo".into(), serde_json::Value::String(s));
+                }
+                serde_json::Value::String(s) if key == "paste" || key == "paste_text" => {
+                    map.insert("op".into(), serde_json::Value::String("paste".into()));
+                    map.insert("text".into(), serde_json::Value::String(s));
+                }
+                serde_json::Value::String(s) if key == "type" || key == "type_text" => {
+                    map.insert("op".into(), serde_json::Value::String("type".into()));
+                    map.insert("text".into(), serde_json::Value::String(s));
+                }
+                serde_json::Value::String(s) if key == "focus" => {
+                    map.insert("op".into(), serde_json::Value::String("focus".into()));
+                    map.insert("query".into(), serde_json::Value::String(s));
+                }
+                serde_json::Value::String(s) if key == "open" => {
+                    map.insert("op".into(), serde_json::Value::String("open".into()));
+                    map.insert("target".into(), serde_json::Value::String(s));
+                }
+                other => {
+                    map.insert(key, other);
+                }
+            }
+        }
+    }
+
+    // Case 2: normalize `focus` with `target` -> `id` (if integer) or `query` (if string)
+    if map.get("op").and_then(|v| v.as_str()) == Some("focus") {
+        if let Some(target) = map.remove("target") {
+            match target {
+                serde_json::Value::Number(n) => {
+                    map.entry("id".to_string()).or_insert(serde_json::Value::Number(n));
+                }
+                serde_json::Value::String(s) => {
+                    if let Ok(id_num) = s.trim().parse::<u64>() {
+                        map.entry("id".to_string()).or_insert(serde_json::Value::Number(id_num.into()));
+                    } else {
+                        map.entry("query".to_string()).or_insert(serde_json::Value::String(s));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    serde_json::Value::Object(map)
+}
+
+pub fn parse_steps_json(raw: &str) -> anyhow::Result<Vec<Step>> {
+    let vals: Vec<serde_json::Value> = serde_json::from_str(raw)?;
+    vals.into_iter()
+        .enumerate()
+        .map(|(idx, v)| {
+            let norm = normalize_step_value(v);
+            serde_json::from_value::<Step>(norm)
+                .map_err(|e| anyhow::anyhow!("step[{idx}]: {e}"))
+        })
+        .collect()
+}
+
+fn deserialize_steps<'de, D>(deserializer: D) -> Result<Vec<Step>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw: Vec<serde_json::Value> = Vec::deserialize(deserializer)?;
+    raw.into_iter()
+        .enumerate()
+        .map(|(idx, v)| {
+            let norm = normalize_step_value(v);
+            serde_json::from_value::<Step>(norm)
+                .map_err(|e| serde::de::Error::custom(format!("step[{idx}]: {e}")))
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum Step {
@@ -380,7 +487,7 @@ pub enum Step {
     },
     #[serde(alias = "wait_settle")]
     Settle {
-        #[serde(default = "default_settle_ms")]
+        #[serde(default = "default_settle_ms", alias = "ms")]
         max_ms: u64,
     },
     Wait {
@@ -407,6 +514,7 @@ fn default_settle_ms() -> u64 { 600 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunRequest {
+    #[serde(deserialize_with = "deserialize_steps")]
     pub steps: Vec<Step>,
     #[serde(default)]
     pub settle_ms: u64,
@@ -442,6 +550,10 @@ pub struct StepResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RunResponse {
     pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_step: Option<usize>,
     pub steps_done: usize,
     pub results: Vec<StepResult>,
     pub elapsed_ms: u64,

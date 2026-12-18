@@ -190,7 +190,19 @@ async fn dispatch(
     let driver = state.driver.clone();
     match (method, path) {
         (Method::GET, "/status" | "/health") => {
-            let st = tokio::task::spawn_blocking(move || driver.status()).await??;
+            let (st, active, open_apps, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
+                let st = driver.status()?;
+                let (active, wins) = driver.windows().unwrap_or((None, Vec::new()));
+                let mut open_apps: Vec<String> = Vec::new();
+                for w in &wins {
+                    if !w.app.is_empty() && !open_apps.iter().any(|a| a == &w.app) {
+                        open_apps.push(w.app.clone());
+                    }
+                }
+                let pointer = driver.pointer();
+                Ok((st, active, open_apps, pointer))
+            })
+            .await??;
             let (ts_dns, ts_ip, ts_mode, ts_url, ts_auth_url) = state
                 .ts
                 .read()
@@ -217,6 +229,9 @@ async fn dispatch(
                     accessibility: st.accessibility,
                     exec_enabled: state.exec_enabled,
                     pid: std::process::id(),
+                    active,
+                    pointer,
+                    open_apps,
                     tailscale_dns: ts_dns,
                     tailscale_ip: ts_ip,
                     tailscale_mode: ts_mode,
@@ -784,7 +799,7 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                     }
                 }
                 Step::Focus { id, query } => driver.focus(*id, query.as_deref()).map(|w| {
-                    w.map(|info| format!("focused {} ({})", info.title, info.id))
+                    w.map(|info| format!("focused {} [{}] ({})", info.title, info.app, info.id))
                 }),
                 Step::Press { id, query, window } => {
                     if let Some(exact_id) = id {
@@ -856,8 +871,21 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
         (None, None)
     };
 
+    let first_err = results.iter().find(|r| !r.ok);
+    let failed_step = first_err.map(|r| r.index);
+    let error = first_err.map(|r| {
+        format!(
+            "step {} [{}]: {}",
+            r.index,
+            r.op,
+            r.error.as_deref().unwrap_or("unknown error")
+        )
+    });
+
     Ok(RunResponse {
         ok: all_ok,
+        error,
+        failed_step,
         steps_done: results.iter().filter(|r| r.ok).count(),
         results,
         elapsed_ms: t0.elapsed().as_millis() as u64,

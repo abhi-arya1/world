@@ -980,6 +980,36 @@ fn activate_pid(pid: u32) -> Result<()> {
     Ok(())
 }
 
+/// Fallback for macOS 14/15 cooperative activation when NSRunningApplication.activateWithOptions:
+/// is silently ignored for background daemons: use AXFrontmost + AppleScript System Events + `open -a`.
+fn activate_pid_fallback(pid: u32, app_name: &str) {
+    // 1. AXFrontmost on the target AXUIElement application (fast, no subprocess)
+    if unsafe { AXIsProcessTrusted() } != 0 {
+        if let Some(app_el) = CfOwned::new(unsafe { AXUIElementCreateApplication(pid as i32) }) {
+            if let Ok(front_a) = cf_string("AXFrontmost") {
+                unsafe {
+                    let _ = AXUIElementSetAttributeValue(app_el.as_ptr(), front_a.as_ptr(), kCFBooleanTrue);
+                }
+            }
+        }
+    }
+    if frontmost_app_pid() == Some(pid) {
+        return;
+    }
+    // 2. System Events AppleScript targeting exact unix id (respects multiple windows/spaces cleanly)
+    let script = format!(
+        "tell application \"System Events\" to set frontmost of (first process whose unix id is {pid}) to true"
+    );
+    let _ = Command::new("/usr/bin/osascript").args(["-e", &script]).output();
+    if frontmost_app_pid() == Some(pid) {
+        return;
+    }
+    // 3. Final fallback: `open -a <app_name>` (always granted activation token by LaunchServices)
+    if !app_name.trim().is_empty() {
+        let _ = Command::new("/usr/bin/open").args(["-a", app_name]).output();
+    }
+}
+
 fn list_cg_windows() -> Result<Vec<WindowInfo>> {
     let arr_raw = unsafe {
         CGWindowListCopyWindowInfo(
@@ -1202,8 +1232,46 @@ fn focus_window(id: Option<u32>, query: Option<&str>) -> Result<Option<WindowInf
         }
     }
 
-    thread::sleep(Duration::from_millis(60));
-    let (active, _) = snapshot_windows()?;
+    // Poll up to 180ms for NSRunningApplication.activateWithOptions: + AXRaise to take effect
+    let mut active = None;
+    for _ in 0..6 {
+        thread::sleep(Duration::from_millis(30));
+        let (a, _) = snapshot_windows()?;
+        if a.as_ref().is_some_and(|w| w.pid == t.pid) {
+            active = a;
+            break;
+        }
+        active = a;
+    }
+
+    // If macOS 14/15 cooperative activation ignored activateWithOptions:, escalate to AXFrontmost / osascript / open -a
+    if !active.as_ref().is_some_and(|w| w.pid == t.pid) {
+        activate_pid_fallback(t.pid, &t.app);
+        for _ in 0..8 {
+            thread::sleep(Duration::from_millis(35));
+            let (a, _) = snapshot_windows()?;
+            if a.as_ref().is_some_and(|w| w.pid == t.pid) {
+                active = a;
+                break;
+            }
+            active = a;
+        }
+    }
+
+    // Never silently return ok:true when another app (e.g. Slack) is still frontmost!
+    if !active.as_ref().is_some_and(|w| w.pid == t.pid) {
+        let got = active
+            .as_ref()
+            .map(|a| format!("{:?} ({}, id {})", a.title, a.app, a.id))
+            .unwrap_or_else(|| "none".to_string());
+        bail!(
+            "focus_failed: requested {:?} ({}, id {}), but active window is still {got}",
+            t.title,
+            t.app,
+            t.id
+        );
+    }
+
     Ok(active)
 }
 

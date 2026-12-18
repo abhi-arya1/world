@@ -1,47 +1,58 @@
 ---
 name: world
-description: Control local or Tailscale-connected macOS/Linux computers via shell (sh), files (push/pull), and batched native GUI (see/run/open/focus/windows/ax).
+description: Control local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), direct file read/write/transfer (write, read, push, pull), and fast batched GUI automation (status, windows, see, open, focus, ax, run). Use whenever a task involves acting on another machine (like the user's MacBook) or interacting with desktop apps.
 ---
 
-# World — Unified Computer Control (Shell + Files + Native GUI)
+# World — Native Computer Control (v0.5.3)
 
-**Rule #1 — Shell first, GUI only for actual UI.**
-Never use Finder, text editors, or GUI copy-paste for file moves, creating markdown notes, reading downloads, running scripts, or checking system state. Use `world sh` (50ms, 100% deterministic) for files/data/automation, and reserve GUI (`see` / `run` / `ax`) strictly for visual/interactive apps (Desmos, browsers, Figma, Keynote, verifying visual output).
+World gives you the whole computer — shell, filesystem, and GUI — over one fast Tailscale surface.
 
-## In Pi Codemode (PREFERRED — zero bash escaping, zero temp files)
-Use `tools.world.*` directly (pass `host: "macbook"` or omit for default host):
-- `await tools.world.sh({ host: "macbook", command: "ls -lt ~/Downloads | head" })`
-- `await tools.world.push({ host: "macbook", local: "...", remote: "~/..." })`
-- `await tools.world.pull({ host: "macbook", remote: "~/...", local: "..." })`
-- `const r = await tools.world.see({ host: "macbook" }); image(r.image); return { screen: r.screen, active: r.active };`
-- `const r = await tools.world.open({ host: "macbook", target: "https://www.desmos.com/calculator", wait: "Desmos", app: "Chrome", see: true }); image(r.image);`
-- `const r = await tools.world.run({ host: "macbook", see: true, expect_window: "Desmos", steps: [ ... ] }); image(r.image);`
-- `await tools.world.windows({ host: "macbook" })` / `await tools.world.ax({ host: "macbook", query: "..." })`
+## Pick the Fastest Tool for Each Step
+- **Files, scripts, installs, builds, data, headless automation → `world.write` + `world.sh`**
+  - Writing scripts/markdown/JSON? Use `tools.world.write({ host, path, content })` — zero bash-quoting bugs.
+  - Generating graphs, charts, decks, PDFs, or driving web APIs? Script it in Python/Node/Playwright via `world.write` + `world.sh`.
+  - Moving/organizing files? Always `world.sh` — never drag in Finder.
+- **Visual / interactive desktop apps → `world.open` / `world.focus` / `world.run` / `world.see` / `world.ax`**
+  - Use GUI when an app is genuinely visual/interactive or the user wants to see it live on screen.
+  - Always **batch** deterministic clicks/keys/pastes into ONE `world.run({ expect_window, see: true, steps: [...] })` call.
 
-**CRITICAL for viewing screenshots in codemode:**
-Always call `image(r.image)` in the **same script** that took the screenshot, and return only the small metadata fields (never `return r` directly when `r.image` is present).
+## In Pi Codemode (`tools.world.*`)
+Run `await api("world")` once to see exact TypeScript input & output types.
 
-## Via CLI (`world -H <host> ...`)
-- **Shell & Files:**
-  - `world -H macbook sh "cp ~/Downloads/desmos-graph.png ~/Documents/ObsVault/ && ls -la ~/Documents/ObsVault/"`
-  - `world -H macbook push ./local.txt ~/Desktop/remote.txt`
-  - `world -H macbook pull ~/Downloads/desmos-graph.png ~/Temp/graph.png`
-  - `world use macbook` — set default host so `-H macbook` can be omitted
-- **GUI & Batching:**
-  - `world -H macbook status` / `windows` / `see [-o PATH] [--region x,y,w,h]`
-  - `world -H macbook open "https://www.desmos.com/calculator" --wait Desmos --app Chrome --see`
-  - `world -H macbook ax [-q QUERY] [--press ax-ID] [--window WID]`
-  - `world -H macbook run --see -s "click 420 240" -s "paste_enter y = sin(x)" -s "settle 600"`
-  - Or stdin JSON: `world -H macbook run --see <<'JSON' ... JSON`
+```js
+// 1. Single-call situational awareness (~100ms): screen [W,H], active window, open_apps, hid_idle_ms
+const st = await tools.world.status({ host: "macbook" });
 
-## Coordinates & Batching Rules
-1. **Coordinates are ALWAYS logical screen pixels** (`screen: [W, H]`, e.g. `1800x1169` on Mac), even when the JPEG is scaled to `1280`px wide. Map visual positions proportionally to `0..screen[0]`, `0..screen[1]`.
-2. **Batch deterministic UI sequences into ONE `run` call** (e.g. click Share → settle → click Export Image → settle → click Download PNG in one batch, NOT 3 turns).
-3. **Use `settle` instead of long `sleep`s** — `{ op: "settle", max_ms: 800 }` exits early as soon as pixels stop changing (~250ms).
-4. **Step ops reference (for `tools.world.run` & JSON `world run`):**
-   - `{ op: "click", x, y, button?: "left"|"right"|"middle", clicks?: 1|2|3, count?, modifiers? }`
-   - `{ op: "drag", x1, y1, x2, y2, ms?, count?, button? }` / `{ op: "move", x, y, instant? }` / `{ op: "scroll", x, y, dx?, dy? }`
-   - `{ op: "key", combo: "cmd+n", count? }` / `{ op: "key_hold", key, ms }`
-   - `{ op: "paste", text, enter? }` / `{ op: "paste_lines", lines: [...], enter?, gap_ms? }` / `{ op: "type", text, enter? }`
-   - `{ op: "open", target, wait?, app?, timeout_ms? }` / `{ op: "focus", id?|query? }` / `{ op: "press", id?|query?, window? }`
-   - `{ op: "expect", window?, app? }` / `{ op: "settle", max_ms? }` / `{ op: "sleep", ms }` / `{ op: "wait", window?, app?, ax?, timeout_ms? }`
+// 2. Write a script cleanly (no shell escaping) and execute it
+await tools.world.write({
+  host: "macbook",
+  path: "~/Temp/make_deck.py",
+  content: pythonSource,
+});
+const res = await tools.world.sh({
+  host: "macbook",
+  command: "~/Temp/venv/bin/python ~/Temp/make_deck.py",
+  timeout_ms: 120000,
+});
+
+// 3. When using GUI, batch steps with expect_window + see:true and view res.image
+const gui = await tools.world.run({
+  host: "macbook",
+  expect_window: "Desmos",
+  yield_human_ms: 300,
+  see: true,
+  steps: [
+    { op: "click", x: 180, y: 240 },
+    { op: "paste_lines", lines: ["r = \cos(4\theta)", "r = 1 + 2\cos(\theta)"], enter: true },
+    { op: "settle", max_ms: 600 },
+  ],
+});
+if (gui.image) image(gui.image);
+```
+
+## Key Rules
+1. **Fail loud:** `world.sh`, `world.focus`, and `world.run` throw automatically on failure (set `allow_failure: true` / `continue_on_error: true` only if you explicitly want to handle errors inline).
+2. **Coordinates are logical pixels:** Always match `status().screen` (e.g. `1800x1169`), never Retina 2x pixels.
+3. **Never `read()` screenshots as text:** Pass `res.image` directly to `image(res.image)`.
+4. **Always guard foreground input:** Set `expect_window` or `expect_app` on `world.run()` so clicks/keys never land in the wrong window (like Slack).
+5. **CLI parity:** Outside Pi codemode, use `world -S macbook status`, `world -S macbook write ~/path < file`, `world -S macbook read ~/path`, `world -S macbook sh "cmd"`, `world -S macbook run --see -s "click 500 300"`.
