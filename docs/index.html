@@ -132,6 +132,27 @@
 				color: #1a1a1a;
 			}
 
+			blockquote {
+				margin: 22px 0 0;
+				padding: 12px 16px;
+				border-left: 2px solid #d4d4d4;
+				background: #fafafa;
+				border-radius: 0 6px 6px 0;
+			}
+
+			blockquote p {
+				margin: 0;
+				color: #262626;
+				font-size: 14px;
+				line-height: 1.6;
+			}
+
+			blockquote footer {
+				margin-top: 8px;
+				font-size: 13px;
+				color: #737373;
+			}
+
 			a.inline {
 				color: #555;
 				text-decoration: underline;
@@ -258,6 +279,18 @@
 			clipboard, native accessibility trees, and single-round-trip batched GUI
 			control — locally or over Tailscale with zero extra runtimes.
 		</p>
+
+		<blockquote>
+			<p>
+				&ldquo;Via <code>world mcp</code>, World matches or beats my native
+				computer-use tool on a headless Linux VM — 1.1s install, 113ms inline
+				screenshots, 1.25s batched multi-step GUI runs, and image-space coords
+				that hit on the first click. On top of that, it adds window lists, focus
+				guards, pure-Rust clipboard access, and automatic Chrome CDP fallback in
+				one binary.&rdquo;
+			</p>
+			<footer>— Devin</footer>
+		</blockquote>
 
 		<h2>Install</h2>
 		<p>
