@@ -768,7 +768,7 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
         }
         "press" => {
             ensure!(!rest.is_empty(), "press expects: press ID_OR_QUERY");
-            if rest.starts_with("ax-") {
+            if rest.starts_with("ax-") || rest.starts_with("cdp:") {
                 Ok(Step::Press { id: Some(rest.to_string()), query: None, window: None })
             } else {
                 Ok(Step::Press { id: None, query: Some(rest.to_string()), window: None })
@@ -1841,7 +1841,7 @@ world -S macbook run --see -o ~/Temp/step.jpg \
   ]
 }
 ```
-Available JSON `op`s: `click` (`x,y,button,clicks,count,gap_ms,modifiers`), `move` (`x,y,instant`), `drag` (`x1,y1,x2,y2,button,ms,count,gap_ms,modifiers`), `scroll` (`x,y,dx,dy,modifiers`), `key` (`combo,count`), `key_hold` (`key,ms`), `type` (`text,enter`), `paste` (`text,enter`), `paste_lines` (`lines,enter,gap_ms`), `open` (`target,wait,timeout_ms`), `focus` (`id|query`), `press` (`id|query,window`), `expect` (`window,app`), `sleep` (`ms`), `settle` (`max_ms`), `wait` (`window|ax,timeout_ms`).
+Available JSON `op`s: `click` (`x,y,button,clicks,count,gap_ms,modifiers`), `move` (`x,y,instant`), `drag` (`x1,y1,x2,y2,button,ms,count,gap_ms,modifiers`), `scroll` (`x,y,dx,dy,modifiers`), `key` (`combo,count`), `key_hold` (`key,ms`), `type` (`text,enter`), `paste` (`text,enter`), `paste_lines` (`lines,enter,gap_ms`), `open` (`target,wait,timeout_ms`), `focus` (`id|query`), `press` (`id|query,window`), `web_fill` (`selector,text,enter`), `web_click` (`selector`), `web_wait` (`selector,timeout_ms`), `expect` (`window,app`), `sleep` (`ms`), `settle` (`max_ms`), `wait` (`window|ax,timeout_ms`).
 "#;
 
 #[cfg(test)]
@@ -1899,6 +1899,22 @@ mod tests {
             Step::Focus { query: Some(t), .. } if t == "Desmos" => {}
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn browser_steps() {
+        assert!(matches!(parse_step_dsl("press cdp:12").unwrap(),
+            Step::Press { id: Some(id), query: None, .. } if id == "cdp:12"));
+        let steps: Vec<Step> = serde_json::from_str(r##"[
+            {"op":"web_fill","selector":"#field","text":"hi"},
+            {"op":"web_click","selector":"#go"},
+            {"op":"web_wait","selector":".result"},
+            {"op":"web_wait","selector":".other","timeout_ms":700}
+        ]"##).unwrap();
+        assert!(matches!(&steps[0], Step::WebFill { enter: false, .. }));
+        assert!(matches!(&steps[1], Step::WebClick { .. }));
+        assert!(matches!(&steps[2], Step::WebWait { timeout_ms: 12_000, .. }));
+        assert!(matches!(&steps[3], Step::WebWait { timeout_ms: 700, .. }));
     }
 
     #[test]
