@@ -30,6 +30,7 @@ pub struct ServeOptions {
     pub tailscale_auth_key: Option<String>,
     pub port: u16,
     pub allow_members: bool,
+    pub no_exec: bool,
     pub display: Option<String>,
 }
 
@@ -53,19 +54,7 @@ struct ServerState {
     hostname: String,
     ts: std::sync::RwLock<TsRuntime>,
     auth_policy: AuthPolicy,
-}
-
-struct ActiveHudGuard;
-impl ActiveHudGuard {
-    fn enter() -> Self {
-        crate::platform::set_agent_active(true);
-        Self
-    }
-}
-impl Drop for ActiveHudGuard {
-    fn drop(&mut self) {
-        crate::platform::set_agent_active(false);
-    }
+    exec_enabled: bool,
 }
 
 fn json_resp<T: Serialize>(code: StatusCode, body: &T) -> Response<RespBody> {
@@ -183,7 +172,6 @@ async fn handle_request(
     } else {
         None
     };
-    let _active_indicator = needs_lock.then(ActiveHudGuard::enter);
 
     let res = dispatch(state, method, &path, body_bytes, effective_caller).await;
     Ok(match res {
@@ -227,6 +215,7 @@ async fn dispatch(
                     screen: st.screen,
                     screen_recording: st.screen_recording,
                     accessibility: st.accessibility,
+                    exec_enabled: state.exec_enabled,
                     pid: std::process::id(),
                     tailscale_dns: ts_dns,
                     tailscale_ip: ts_ip,
@@ -296,9 +285,14 @@ async fn dispatch(
         (Method::POST, "/open") => {
             let req: OpenRequest = serde_json::from_slice(&body).context("invalid OpenRequest")?;
             let resp = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+                let prev_active = driver.windows().ok().and_then(|(a, _)| a);
                 let note = driver.open(&req.target)?;
                 if let Some(ref wait_q) = req.wait {
-                    let matched = wait_for_window(&*driver, wait_q, req.timeout_ms)?;
+                    let exclude_id = prev_active
+                        .as_ref()
+                        .filter(|a| !matches_open_target(a, &req.target, req.app.as_deref()))
+                        .map(|a| a.id);
+                    let matched = wait_for_window(&*driver, wait_q, req.app.as_deref(), exclude_id, req.timeout_ms)?;
                     return Ok(serde_json::json!({
                         "ok": true,
                         "note": format!("{note} (matched {matched:?})"),
@@ -308,6 +302,30 @@ async fn dispatch(
                 Ok(serde_json::json!({ "ok": true, "note": note }))
             })
             .await??;
+            Ok(json_resp(StatusCode::OK, &resp))
+        }
+        (Method::POST, "/exec") => {
+            if !state.exec_enabled {
+                return Ok(err_resp(StatusCode::FORBIDDEN, "shell execution is disabled on this server (--no-exec)"));
+            }
+            let req: ExecRequest = serde_json::from_slice(&body).context("invalid ExecRequest")?;
+            let resp = execute_shell(req).await?;
+            Ok(json_resp(StatusCode::OK, &resp))
+        }
+        (Method::POST, "/fs/read") => {
+            if !state.exec_enabled {
+                return Ok(err_resp(StatusCode::FORBIDDEN, "file transfer is disabled on this server (--no-exec)"));
+            }
+            let req: FileReadRequest = serde_json::from_slice(&body).context("invalid FileReadRequest")?;
+            let resp = tokio::task::spawn_blocking(move || read_file_b64(&req.path)).await??;
+            Ok(json_resp(StatusCode::OK, &resp))
+        }
+        (Method::POST, "/fs/write") => {
+            if !state.exec_enabled {
+                return Ok(err_resp(StatusCode::FORBIDDEN, "file transfer is disabled on this server (--no-exec)"));
+            }
+            let req: FileWriteRequest = serde_json::from_slice(&body).context("invalid FileWriteRequest")?;
+            let resp = tokio::task::spawn_blocking(move || write_file_b64(&req)).await??;
             Ok(json_resp(StatusCode::OK, &resp))
         }
         (Method::POST, "/ax") => {
@@ -447,26 +465,196 @@ fn check_human_yield(driver: &dyn DesktopDriver, threshold_ms: Option<u64>) -> R
     Ok(())
 }
 
-fn wait_for_window(driver: &dyn DesktopDriver, needle: &str, timeout_ms: u64) -> Result<String> {
+fn matches_open_target(win: &WindowInfo, target: &str, app_filter: Option<&str>) -> bool {
+    let app_lc = win.app.to_ascii_lowercase();
+    if let Some(f) = app_filter {
+        return app_lc.contains(&f.to_ascii_lowercase());
+    }
+    let t = target.trim().to_ascii_lowercase();
+    if t.starts_with("http://") || t.starts_with("https://") {
+        // Opening a URL targets a browser, never a terminal/editor window whose title happens to mention the site.
+        return app_lc.contains("chrome")
+            || app_lc.contains("safari")
+            || app_lc.contains("firefox")
+            || app_lc.contains("arc")
+            || app_lc.contains("brave")
+            || app_lc.contains("edge")
+            || app_lc.contains("helium")
+            || app_lc.contains("browser");
+    }
+    true
+}
+
+fn win_matches(w: &WindowInfo, needle_lc: &str, app_lc: Option<&str>) -> bool {
+    if let Some(al) = app_lc {
+        if !w.app.to_ascii_lowercase().contains(al) {
+            return false;
+        }
+    }
+    w.title.to_ascii_lowercase().contains(needle_lc) || w.app.to_ascii_lowercase().contains(needle_lc)
+}
+
+fn wait_for_window(
+    driver: &dyn DesktopDriver,
+    needle: &str,
+    app_filter: Option<&str>,
+    exclude_id: Option<u32>,
+    timeout_ms: u64,
+) -> Result<String> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(50, 30_000));
     let lc = needle.to_ascii_lowercase();
+    let app_lc = app_filter.map(|s| s.to_ascii_lowercase());
     while Instant::now() < deadline {
         if let Ok((active, wins)) = driver.windows() {
             if let Some(a) = active {
-                if a.title.to_ascii_lowercase().contains(&lc) || a.app.to_ascii_lowercase().contains(&lc) {
-                    return Ok(a.title);
+                if exclude_id != Some(a.id) && win_matches(&a, &lc, app_lc.as_deref()) {
+                    return Ok(format!("{} ({})", a.title, a.app));
                 }
             }
             if let Some(w) = wins
                 .into_iter()
-                .find(|w| w.title.to_ascii_lowercase().contains(&lc) || w.app.to_ascii_lowercase().contains(&lc))
+                .find(|w| exclude_id != Some(w.id) && win_matches(w, &lc, app_lc.as_deref()))
             {
-                return Ok(w.title);
+                return Ok(format!("{} ({})", w.title, w.app));
             }
         }
         std::thread::sleep(Duration::from_millis(80));
     }
     Err(anyhow!("timed out waiting for window matching {needle:?}"))
+}
+
+fn expand_tilde(path: &str) -> PathBuf {
+    let trimmed = path.trim();
+    if trimmed == "~" {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home);
+        }
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+async fn execute_shell(req: ExecRequest) -> Result<ExecResponse> {
+    use tokio::io::AsyncWriteExt;
+    use tokio::process::Command;
+
+    let t0 = Instant::now();
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| std::path::Path::new(s).is_file())
+        .unwrap_or_else(|| "/bin/sh".to_string());
+
+    let mut cmd = Command::new(&shell);
+    // Use -c (and login-friendly PATH augmentation) so brew/local tools work out of the box on macOS & Linux
+    let existing_path = std::env::var("PATH").unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let extra = format!("{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    let merged_path = if existing_path.is_empty() {
+        extra
+    } else {
+        format!("{existing_path}:{extra}")
+    };
+    cmd.arg("-c")
+        .arg(&req.command)
+        .env("PATH", merged_path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    if req.stdin.is_some() {
+        cmd.stdin(std::process::Stdio::piped());
+    } else {
+        cmd.stdin(std::process::Stdio::null());
+    }
+    if let Some(ref cwd) = req.cwd {
+        cmd.current_dir(expand_tilde(cwd));
+    } else if !home.is_empty() {
+        cmd.current_dir(&home);
+    }
+
+    let mut child = cmd.spawn().with_context(|| format!("failed to spawn shell {shell}"))?;
+    if let Some(input) = req.stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(input.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        }
+    }
+
+    let timeout = Duration::from_millis(req.timeout_ms.clamp(250, 300_000));
+    match tokio::time::timeout(timeout, child.wait_with_output()).await {
+        Ok(Ok(out)) => {
+            let code = out.status.code().unwrap_or(-1);
+            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+            Ok(ExecResponse {
+                ok: out.status.success(),
+                exit_code: code,
+                stdout,
+                stderr,
+                timed_out: false,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+            })
+        }
+        Ok(Err(e)) => Err(e).context("shell process wait failed"),
+        Err(_) => Ok(ExecResponse {
+            ok: false,
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: format!("command timed out after {}ms", timeout.as_millis()),
+            timed_out: true,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+        }),
+    }
+}
+
+fn read_file_b64(path: &str) -> Result<FileReadResponse> {
+    let p = expand_tilde(path);
+    let meta = std::fs::metadata(&p).with_context(|| format!("cannot stat {}", p.display()))?;
+    ensure!(meta.is_file(), "{} is not a regular file", p.display());
+    ensure!(
+        meta.len() as usize <= MAX_TRANSFER_BYTES,
+        "file {} exceeds {} MiB transfer limit",
+        p.display(),
+        MAX_TRANSFER_BYTES / (1024 * 1024)
+    );
+    let bytes = std::fs::read(&p).with_context(|| format!("failed to read {}", p.display()))?;
+    Ok(FileReadResponse {
+        ok: true,
+        path: p.display().to_string(),
+        size: bytes.len(),
+        data_b64: B64.encode(&bytes),
+    })
+}
+
+fn write_file_b64(req: &FileWriteRequest) -> Result<FileWriteResponse> {
+    let p = expand_tilde(&req.path);
+    let bytes = B64.decode(&req.data_b64).context("invalid base64 data")?;
+    ensure!(
+        bytes.len() <= MAX_TRANSFER_BYTES,
+        "payload exceeds {} MiB transfer limit",
+        MAX_TRANSFER_BYTES / (1024 * 1024)
+    );
+    if req.mkdirs {
+        if let Some(parent) = p.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("failed to create dir {}", parent.display()))?;
+            }
+        }
+    }
+    std::fs::write(&p, &bytes).with_context(|| format!("failed to write {}", p.display()))?;
+    #[cfg(unix)]
+    if let Some(m) = req.mode {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(m));
+    }
+    Ok(FileWriteResponse {
+        ok: true,
+        path: p.display().to_string(),
+        size: bytes.len(),
+    })
 }
 
 fn wait_for_ax(driver: &dyn DesktopDriver, needle: &str, timeout_ms: u64) -> Result<ControlInfo> {
@@ -581,10 +769,15 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                     }
                     out
                 }
-                Step::Open { target, wait, timeout_ms } => {
+                Step::Open { target, wait, app, timeout_ms } => {
+                    let prev_active = driver.windows().ok().and_then(|(a, _)| a);
                     let note = driver.open(target)?;
                     if let Some(w) = wait {
-                        let matched = wait_for_window(driver, w, *timeout_ms)?;
+                        let exclude_id = prev_active
+                            .as_ref()
+                            .filter(|a| !matches_open_target(a, target, app.as_deref()))
+                            .map(|a| a.id);
+                        let matched = wait_for_window(driver, w, app.as_deref(), exclude_id, *timeout_ms)?;
                         Ok(Some(format!("{note} (matched {matched:?})")))
                     } else {
                         Ok(Some(note))
@@ -623,9 +816,9 @@ fn execute_run(driver: &dyn DesktopDriver, req: RunRequest) -> Result<RunRespons
                     let ms = settle_visual(driver, *max_ms);
                     Ok(Some(format!("settled in {ms}ms")))
                 }
-                Step::Wait { window, ax, timeout_ms } => {
+                Step::Wait { window, app, ax, timeout_ms } => {
                     if let Some(needle) = window {
-                        let title = wait_for_window(driver, needle, *timeout_ms)?;
+                        let title = wait_for_window(driver, needle, app.as_deref(), None, *timeout_ms)?;
                         Ok(Some(format!("matched window {title:?}")))
                     } else if let Some(needle) = ax {
                         let ctrl = wait_for_ax(driver, needle, *timeout_ms)?;
@@ -798,6 +991,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
             auth_url: ts_auth_url.clone(),
         }),
         auth_policy,
+        exec_enabled: !opts.no_exec,
     });
 
     let login_watcher = if let Some(ref node) = managed_node {
@@ -1004,6 +1198,9 @@ pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
     if opts.allow_members {
         cmd.arg("--tailscale-allow-members");
     }
+    if opts.no_exec {
+        cmd.arg("--no-exec");
+    }
     if let Some(ref d) = opts.display {
         cmd.arg("--display").arg(d);
     }
@@ -1079,6 +1276,7 @@ pub fn install_service(
     tailscale_hostname: Option<&str>,
     port: u16,
     allow_members: bool,
+    no_exec: bool,
 ) -> Result<String> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let exe_str = exe.display().to_string();
@@ -1117,6 +1315,9 @@ pub fn install_service(
         }
         if allow_members {
             args.push("        <string>--tailscale-allow-members</string>".to_string());
+        }
+        if no_exec {
+            args.push("        <string>--no-exec</string>".to_string());
         }
         let plist = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
@@ -1165,6 +1366,9 @@ pub fn install_service(
         }
         if allow_members {
             flags.push_str(" --tailscale-allow-members");
+        }
+        if no_exec {
+            flags.push_str(" --no-exec");
         }
         let mut env_lines = Vec::new();
         if let Some(d) = std::env::var("DISPLAY").ok().filter(|s| !s.is_empty()) {

@@ -48,6 +48,7 @@ impl Client {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .or_else(|| std::env::var("WORLD_SERVER").ok().filter(|s| !s.is_empty()))
+            .or_else(|| std::env::var("WORLD_HOST").ok().filter(|s| !s.is_empty()))
             .or(cfg.default.clone());
 
         if chosen.is_none() || matches!(chosen.as_deref(), Some("local" | "localhost")) {
@@ -62,6 +63,7 @@ impl Client {
                     tailscale_auth_key: None,
                     port: DEFAULT_PORT,
                     allow_members: false,
+                    no_exec: false,
                     display: None,
                 })
                 .await?;
@@ -196,6 +198,18 @@ impl Client {
 
     pub async fn run(&self, req: &RunRequest) -> Result<RunResponse> {
         self.request(Method::POST, "/run", Some(req)).await
+    }
+
+    pub async fn exec(&self, req: &ExecRequest) -> Result<ExecResponse> {
+        self.request(Method::POST, "/exec", Some(req)).await
+    }
+
+    pub async fn fs_read(&self, req: &FileReadRequest) -> Result<FileReadResponse> {
+        self.request(Method::POST, "/fs/read", Some(req)).await
+    }
+
+    pub async fn fs_write(&self, req: &FileWriteRequest) -> Result<FileWriteResponse> {
+        self.request(Method::POST, "/fs/write", Some(req)).await
     }
 }
 

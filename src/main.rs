@@ -90,6 +90,41 @@ enum Command {
     /// List visible windows and the active window
     Windows,
 
+    /// Run a shell command on the target machine (fast, deterministic; use for files, scripts, git, apps)
+    #[command(alias = "exec")]
+    Sh {
+        /// Shell command string (reads stdin if omitted or '-')
+        command: Option<String>,
+        /// Working directory on the target machine (defaults to $HOME)
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Command timeout in ms (default 30000, max 300000)
+        #[arg(long, default_value_t = 30_000)]
+        timeout_ms: u64,
+    },
+
+    /// Copy a local file to the target machine
+    Push {
+        /// Local source file path
+        local: PathBuf,
+        /// Destination path on the target machine (supports ~/...)
+        remote: String,
+    },
+
+    /// Copy a file from the target machine to this machine
+    Pull {
+        /// Source path on the target machine (supports ~/...)
+        remote: String,
+        /// Local destination file path (defaults to basename in cwd)
+        local: Option<PathBuf>,
+    },
+
+    /// Set the default target host (shortcut for `world hosts default <LABEL>`; use `local` to clear)
+    Use {
+        /// Host label from `world hosts list` (or `local`)
+        label: String,
+    },
+
     /// Open a URL, file path, or installed application natively (optional --wait & --see)
     Open {
         /// App name (e.g. "Google Chrome"), URL (https://...), or file path
@@ -97,6 +132,9 @@ enum Command {
         /// Wait until a window title/app contains this substring
         #[arg(long)]
         wait: Option<String>,
+        /// Optional app filter for --wait (e.g. --app "Google Chrome")
+        #[arg(long)]
+        app: Option<String>,
         /// Wait timeout in ms (default 6000)
         #[arg(long, default_value_t = 6000)]
         timeout_ms: u64,
@@ -106,6 +144,9 @@ enum Command {
         /// Capture a fresh screenshot after opening/waiting
         #[arg(long)]
         see: bool,
+        /// Max image width for --see screenshot
+        #[arg(long, default_value_t = 1280)]
+        max_width: u32,
         /// Optional path for --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -118,6 +159,9 @@ enum Command {
         /// Capture a fresh screenshot after focusing
         #[arg(long)]
         see: bool,
+        /// Max image width for --see screenshot
+        #[arg(long, default_value_t = 1280)]
+        max_width: u32,
         /// Optional path for --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
@@ -357,6 +401,9 @@ enum ServerCmd {
         /// Allow any tailnet member permitted by ACLs (default: same Tailscale owner only)
         #[arg(long)]
         tailscale_allow_members: bool,
+        /// Disable remote shell & file transfer endpoints (GUI-only mode)
+        #[arg(long)]
+        no_exec: bool,
         /// TCP port on Tailscale interface
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
@@ -384,6 +431,9 @@ enum ServerCmd {
         /// Allow any tailnet member permitted by ACLs
         #[arg(long)]
         tailscale_allow_members: bool,
+        /// Disable remote shell & file transfer endpoints (GUI-only mode)
+        #[arg(long)]
+        no_exec: bool,
         /// TCP port on Tailscale interface
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
@@ -416,6 +466,9 @@ enum ServerCmd {
         tailscale_hostname: Option<String>,
         #[arg(long)]
         tailscale_allow_members: bool,
+        /// Disable remote shell & file transfer endpoints (GUI-only mode)
+        #[arg(long)]
+        no_exec: bool,
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
     },
@@ -579,7 +632,7 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
         "paste_enter" => Ok(Step::Paste { text: rest.to_string(), enter: true }),
         "open" => {
             ensure!(!rest.is_empty(), "open expects: open TARGET");
-            Ok(Step::Open { target: rest.to_string(), wait: None, timeout_ms: 5000 })
+            Ok(Step::Open { target: rest.to_string(), wait: None, app: None, timeout_ms: 5000 })
         }
         "focus" => {
             ensure!(!rest.is_empty(), "focus expects: focus ID_OR_QUERY");
@@ -610,11 +663,11 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
         }
         "wait" => {
             ensure!(!rest.is_empty(), "wait expects: wait WINDOW [TIMEOUT_MS]");
-            Ok(Step::Wait { window: Some(rest.to_string()), ax: None, timeout_ms: 5000 })
+            Ok(Step::Wait { window: Some(rest.to_string()), app: None, ax: None, timeout_ms: 5000 })
         }
         "wait_ax" => {
             ensure!(!rest.is_empty(), "wait_ax expects: wait_ax QUERY");
-            Ok(Step::Wait { window: None, ax: Some(rest.to_string()), timeout_ms: 5000 })
+            Ok(Step::Wait { window: None, app: None, ax: Some(rest.to_string()), timeout_ms: 5000 })
         }
         other => bail!("unknown --step op {other:?} (supported: click, move, drag, scroll, key, key_hold, type, type_enter, paste, paste_enter, open, focus, press, expect, sleep, settle, wait, wait_ax)"),
     }
@@ -730,35 +783,6 @@ fn main() -> Result<()> {
     let timeout = Duration::from_secs(cli.timeout.clamp(1, 120));
     let autostart = !cli.no_autostart;
 
-    // On macOS, world server run owns the OS main thread for AppKit (menu bar icon + glowing cursor halo),
-    // while the Tokio HTTP/Tailscale server runs on a worker runtime thread.
-    if let Command::Server { cmd: ServerCmd::Run {
-        tailscale,
-        tailscale_mode,
-        tailscale_hostname,
-        tailscale_auth_key_file,
-        tailscale_allow_members,
-        port,
-        socket,
-        display,
-    } } = cli.cmd {
-        let mode = TailscaleMode::parse(&tailscale_mode)?;
-        let auth_key = read_auth_key(tailscale_auth_key_file)?;
-        return platform::run_with_ui(move || {
-            let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-            rt.block_on(server::run_foreground(server::ServeOptions {
-                socket,
-                tailscale,
-                tailscale_mode: mode,
-                tailscale_hostname,
-                tailscale_auth_key: auth_key,
-                port,
-                allow_members: tailscale_allow_members,
-                display,
-            }))
-        });
-    }
-
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(run_cli(cli, timeout, autostart))
 }
@@ -792,7 +816,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 println!(
-                    "image:   {} ({}x{} from {}x{}, {}ms)",
+                    "image:   {} ({}x{} JPEG | logical coords: 0..{} x 0..{}, {}ms)",
                     path.display(), resp.width, resp.height, resp.screen.0, resp.screen.1, resp.elapsed_ms
                 );
                 println!("active:  {}", fmt_active(&resp.active));
@@ -835,19 +859,115 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             Ok(())
         }
-        Command::Open { target, wait, timeout_ms, settle, see, out } => {
+        Command::Sh { command, cwd, timeout_ms } => {
+            let cmd_str = match command {
+                Some(s) if s != "-" => s,
+                _ => {
+                    let mut s = String::new();
+                    std::io::stdin().read_to_string(&mut s)?;
+                    s
+                }
+            };
+            let req_timeout = Duration::from_millis(timeout_ms.clamp(1000, 300_000) + 5000);
+            let c = Client::resolve(cli.server.as_deref(), timeout.max(req_timeout), autostart).await?;
+            let resp = c.exec(&ExecRequest { command: cmd_str, cwd, timeout_ms, stdin: None }).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                if !resp.stdout.is_empty() {
+                    print!("{}", resp.stdout);
+                }
+                if !resp.stderr.is_empty() {
+                    eprint!("{}", resp.stderr);
+                }
+            }
+            if !resp.ok {
+                std::process::exit(if resp.exit_code > 0 { resp.exit_code } else { 1 });
+            }
+            Ok(())
+        }
+        Command::Push { local, remote } => {
+            let bytes = std::fs::read(&local)
+                .with_context(|| format!("failed to read local file {}", local.display()))?;
+            ensure!(
+                bytes.len() <= MAX_TRANSFER_BYTES,
+                "local file {} exceeds {} MiB transfer limit",
+                local.display(),
+                MAX_TRANSFER_BYTES / (1024 * 1024)
+            );
+            let mode = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::metadata(&local).ok().map(|m| m.permissions().mode() & 0o777)
+                }
+                #[cfg(not(unix))]
+                { None }
+            };
+            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
+            let resp = c
+                .fs_write(&FileWriteRequest {
+                    path: remote,
+                    data_b64: B64.encode(&bytes),
+                    mkdirs: true,
+                    mode,
+                })
+                .await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                println!("pushed {} -> {} ({} bytes)", local.display(), resp.path, resp.size);
+            }
+            Ok(())
+        }
+        Command::Pull { remote, local } => {
+            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
+            let resp = c.fs_read(&FileReadRequest { path: remote.clone() }).await?;
+            let bytes = B64.decode(&resp.data_b64).context("invalid base64 from server")?;
+            let dst = match local {
+                Some(p) => p,
+                None => {
+                    let name = std::path::Path::new(&resp.path)
+                        .file_name()
+                        .context("cannot infer local filename")?;
+                    PathBuf::from(name)
+                }
+            };
+            if let Some(parent) = dst.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(&dst, &bytes)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "remote": resp.path,
+                        "local": dst.display().to_string(),
+                        "size": resp.size,
+                    }))?
+                );
+            } else {
+                println!("pulled {} -> {} ({} bytes)", resp.path, dst.display(), resp.size);
+            }
+            Ok(())
+        }
+        Command::Use { label } => handle_hosts(HostsCmd::Default { label }, cli.json).await,
+        Command::Open { target, wait, app, timeout_ms, settle, see, max_width, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             if see {
-                let resp = c
-                    .run(&default_run_req(
-                        vec![Step::Open { target, wait, timeout_ms }],
-                        settle,
-                        true,
-                    ))
-                    .await?;
+                let mut req = default_run_req(
+                    vec![Step::Open { target, wait, app, timeout_ms }],
+                    settle,
+                    true,
+                );
+                req.max_width = max_width;
+                let resp = c.run(&req).await?;
                 return print_run_outcome(&resp, out, cli.json);
             }
-            let resp = c.open(&OpenRequest { target, wait, timeout_ms }).await?;
+            let resp = c.open(&OpenRequest { target, wait, app, timeout_ms }).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
@@ -855,16 +975,16 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             Ok(())
         }
-        Command::Focus { target, see, out } => {
+        Command::Focus { target, see, max_width, out } => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let (id, query) = match target.trim().parse::<u32>() {
                 Ok(id) => (Some(id), None),
                 Err(_) => (None, Some(target)),
             };
             if see {
-                let resp = c
-                    .run(&default_run_req(vec![Step::Focus { id, query }], 250, true))
-                    .await?;
+                let mut req = default_run_req(vec![Step::Focus { id, query }], 250, true);
+                req.max_width = max_width;
+                let resp = c.run(&req).await?;
                 return print_run_outcome(&resp, out, cli.json);
             }
             let resp = c.focus(&FocusRequest { id, query }).await?;
@@ -1015,12 +1135,16 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                     std::fs::read_to_string(&input)
                         .with_context(|| format!("failed to read batch file {input:?}"))?
                 };
-                if let Ok(r) = serde_json::from_str::<RunRequest>(&raw) {
-                    r
-                } else {
-                    let steps: Vec<Step> = serde_json::from_str(&raw)
-                        .context("input must be a JSON array of steps or a RunRequest object")?;
+                let trimmed = raw.trim_start();
+                if trimmed.starts_with('{') {
+                    serde_json::from_str::<RunRequest>(trimmed)
+                        .context("invalid RunRequest JSON object")?
+                } else if trimmed.starts_with('[') {
+                    let steps: Vec<Step> = serde_json::from_str(trimmed)
+                        .context("invalid JSON array of steps")?;
                     default_run_req(steps, 300, false)
+                } else {
+                    bail!("input must be a JSON object ({{steps:[...]}}) or JSON array ([...])");
                 }
             };
             if let Some(s) = settle { req.settle_ms = s; }
@@ -1046,7 +1170,7 @@ fn print_status(client: &Client, st: &StatusResponse, json_mode: bool) -> Result
     println!("endpoint:    {}", client.display_endpoint());
     println!("host:        {} ({}, v{}, pid {})", st.hostname, st.platform, st.version, st.pid);
     println!("screen:      {}x{}", st.screen.0, st.screen.1);
-    println!("permissions: screen_recording={} accessibility={}", st.screen_recording, st.accessibility);
+    println!("permissions: screen_recording={} accessibility={} exec={}", st.screen_recording, st.accessibility, st.exec_enabled);
     if let Some(dns) = &st.tailscale_dns {
         let ip = st.tailscale_ip.as_deref().unwrap_or("-");
         let mode = st.tailscale_mode.as_deref().unwrap_or("tailnet");
@@ -1075,6 +1199,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             tailscale_hostname,
             tailscale_auth_key_file,
             tailscale_allow_members,
+            no_exec,
             port,
             socket,
             display,
@@ -1089,6 +1214,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
                 tailscale_auth_key: auth_key,
                 port,
                 allow_members: tailscale_allow_members,
+                no_exec,
                 display,
             })
             .await
@@ -1099,6 +1225,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             tailscale_hostname,
             tailscale_auth_key_file,
             tailscale_allow_members,
+            no_exec,
             port,
             display,
         } => {
@@ -1112,6 +1239,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
                 tailscale_auth_key: auth_key,
                 port,
                 allow_members: tailscale_allow_members,
+                no_exec,
                 display,
             })
             .await?;
@@ -1161,6 +1289,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             tailscale_mode,
             tailscale_hostname,
             tailscale_allow_members,
+            no_exec,
             port,
         } => {
             let use_ts = tailscale && !local_only;
@@ -1171,6 +1300,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
                 tailscale_hostname.as_deref(),
                 port,
                 tailscale_allow_members,
+                no_exec,
             )?;
             if json_mode {
                 println!("{}", serde_json::json!({ "ok": true, "message": msg, "tailscale": use_ts }));
@@ -1452,7 +1582,7 @@ mod tests {
             "steps": [
                 {"op":"open","target":"https://desmos.com/3d","wait":"Desmos"},
                 {"op":"paste_lines","lines":["z = sin(x)","x^2+y^2=1"]},
-                {"op":"click","x":500,"y":400,"count":3,"gap_ms":40},
+                {"op":"click","x":500,"y":400,"button":"right","count":3,"gap_ms":40},
                 {"op":"drag","x1":500,"y1":400,"x2":600,"y2":300,"ms":200,"count":2},
                 {"op":"press","query":"Done"},
                 {"op":"expect","window":"Desmos"},

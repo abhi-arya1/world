@@ -4,33 +4,8 @@ use anyhow::Result;
 
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(target_os = "macos")]
-pub mod macos_hud;
 #[cfg(target_os = "linux")]
 mod linux;
-
-/// Notify the platform's visual presence indicator (macOS menu bar + cursor halo) when an agent starts/stops acting.
-pub fn set_agent_active(active: bool) {
-    #[cfg(target_os = "macos")]
-    macos_hud::set_active(active);
-    #[cfg(not(target_os = "macos"))]
-    let _ = active;
-}
-
-/// Run the server foreground loop on the platform's native main thread (AppKit loop on macOS, direct on Linux).
-pub fn run_with_ui<F>(server_fn: F) -> Result<()>
-where
-    F: FnOnce() -> Result<()> + Send + 'static,
-{
-    #[cfg(target_os = "macos")]
-    {
-        macos_hud::run_server_with_appkit(server_fn)
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        server_fn()
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct CapturedJpeg {

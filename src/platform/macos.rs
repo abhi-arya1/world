@@ -1372,31 +1372,26 @@ fn post_unicode(src: &EventSource, ch: char) -> Result<()> {
 
 fn glide_to(src: &EventSource, target: CGPoint, flags: CGEventFlags, instant: bool) -> Result<()> {
     if instant || std::env::var_os("WORLD_INSTANT_CURSOR").is_some() {
-        super::macos_hud::notify_move(target.x, target.y);
         return post_mouse(src, K_CG_EVENT_MOUSE_MOVED, target, K_CG_MOUSE_BUTTON_LEFT, flags, None);
     }
     let Some(start) = current_pointer_point() else {
-        super::macos_hud::notify_move(target.x, target.y);
         return post_mouse(src, K_CG_EVENT_MOUSE_MOVED, target, K_CG_MOUSE_BUTTON_LEFT, flags, None);
     };
     let dx = target.x - start.x;
     let dy = target.y - start.y;
     let dist = dx.hypot(dy);
     if dist < 6.0 {
-        super::macos_hud::notify_move(target.x, target.y);
         return post_mouse(src, K_CG_EVENT_MOUSE_MOVED, target, K_CG_MOUSE_BUTTON_LEFT, flags, None);
     }
     let steps = ((dist / 45.0).ceil() as u32).clamp(4, 18);
     let step_ms = (110 / u64::from(steps)).clamp(4, 10);
     for i in 1..=steps {
         let t = f64::from(i) / f64::from(steps);
-        // Smooth cubic ease-out: crisp start, gentle landing
         let ease = 1.0 - (1.0 - t).powi(3);
         let pt = CGPoint {
             x: (start.x + dx * ease).round(),
             y: (start.y + dy * ease).round(),
         };
-        super::macos_hud::notify_move(pt.x, pt.y);
         post_mouse(src, K_CG_EVENT_MOUSE_MOVED, pt, K_CG_MOUSE_BUTTON_LEFT, flags, None)?;
         if i < steps {
             thread::sleep(Duration::from_millis(step_ms));
@@ -1765,7 +1760,6 @@ impl DesktopDriver for Platform {
         glide_to(&src, pt, guard.flags, false)?;
         thread::sleep(Duration::from_millis(8));
         let count = clicks.clamp(1, 3);
-        super::macos_hud::notify_click(pt.x, pt.y);
         for i in 0..count {
             let cs = i64::from(i + 1);
             post_mouse(&src, spec.down, pt, spec.cg_button, guard.flags, Some(cs))?;
@@ -1807,7 +1801,6 @@ impl DesktopDriver for Platform {
                 x: (start.x + (end.x - start.x) * ease).round(),
                 y: (start.y + (end.y - start.y) * ease).round(),
             };
-            super::macos_hud::notify_move(pt.x, pt.y);
             let _ = post_mouse(&src, spec.dragged, pt, spec.cg_button, guard.flags, None);
             thread::sleep(Duration::from_millis(delay.max(4)));
         }
@@ -1945,6 +1938,11 @@ impl DesktopDriver for Platform {
         if unsafe { AXIsProcessTrusted() } == 0 {
             return Ok((active, Vec::new(), Some("Accessibility permission not granted".into())));
         }
+        let inspected_info = if let Some(wid) = window_id {
+            wins.iter().find(|w| w.id == wid).cloned().or(active.clone())
+        } else {
+            active.clone()
+        };
         let target_win = if let Some(wid) = window_id {
             ax_window_for_id(wid, &wins)
         } else {
@@ -1956,7 +1954,7 @@ impl DesktopDriver for Platform {
             } else {
                 "Focused app did not expose an Accessibility window".into()
             };
-            return Ok((active, Vec::new(), Some(msg)));
+            return Ok((inspected_info, Vec::new(), Some(msg)));
         };
         let mut scanner = AxScanner {
             elem_type: unsafe { AXUIElementGetTypeID() },
@@ -1973,7 +1971,7 @@ impl DesktopDriver for Platform {
                     || c.id.eq_ignore_ascii_case(&needle)
             });
         }
-        Ok((active, scanner.controls, None))
+        Ok((inspected_info, scanner.controls, None))
     }
 
     fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool> {
