@@ -153,7 +153,8 @@ const StepSchema = Type.Union([
   }),
   Type.Object({
     op: Type.Literal("web_wait"),
-    selector: Type.String({ description: "Wait up to two seconds for one visible CSS match in focused Chromium (requires CDP)" }),
+    selector: Type.String({ description: "Wait for one visible CSS match in Chromium (requires CDP, not page focus)" }),
+    timeout_ms: Type.Optional(Type.Integer({ minimum: 0, description: "Readiness timeout in ms (default 12000, clamped to 50–30000)" })),
   }),
   Type.Object({
     op: Type.Literal("press"),

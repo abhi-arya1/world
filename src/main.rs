@@ -1841,7 +1841,7 @@ world -S macbook run --see -o ~/Temp/step.jpg \
   ]
 }
 ```
-Available JSON `op`s: `click` (`x,y,button,clicks,count,gap_ms,modifiers`), `move` (`x,y,instant`), `drag` (`x1,y1,x2,y2,button,ms,count,gap_ms,modifiers`), `scroll` (`x,y,dx,dy,modifiers`), `key` (`combo,count`), `key_hold` (`key,ms`), `type` (`text,enter`), `paste` (`text,enter`), `paste_lines` (`lines,enter,gap_ms`), `open` (`target,wait,timeout_ms`), `focus` (`id|query`), `press` (`id|query,window`), `web_fill` (`selector,text,enter`), `web_click` (`selector`), `web_wait` (`selector`), `expect` (`window,app`), `sleep` (`ms`), `settle` (`max_ms`), `wait` (`window|ax,timeout_ms`).
+Available JSON `op`s: `click` (`x,y,button,clicks,count,gap_ms,modifiers`), `move` (`x,y,instant`), `drag` (`x1,y1,x2,y2,button,ms,count,gap_ms,modifiers`), `scroll` (`x,y,dx,dy,modifiers`), `key` (`combo,count`), `key_hold` (`key,ms`), `type` (`text,enter`), `paste` (`text,enter`), `paste_lines` (`lines,enter,gap_ms`), `open` (`target,wait,timeout_ms`), `focus` (`id|query`), `press` (`id|query,window`), `web_fill` (`selector,text,enter`), `web_click` (`selector`), `web_wait` (`selector,timeout_ms`), `expect` (`window,app`), `sleep` (`ms`), `settle` (`max_ms`), `wait` (`window|ax,timeout_ms`).
 "#;
 
 #[cfg(test)]
@@ -1908,11 +1908,13 @@ mod tests {
         let steps: Vec<Step> = serde_json::from_str(r##"[
             {"op":"web_fill","selector":"#field","text":"hi"},
             {"op":"web_click","selector":"#go"},
-            {"op":"web_wait","selector":".result"}
+            {"op":"web_wait","selector":".result"},
+            {"op":"web_wait","selector":".other","timeout_ms":700}
         ]"##).unwrap();
         assert!(matches!(&steps[0], Step::WebFill { enter: false, .. }));
         assert!(matches!(&steps[1], Step::WebClick { .. }));
-        assert!(matches!(&steps[2], Step::WebWait { .. }));
+        assert!(matches!(&steps[2], Step::WebWait { timeout_ms: 12_000, .. }));
+        assert!(matches!(&steps[3], Step::WebWait { timeout_ms: 700, .. }));
     }
 
     #[test]

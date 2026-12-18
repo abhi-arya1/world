@@ -103,7 +103,7 @@ For example, on a page with a search form:
 world run --settle 0 - <<'JSON'
 [
   {"op":"web_fill","selector":"input[name=q]","text":"example","enter":true},
-  {"op":"web_wait","selector":"#results"},
+  {"op":"web_wait","selector":"#results","timeout_ms":8000},
   {"op":"web_click","selector":"#results li:first-child a"}
 ]
 JSON
@@ -112,12 +112,14 @@ JSON
 - `web_fill` selects the contents of a text input or textarea and inserts
   nonempty text without using the OS clipboard. `enter` defaults to false.
 - `web_click` scrolls the element into view and clicks its center using CDP.
-- `web_wait` checks visibility, not network idle. After navigation, wait for
-  something unique to the destination, not a selector shared by both pages.
+- `web_wait` checks visibility, not network idle. It does not require page
+  focus and retries transient execution-context loss during navigation.
+  `timeout_ms` defaults to 12000 and is clamped to 50–30000. Wait for a
+  selector unique to the destination, not one shared by both pages.
 
-Each step expects a unique match in the top-level document. It retries
-readiness for up to two seconds, not the input itself. Ambiguous selectors
-fail rather than choosing the first match. There is no desktop input fallback.
+Each step expects a unique match in the top-level document. Click and fill
+wait up to two seconds for page focus and readiness, never replaying input.
+Ambiguous selectors fail rather than choosing the first match. There is no desktop input fallback.
 Keep visual settling enabled if you need a screenshot of the result.
 
 ## Agent Integrations

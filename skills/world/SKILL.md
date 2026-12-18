@@ -20,6 +20,24 @@ World gives you the whole computer — shell, filesystem, clipboard, accessibili
   - **Image-space coordinates (zero mental scaling):** Pass `coord_space: "image"` on `world.run()` / `world.ax()` (or `--coord-space image` on CLI) to pass `(x, y)` directly in the pixel space of the last `see` screenshot — World automatically maps both downscale factors and cropped `region` offsets back to logical desktop coordinates. Pass `cursor: true` (`--cursor`) on `see` / `run` to draw a high-contrast crosshair at the current pointer.
   - **Screenshots & PNG export:** `world.see({ format: "png", save_as: "~/Temp/out.png", max_width: 0 })` saves a lossless full-res PNG on the **local caller machine** in one call (use `world.push` if you also need that file on a remote host).
 
+## Chromium forms and navigation
+
+For an active Chromium window with an explicit local `--remote-debugging-port`,
+use unique top-level CSS selectors in `world.run` JSON steps:
+
+```js
+await tools.world.run({ settle_ms: 0, steps: [
+  { op: "web_fill", selector: "input[name=q]", text: "pathlib", enter: true },
+  { op: "web_wait", selector: "#results", timeout_ms: 8000 },
+  { op: "web_click", selector: "#results li:first-child a" },
+] });
+```
+
+- `web_fill` replaces text without using the clipboard. `enter` defaults to false.
+- `web_click` scrolls to and clicks the matching element. Both input steps wait up to two seconds for focus and readiness; neither retries dispatched input.
+- `web_wait` waits for visibility without requiring page focus. It tolerates navigation context loss; `timeout_ms` defaults to 12000 (clamped to 50–30000). Wait for a selector unique to the destination.
+- Ambiguous matches fail. If you only have a `cdp:N` ID from `world.ax`, use `{ op: "press", id: "cdp:N" }`, not a CSS selector.
+
 ## In Pi Codemode (`tools.world.*`)
 Inspect any tool's exact signature via `await api("world__run")` or `await describeNamespace("world")`.
 

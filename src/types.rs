@@ -566,7 +566,11 @@ pub enum Step {
         enter: bool,
     },
     WebClick { selector: String },
-    WebWait { selector: String },
+    WebWait {
+        selector: String,
+        #[serde(default = "default_wait_ms")]
+        timeout_ms: u64,
+    },
     Press {
         #[serde(default)]
         id: Option<String>,

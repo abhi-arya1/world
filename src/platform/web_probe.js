@@ -1,6 +1,6 @@
 // Called through CDP Runtime.evaluate. Only a null result is retryable.
 ((selector, op) => {
-    if (!document.hasFocus()) return 'page not focused';
+    if (op !== 'wait' && !document.hasFocus()) return null;
     let nodes;
     try { nodes = document.querySelectorAll(selector); }
     catch (_) { return 'invalid selector'; }

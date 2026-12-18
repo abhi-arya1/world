@@ -309,6 +309,19 @@ fn pick_page_ws_path(port: u16, active_title: Option<&str>) -> Result<String> {
     Ok(after_scheme[idx..].to_string())
 }
 
+// A protocol error during navigation is distinct from a JS exception in the page.
+// Only a read-only web_wait may retry it, never a click, fill or key dispatch.
+#[derive(Debug)]
+struct ContextLost(String);
+
+impl std::fmt::Display for ContextLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CDP Runtime.evaluate error: {}", self.0)
+    }
+}
+
+impl std::error::Error for ContextLost {}
+
 /// Minimal RFC 6455 loopback WebSocket session for multi-command CDP calls.
 struct CdpWs {
     stream: TcpStream,
@@ -368,6 +381,15 @@ impl CdpWs {
             if let Ok(msg) = serde_json::from_str::<Value>(&text) {
                 if msg.get("id").and_then(Value::as_u64) == Some(id) {
                     if let Some(err) = msg.get("error") {
+                        if method == "Runtime.evaluate" {
+                            let msg = err["message"].as_str().unwrap_or_default();
+                            if msg.contains("Execution context was destroyed")
+                                || msg.contains("Cannot find context with specified id")
+                                || msg.contains("Inspected target navigated or closed")
+                            {
+                                return Err(ContextLost(msg.to_owned()).into());
+                            }
+                        }
                         bail!("CDP {method} error: {err}");
                     }
                     return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
@@ -387,6 +409,14 @@ impl CdpWs {
                 "userGesture": user_gesture
             }),
         )?;
+        if let Some(details) = res.get("exceptionDetails") {
+            let message = details.pointer("/exception/description")
+                .or_else(|| details.pointer("/exception/value"))
+                .or_else(|| details.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown exception");
+            bail!("CDP Runtime.evaluate JavaScript exception: {message}");
+        }
         Ok(res.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 }
@@ -664,18 +694,27 @@ fn run_web_action(ws: &mut CdpWs, step: &crate::types::Step) -> Result<()> {
         Step::WebClick { selector } => (selector, "click"),
         Step::WebFill { text, .. } if text.is_empty() => bail!("empty fill not supported"),
         Step::WebFill { selector, .. } => (selector, "fill"),
-        Step::WebWait { selector } => (selector, "wait"),
+        Step::WebWait { selector, .. } => (selector, "wait"),
         _ => bail!("expected a web step"),
     };
     // Never interpolate raw selectors or field contents into JavaScript.
     let probe = format!("{}({}, '{}')", include_str!("web_probe.js"), serde_json::to_string(selector)?, op);
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let timeout_ms = match step {
+        Step::WebWait { timeout_ms, .. } => (*timeout_ms).clamp(50, 30_000),
+        _ => 2_000,
+    };
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
     let value = loop {
-        let v = ws.eval_json(&probe, false)?;
-        if let Some(error) = v.as_str() { bail!("{error}"); }
-        if !v.is_null() { break v; }
-        if std::time::Instant::now() >= deadline { bail!("selector not ready: {selector}"); }
-        std::thread::sleep(Duration::from_millis(16));
+        match ws.eval_json(&probe, false) {
+            Ok(Value::Null) => {}
+            Ok(Value::String(error)) => bail!("{error}"),
+            Ok(value) => break value,
+            Err(e) if op == "wait" && e.is::<ContextLost>() => {}
+            Err(e) => return Err(e),
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() { bail!("selector not ready after {timeout_ms}ms: {selector}"); }
+        std::thread::sleep(remaining.min(Duration::from_millis(16)));
     };
     match step {
         Step::WebClick { .. } => {
@@ -836,6 +875,10 @@ mod tests {
     }
 
     // Drive the same WebSocket command loop as Chrome without a browser or display.
+    fn probe_result(value: Value) -> Value {
+        serde_json::json!({"result":{"result":{"value":value}}})
+    }
+
     fn web_action_trace(step: crate::types::Step, probes: Vec<Value>) -> (Result<()>, Vec<Value>) {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -851,12 +894,12 @@ mod tests {
             let mut trace = vec![];
             while let Ok(frame) = ws_read_text_frame(&mut peer) {
                 let request: Value = serde_json::from_str(&frame).unwrap();
-                let result = if request["method"] == "Runtime.evaluate" {
-                    serde_json::json!({"result":{"value":probes.next().unwrap()}})
+                let mut response = if request["method"] == "Runtime.evaluate" {
+                    probes.next().unwrap_or_else(|| probe_result(Value::Null))
                 } else {
-                    serde_json::json!({})
+                    serde_json::json!({"result":{}})
                 };
-                let response = serde_json::json!({"id":request["id"],"result":result});
+                response["id"] = request["id"].clone();
                 ws_write_text_frame(&mut peer, response.to_string().as_bytes()).unwrap();
                 trace.push(request);
             }
@@ -875,7 +918,7 @@ mod tests {
             text: "café 日本".into(),
             enter: true,
         };
-        let (result, trace) = web_action_trace(step, vec![Value::Null, Value::Bool(true)]);
+        let (result, trace) = web_action_trace(step, vec![probe_result(Value::Null), probe_result(Value::Bool(true))]);
         result.unwrap();
         assert_eq!(trace.len(), 5);
         assert_eq!(trace[0]["method"], "Runtime.evaluate");
@@ -893,9 +936,41 @@ mod tests {
     #[test]
     fn web_click_does_not_send_input_on_ambiguous_match() {
         let step = crate::types::Step::WebClick { selector: "button".into() };
-        let (result, trace) = web_action_trace(step, vec![Value::from("ambiguous selector")]);
+        let (result, trace) = web_action_trace(step, vec![probe_result(Value::from("ambiguous selector"))]);
         assert!(result.unwrap_err().to_string().contains("ambiguous selector"));
         assert_eq!(trace.len(), 1);
+    }
+
+    #[test]
+    fn web_wait_recovers_during_navigation_but_click_does_not_replay() {
+        let lost = serde_json::json!({"error":{"code":-32000,"message":"Execution context was destroyed."}});
+        let step = crate::types::Step::WebWait { selector: "#ready".into(), timeout_ms: 1_000 };
+        let (result, trace) = web_action_trace(step, vec![lost.clone(), probe_result(Value::Bool(true))]);
+        result.unwrap();
+        assert_eq!(trace.len(), 2);
+
+        let click = crate::types::Step::WebClick { selector: "#go".into() };
+        let (result, trace) = web_action_trace(click, vec![lost]);
+        assert!(result.unwrap_err().is::<ContextLost>());
+        assert_eq!(trace.len(), 1);
+    }
+
+    #[test]
+    fn web_wait_surfaces_js_exceptions_without_retrying() {
+        let step = crate::types::Step::WebWait { selector: "input".into(), timeout_ms: 500 };
+        let thrown = serde_json::json!({"result":{"exceptionDetails":{
+            "text":"Uncaught","exception":{"description":"TypeError: checkVisibility is not a function"}
+        }}});
+        let (result, trace) = web_action_trace(step, vec![thrown]);
+        assert!(result.unwrap_err().to_string().contains("TypeError: checkVisibility"));
+        assert_eq!(trace.len(), 1);
+    }
+
+    #[test]
+    fn web_wait_bounds_retries_with_the_requested_timeout() {
+        let step = crate::types::Step::WebWait { selector: "#absent".into(), timeout_ms: 1 };
+        let (result, _) = web_action_trace(step, vec![]);
+        assert!(result.unwrap_err().to_string().contains("after 50ms"));
     }
 
     #[test]
