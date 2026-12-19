@@ -163,4 +163,6 @@ pub trait DesktopDriver: Send + Sync {
     fn clipboard_set(&self, text: &str) -> Result<()>;
     fn ax_controls(&self, query: Option<&str>, window_id: Option<u32>) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)>;
     fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool>;
+    fn ax_fill(&self, id: &str, text: &str, enter: bool, window_id: Option<u32>) -> Result<String>;
+    fn ax_text(&self, window_id: Option<u32>, max_chars: usize) -> Result<Option<String>>;
 }

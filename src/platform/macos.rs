@@ -1659,11 +1659,13 @@ fn control_id_hash(role: &str, name: &str, bounds: Option<Rect>, idx: usize) -> 
     };
     feed(role.as_bytes());
     feed(name.as_bytes());
-    if let Some(b) = bounds {
-        feed(&b.x.to_le_bytes());
-        feed(&b.y.to_le_bytes());
-        feed(&b.w.to_le_bytes());
-        feed(&b.h.to_le_bytes());
+    if name.trim().is_empty() {
+        if let Some(b) = bounds {
+            feed(&b.x.to_le_bytes());
+            feed(&b.y.to_le_bytes());
+            feed(&b.w.to_le_bytes());
+            feed(&b.h.to_le_bytes());
+        }
     }
     feed(&(idx as u64).to_le_bytes());
     format!("ax-{:08x}", (h & 0xFFFF_FFFF) as u32)
@@ -2179,5 +2181,101 @@ impl DesktopDriver for Platform {
             return Ok(true);
         }
         bail!("AXPress failed with AXError {err} and control has no bounds")
+    }
+
+    fn ax_fill(&self, id: &str, text: &str, enter: bool, window_id: Option<u32>) -> Result<String> {
+        if id.starts_with("cdp:") {
+            let (active, wins) = snapshot_windows()?;
+            let target = window_id
+                .and_then(|wid| wins.iter().find(|w| w.id == wid).cloned())
+                .or(active);
+            if let Some(port) = super::cdp::detect_port_for_windows(target.as_ref().map(|w| w.pid), &wins) {
+                let (ctrls, _) = super::cdp::list_controls(port, target.as_ref(), None)?;
+                let ctrl = ctrls
+                    .into_iter()
+                    .find(|c| c.id == id)
+                    .ok_or_else(|| anyhow!("CDP control {id} not found"))?;
+                if let Some(sel) = ctrl.selector {
+                    if let Some(ref tw) = target {
+                        let mut sess = super::cdp::CdpWebSession::connect(tw)?;
+                        sess.run_step(&crate::types::Step::WebFill {
+                            selector: sel.clone(),
+                            text: text.to_string(),
+                            enter,
+                        })?;
+                        return Ok(format!("filled {id} ({sel}) via CDP"));
+                    }
+                }
+                if let Some(b) = ctrl.bounds {
+                    self.click(b.x + b.w / 2, b.y + b.h / 2, 1, 1, &[])?;
+                    self.key("cmd+a", 1)?;
+                    self.paste_text(text, enter)?;
+                    return Ok(format!("filled {id} via click+paste"));
+                }
+            }
+            bail!("CDP control {id} not found");
+        }
+        ensure_ax()?;
+        let target_win = if let Some(wid) = window_id {
+            let (_, wins) = snapshot_windows()?;
+            ax_window_for_id(wid, &wins)
+        } else {
+            live_ax_focus().map(|(_, w)| w)
+        };
+        let Some(win) = target_win else {
+            bail!("no Accessibility window available for {id}");
+        };
+        let mut finder = AxPressFinder {
+            elem_type: unsafe { AXUIElementGetTypeID() },
+            target_id: id.trim(),
+            remaining: MAX_AX_NODES,
+            seen_counts: HashMap::new(),
+            found: None,
+        };
+        finder.visit(win.as_ptr(), 0);
+        let Some(elem) = finder.found else {
+            bail!("AX control {id} not found");
+        };
+        // Try native AXValue first; verify readback, else fall back to click + Cmd+A + paste.
+        let attr = cf_string("AXValue")?;
+        let val = cf_string(text)?;
+        let err = unsafe { AXUIElementSetAttributeValue(elem.as_ptr(), attr.as_ptr(), val.as_ptr()) };
+        if err == K_AX_ERROR_SUCCESS && ax_string(elem.as_ptr(), "AXValue").as_deref() == Some(text) {
+            if enter {
+                self.key("enter", 1)?;
+            }
+            return Ok(format!("filled {id} via macOS AXValue"));
+        }
+        if let Some(b) = ax_bounds(elem.as_ptr()) {
+            self.click(b.x + b.w / 2, b.y + b.h / 2, 1, 1, &[])?;
+            self.key("cmd+a", 1)?;
+            self.paste_text(text, enter)?;
+            return Ok(format!("filled {id} via click+paste"));
+        }
+        bail!("macOS AXValue set failed (AXError {err}) and control {id} has no bounds")
+    }
+
+    fn ax_text(&self, window_id: Option<u32>, max_chars: usize) -> Result<Option<String>> {
+        if unsafe { AXIsProcessTrusted() } == 0 {
+            return Ok(None);
+        }
+        let (_, ctrls, _) = self.ax_controls(None, window_id)?;
+        let mut lines: Vec<String> = Vec::new();
+        let mut total = 0usize;
+        let cap = max_chars.clamp(256, 32_000);
+        for c in ctrls {
+            let t = c.name.trim();
+            if t.is_empty() || lines.last().is_some_and(|p| p == t) {
+                continue;
+            }
+            let rem = cap.saturating_sub(total);
+            if rem == 0 {
+                break;
+            }
+            let clipped: String = t.chars().take(rem).collect();
+            total += clipped.len() + 1;
+            lines.push(clipped);
+        }
+        Ok((!lines.is_empty()).then(|| lines.join("\n")))
     }
 }

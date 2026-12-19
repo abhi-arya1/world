@@ -156,15 +156,15 @@ fn write_json_line(out: &mut impl Write, val: &Value) -> Result<()> {
     Ok(())
 }
 
-const MCP_INSTRUCTIONS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. Batch multiple GUI actions into a single world_run call (open, focus, click, fill, paste, key, wait, etc.) with see: true (screenshots are returned inline!) and optional ax: true or "diff" to get interactive controls + CSS selectors in the same round-trip. Pointer coordinates default to image pixel space (coord_space: "image") matching the last screenshot."#;
+const MCP_INSTRUCTIONS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. world_see and world_run return an inline screenshot AND changed interactive AX/CDP controls (ax: "diff" by default) in a single round-trip — do NOT call world_see alongside world_run. Prefer semantic targeting when controls are listed: click({id}|{selector}|{text}) and fill({id}|{selector}|{query}, text) survive layout shifts and execute natively; use image-space x/y coordinates for canvas, drag, hover, or unlabeled widgets. Use world_ax({text: true}) to read full visible text from browser or desktop apps without scrolling."#;
 
-const MCP_INSTRUCTIONS_FS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. Prefer world_sh / world_write / world_read for deterministic remote file, script, and system work. For GUI work, batch multiple steps into a single world_run call with see: true and optional ax: true or "diff". Pointer coordinates default to image pixel space (coord_space: "image") matching the last screenshot."#;
+const MCP_INSTRUCTIONS_FS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. Prefer world_sh / world_write / world_read for deterministic remote file, script, and system work. For GUI work, world_see and world_run return an inline screenshot AND changed interactive AX/CDP controls (ax: "diff" by default) in ONE round-trip — prefer semantic click({id}|{selector}|{text}) and fill({id}|{selector}|{query}, text) when controls are listed, and x/y image coordinates for canvas/drag/hover."#;
 
 fn tool_definitions(expose_fs: bool) -> Value {
     let mut tools = vec![
         json!({
             "name": "world_see",
-            "description": "Capture an inline screenshot along with active window, cursor, dimensions, scale_x/scale_y, and optional interactive AX/CDP controls (ax: true | \"diff\").",
+            "description": "Capture an inline screenshot along with active window, cursor, dimensions, scale_x/scale_y, and interactive AX/CDP controls (ax defaults to \"diff\" so changed controls are returned automatically; pass ax: false to skip).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -185,21 +185,21 @@ fn tool_definitions(expose_fs: bool) -> Value {
                     },
                     "cursor": { "type": "boolean", "description": "Draw crosshair at current cursor (default true)" },
                     "windows": { "type": "boolean", "description": "Include full window list" },
-                    "ax": { "type": ["boolean", "string"], "description": "Include interactive AX/CDP controls: true, false (default), or \"diff\" (returns ax_unchanged:true if unchanged)" },
+                    "ax": { "type": ["boolean", "string"], "description": "Include interactive AX/CDP controls: \"diff\" (default; returns ax_unchanged:true if unchanged), true (always), or false (skip)" },
                     "ax_limit": { "type": "integer", "description": "Max inline AX controls when ax is enabled (default 80)" }
                 }
             }
         }),
         json!({
             "name": "world_run",
-            "description": "Execute a batched sequence of GUI/browser actions in ONE round-trip and optionally return an inline screenshot (see: true, default) and AX controls (ax: true | \"diff\"). Unified step ops: click (x+y OR id OR selector OR text; button/clicks/count/modifiers), fill (selector + text, or focused paste), paste (text: string | string[], enter), type (text, enter), key (combo, count OR ms to hold), move, drag, scroll, open (target, wait), focus (target), wait (window | ax | selector | ms), expect (window/app), sleep, settle.",
+            "description": "Execute a batched sequence of GUI/browser actions in ONE round-trip and return an inline post-action screenshot (see: true, default) + changed AX/CDP controls (ax: \"diff\", default) — no separate world_see needed. Prefer click({id}|{selector}|{text}) and fill({id}|{selector}|{query}, text) over blind x/y when controls are listed. Unified ops: click, fill, paste, type, key, move, drag, scroll, open, focus, wait, expect, sleep, settle.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "host": { "type": "string" },
                     "steps": {
                         "type": "array",
-                        "description": "Ordered step objects: click({x,y}|{id}|{selector}|{text}), fill({selector,text,enter?}) (alias: value), paste({text: string|string[], enter?}), type({text,enter?}), key({combo,count?,ms?}), move({x,y}), drag({x1,y1,x2,y2,ms?}), scroll({x?,y?,dy,dx?}), open({target,wait?}), focus({target}), wait({window?|ax?|selector?|ms?,timeout_ms?}), expect({window?,app?}), sleep({ms}), settle({max_ms?}). Legacy ops (press, web_click, web_fill, web_wait, paste_lines, key_hold, double_click, right_click) also accepted.",
+                        "description": "Ordered step objects: click({id}|{selector}|{text}|{x,y}), fill({id|selector|query,text,enter?}) (alias: value; sets native AT-SPI/AX or CDP field directly, or focused paste if untargeted), paste({text: string|string[], enter?}), type({text,enter?}), key({combo,count?,ms?}), move({x,y}), drag({x1,y1,x2,y2,ms?}), scroll({x?,y?,dy,dx?}), open({target,wait?}), focus({target}), wait({window?|ax?|selector?|ms?,timeout_ms?}), expect({window?,app?}), sleep({ms}), settle({max_ms?}).",
                         "items": {
                             "type": "object",
                             "properties": { "op": { "type": "string" } },
@@ -207,7 +207,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                         }
                     },
                     "see": { "type": "boolean", "description": "Return inline screenshot after batch (default true)" },
-                    "ax": { "type": ["boolean", "string"], "description": "Return interactive AX/CDP controls after batch: true, false (default), or \"diff\"" },
+                    "ax": { "type": ["boolean", "string"], "description": "Return interactive AX/CDP controls after batch: \"diff\" (default), true, or false" },
                     "ax_limit": { "type": "integer", "description": "Max inline AX controls when ax is enabled (default 80)" },
                     "settle_ms": { "type": "integer", "description": "Visual settle budget ms before screenshot (default 550)" },
                     "max_width": { "type": "integer", "description": "Max screenshot width px (default 1024)" },
@@ -227,6 +227,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                     "coord_space": { "type": "string", "enum": ["image", "screen"], "description": "Coordinate space for x/y steps (default 'image')" },
                     "coord_width": { "type": "integer" },
                     "coord_height": { "type": "integer" },
+                    "window": { "type": ["integer", "string"], "description": "Optional target window ID (from world_windows) applied to AX click/fill/press steps in this batch that omit window" },
                     "expect_window": { "type": "string", "description": "Abort before input if active window title/app does not contain this substring" },
                     "expect_app": { "type": "string", "description": "Abort before input if active app does not contain this substring" },
                     "yield_human_ms": { "type": "integer", "description": "Abort if human HID idle time < ms" },
@@ -256,7 +257,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                     "coord_width": { "type": "integer" },
                     "coord_height": { "type": "integer" },
                     "limit": { "type": "integer", "description": "Maximum number of controls to return" },
-                    "text": { "type": "boolean", "description": "Also return visible page innerText (page_text) on CDP-enabled Chromium windows (page_url and page_title are always returned on CDP windows)" }
+                    "text": { "type": "boolean", "description": "Return full visible window/page text (page_text) via CDP on Chromium or native accessibility tree on Electron/GTK/Qt/macOS apps" }
                 }
             }
         }),
@@ -360,9 +361,17 @@ fn parse_coord_space_arg(args: &Value, default_space: CoordSpace) -> Result<Coor
     }
 }
 
-fn parse_ax_mode_arg(args: &Value) -> Result<AxMode> {
+fn parse_window_id_arg(args: &Value) -> Option<u32> {
+    match args.get("window") {
+        Some(Value::Number(n)) => n.as_u64().and_then(|v| u32::try_from(v).ok()),
+        Some(Value::String(s)) => s.trim().parse::<u32>().ok(),
+        _ => None,
+    }
+}
+
+fn parse_ax_mode_arg(args: &Value, default_mode: AxMode) -> Result<AxMode> {
     match args.get("ax") {
-        None | Some(Value::Null) => Ok(AxMode::None),
+        None | Some(Value::Null) => Ok(default_mode),
         Some(v) => serde_json::from_value::<AxMode>(v.clone()).context("invalid 'ax' argument"),
     }
 }
@@ -406,8 +415,8 @@ async fn call_tool(
                 region: parse_region_arg(&args)?,
                 windows: args.get("windows").and_then(|v| v.as_bool()).unwrap_or(false),
                 cursor: args.get("cursor").and_then(|v| v.as_bool()).unwrap_or(true),
-                ax: parse_ax_mode_arg(&args)?,
-                ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize),
+                ax: parse_ax_mode_arg(&args, AxMode::Diff)?,
+                ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(48)),
             };
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = c.see(&req).await?;
@@ -451,8 +460,8 @@ async fn call_tool(
                     expect_app: None,
                     yield_human_ms: None,
                     continue_on_error: false,
-                    ax: parse_ax_mode_arg(&args)?,
-                    ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize),
+                    ax: parse_ax_mode_arg(&args, AxMode::Diff)?,
+                    ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(48)),
                 };
                 let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart).await?;
                 let resp = c.run(&req).await?;
@@ -491,8 +500,8 @@ async fn call_tool(
                     expect_app: None,
                     yield_human_ms: None,
                     continue_on_error: false,
-                    ax: parse_ax_mode_arg(&args)?,
-                    ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize),
+                    ax: parse_ax_mode_arg(&args, AxMode::Diff)?,
+                    ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(48)),
                 };
                 let resp = c.run(&req).await?;
                 return run_resp_to_mcp(resp);
@@ -512,7 +521,7 @@ async fn call_tool(
             let req = AxRequest {
                 query: args.get("query").and_then(|v| v.as_str()).map(str::to_string),
                 press: args.get("press").and_then(|v| v.as_str()).map(str::to_string),
-                window: args.get("window").and_then(|v| v.as_u64()).map(|v| v as u32),
+                window: parse_window_id_arg(&args),
                 at,
                 coord_space: parse_coord_space_arg(&args, CoordSpace::Image)?,
                 coord_width: args.get("coord_width").and_then(|v| v.as_u64()).map(|v| v as u32),
@@ -529,7 +538,19 @@ async fn call_tool(
                 .get("steps")
                 .context("world_run requires 'steps' array")?;
             let raw_steps = serde_json::to_string(steps_val)?;
-            let steps = parse_steps_json(&raw_steps)?;
+            let mut steps = parse_steps_json(&raw_steps)?;
+            if let Some(wid) = parse_window_id_arg(&args) {
+                for s in &mut steps {
+                    match s {
+                        Step::Click { window, .. } | Step::Press { window, .. } | Step::AxFill { window, .. } => {
+                            if window.is_none() {
+                                *window = Some(wid);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
             let req = RunRequest {
                 steps,
                 settle_ms: args.get("settle_ms").and_then(|v| v.as_u64()).unwrap_or(550),
@@ -546,8 +567,8 @@ async fn call_tool(
                 expect_app: args.get("expect_app").and_then(|v| v.as_str()).map(str::to_string),
                 yield_human_ms: args.get("yield_human_ms").and_then(|v| v.as_u64()),
                 continue_on_error: args.get("continue_on_error").and_then(|v| v.as_bool()).unwrap_or(false),
-                ax: parse_ax_mode_arg(&args)?,
-                ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize),
+                ax: parse_ax_mode_arg(&args, AxMode::Diff)?,
+                ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(48)),
             };
             let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart).await?;
             let resp = c.run(&req).await?;

@@ -185,6 +185,9 @@ fn collect_inline_ax(
             }
             if mode == AxMode::Diff && prev == Some(h) {
                 (None, Some(true), None)
+            } else if ctrls.is_empty() && mode == AxMode::Diff {
+                // Suppress empty inline AX noise when a window exposes no accessibility tree
+                (None, None, None)
             } else {
                 (Some(ctrls), if mode == AxMode::Diff { Some(false) } else { None }, note)
             }
@@ -426,15 +429,19 @@ async fn dispatch(
             let resp = tokio::task::spawn_blocking(move || -> Result<SeeResponse> {
                 let st = driver.status()?;
                 let cap = driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor)?;
-                if let Ok(mut lv) = last_view.write() {
-                    *lv = Some(LastView {
-                        screen: st.screen,
-                        width: cap.width,
-                        height: cap.height,
-                        scale_x: cap.scale_x,
-                        scale_y: cap.scale_y,
-                        region: cap.region,
-                    });
+                // Only update LastView for full-screen captures so region crops never silently shift
+                // subsequent full-screen image-space clicks.
+                if cap.region.is_none() {
+                    if let Ok(mut lv) = last_view.write() {
+                        *lv = Some(LastView {
+                            screen: st.screen,
+                            width: cap.width,
+                            height: cap.height,
+                            scale_x: cap.scale_x,
+                            scale_y: cap.scale_y,
+                            region: None,
+                        });
+                    }
                 }
                 let (active, wins) = driver.windows().unwrap_or((None, Vec::new()));
                 let pointer = driver.pointer();
@@ -643,6 +650,11 @@ async fn dispatch(
                         }
                     }
                 }
+                if req.text && page_text.is_none() {
+                    if let Ok(Some(txt)) = driver.ax_text(req.window, 12_000) {
+                        page_text = Some(txt);
+                    }
+                }
                 Ok(AxResponse {
                     ok: true,
                     active,
@@ -686,6 +698,7 @@ fn step_name(s: &Step) -> &'static str {
         Step::WebClick { .. } => "web_click",
         Step::WebWait { .. } => "web_wait",
         Step::Press { .. } => "press",
+        Step::AxFill { .. } => "fill",
         Step::Expect { .. } => "expect",
         Step::Sleep { .. } => "sleep",
         Step::Settle { .. } => "settle",
@@ -708,6 +721,7 @@ fn is_input_step(s: &Step) -> bool {
             | Step::WebFill { .. }
             | Step::WebClick { .. }
             | Step::Press { .. }
+            | Step::AxFill { .. }
     )
 }
 
@@ -1216,52 +1230,86 @@ fn execute_run(
             Err(e) => Err(e),
             Ok(()) => match step {
                 Step::Click { x, y, text, id, window, button, clicks, count, gap_ms, modifiers } => {
-                    let (tx, ty, target_note) = match (x, y) {
+                    let plain_primary = *button == 1 && *clicks == 1 && *count == 1 && modifiers.is_empty();
+                    let resolved: Result<Result<Option<String>, (i32, i32, Option<String>)>> = match (x, y) {
                         (Some(px), Some(py)) => {
                             let (mx, my) = mapper.map_xy(*px, *py);
-                            (mx, my, None)
+                            Ok(Err((mx, my, None)))
                         }
-                        _ => {
+                        _ => (|| {
                             let lookup_q = if id.is_some() { None } else { text.as_deref() };
                             let (_, ctrls, _) = driver.ax_controls(lookup_q, *window)?;
                             let matched = if let Some(exact_id) = id.as_deref() {
                                 ctrls.into_iter().find(|c| c.id == exact_id)
                             } else if let Some(q) = text.as_deref() {
                                 let q_lc = q.to_ascii_lowercase();
-                                // Prefer exact name match, then enabled with bounds
+                                // Prefer actionable controls (buttons, tabs, links, inputs) over passive static text,
+                                // then enabled, exact name match, and on-screen bounds.
                                 ctrls
                                     .into_iter()
-                                    .filter(|c| c.bounds.is_some())
+                                    .filter(|c| c.bounds.is_some() || plain_primary)
                                     .max_by_key(|c| {
                                         let exact = c.name.to_ascii_lowercase() == q_lc;
-                                        (exact, c.enabled, !c.name.is_empty())
+                                        let is_actionable = !matches!(c.role.as_str(), "static" | "label" | "paragraph" | "heading" | "document web");
+                                        let on_screen = c.bounds.is_some_and(|b| {
+                                            let cx = b.x + b.w / 2;
+                                            let cy = b.y + b.h / 2;
+                                            cx >= 0 && cy >= 0 && cx < i32::from(initial_screen.0) && cy < i32::from(initial_screen.1)
+                                        });
+                                        (is_actionable, c.enabled, exact, on_screen, c.bounds.is_some())
                                     })
                             } else {
                                 bail!("click requires either (x, y) or 'text'/'id'");
                             };
                             let ctrl = matched.ok_or_else(|| {
-                                anyhow!("no accessibility control with bounds matching text={text:?} id={id:?}")
+                                anyhow!("no accessibility control matching text={text:?} id={id:?}")
                             })?;
+                            // For plain primary clicks on buttons/checkboxes/menu items/tabs/links/CDP controls,
+                            // try native AX press first (which also scrolls off-screen controls into view).
+                            let prefer_native_press = plain_primary
+                                && (ctrl.id.starts_with("cdp:")
+                                    || matches!(
+                                        ctrl.role.as_str(),
+                                        "button" | "push button" | "toggle button" | "check box" | "checkbox"
+                                            | "checkbutton" | "radio button" | "radiobutton" | "menu item"
+                                            | "check menu item" | "radio menu item" | "switch"
+                                            | "link" | "page tab" | "list item" | "menu"
+                                            | "AXButton" | "AXCheckBox" | "AXRadioButton" | "AXMenuItem" | "AXLink" | "AXTab"
+                                    ));
+                            if prefer_native_press && driver.ax_press(&ctrl.id, *window).unwrap_or(false) {
+                                return Ok(Ok(Some(format!("pressed {:?} [{}] ({})", ctrl.name, ctrl.role, ctrl.id))));
+                            }
                             let b = ctrl.bounds.ok_or_else(|| {
                                 anyhow!("control {:?} ({}) has no screen bounds", ctrl.name, ctrl.id)
                             })?;
                             let cx = b.x + b.w / 2;
                             let cy = b.y + b.h / 2;
-                            (cx, cy, Some(format!("clicked {:?} [{}] at ({cx},{cy})", ctrl.name, ctrl.role)))
-                        }
+                            if cx < 0 || cy < 0 || cx >= i32::from(initial_screen.0) || cy >= i32::from(initial_screen.1) {
+                                bail!(
+                                    "control {:?} [{}] ({}) is off-screen at ({cx},{cy}); scroll it into view or target an interactive button/input",
+                                    ctrl.name, ctrl.role, ctrl.id
+                                );
+                            }
+                            Ok(Err((cx, cy, Some(format!("clicked {:?} [{}] at ({cx},{cy})", ctrl.name, ctrl.role)))))
+                        })(),
                     };
-                    let n = (*count).clamp(1, 50);
-                    let mut out = Ok(target_note);
-                    for i in 0..n {
-                        if let Err(e) = driver.click(tx, ty, *button, *clicks, modifiers) {
-                            out = Err(e);
-                            break;
-                        }
-                        if i + 1 < n && *gap_ms > 0 {
-                            std::thread::sleep(Duration::from_millis((*gap_ms).min(2000)));
+                    match resolved? {
+                        Ok(note) => Ok(note),
+                        Err((tx, ty, target_note)) => {
+                            let n = (*count).clamp(1, 50);
+                            let mut out = Ok(target_note);
+                            for i in 0..n {
+                                if let Err(e) = driver.click(tx, ty, *button, *clicks, modifiers) {
+                                    out = Err(e);
+                                    break;
+                                }
+                                if i + 1 < n && *gap_ms > 0 {
+                                    std::thread::sleep(Duration::from_millis((*gap_ms).min(2000)));
+                                }
+                            }
+                            out
                         }
                     }
-                    out
                 }
                 Step::Move { x, y, instant } => {
                     let (mx, my) = mapper.map_xy(*x, *y);
@@ -1360,9 +1408,11 @@ fn execute_run(
                         Ok(Some(format!("pressed {exact_id}")))
                     } else if let Some(q) = query {
                         let (_, ctrls, _) = driver.ax_controls(Some(q), *window)?;
+                        let q_lc = q.to_ascii_lowercase();
                         let target = ctrls
                             .into_iter()
-                            .find(|c| c.enabled)
+                            .filter(|c| c.enabled)
+                            .max_by_key(|c| (c.name.to_ascii_lowercase() == q_lc, c.bounds.is_some()))
                             .ok_or_else(|| anyhow!("no enabled AX control matching {q:?}"))?;
                         let ok = driver.ax_press(&target.id, *window)?;
                         ensure!(ok, "AXPress failed for {} ({})", target.name, target.id);
@@ -1370,6 +1420,30 @@ fn execute_run(
                     } else {
                         bail!("press step requires either 'id' or 'query'")
                     }
+                }
+                Step::AxFill { id, query, text, enter, window } => {
+                    let target_id = if let Some(exact_id) = id {
+                        exact_id.clone()
+                    } else if let Some(q) = query {
+                        let (_, ctrls, _) = driver.ax_controls(Some(q), *window)?;
+                        let q_lc = q.to_ascii_lowercase();
+                        let target = ctrls
+                            .into_iter()
+                            .filter(|c| c.enabled)
+                            .max_by_key(|c| {
+                                let is_text = matches!(
+                                    c.role.as_str(),
+                                    "entry" | "textbox" | "text" | "spin button" | "spinbutton" | "combo box" | "combobox" | "AXTextField" | "AXTextArea"
+                                );
+                                (is_text, c.name.to_ascii_lowercase() == q_lc, c.bounds.is_some())
+                            })
+                            .ok_or_else(|| anyhow!("no enabled AX control matching {q:?}"))?;
+                        target.id
+                    } else {
+                        bail!("fill step requires 'selector', 'id', or 'query'")
+                    };
+                    let note = driver.ax_fill(&target_id, text, *enter, *window)?;
+                    Ok(Some(note))
                 }
                 Step::Expect { window, app } => {
                     check_focus_guard(driver, window.as_deref(), app.as_deref())?;
@@ -1433,15 +1507,17 @@ fn execute_run(
     let (jpeg_b64, image_format, image_size, scale_x, scale_y) = if req.see {
         match driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor) {
             Ok(c) => {
-                if let Ok(mut lv) = last_view.write() {
-                    *lv = Some(LastView {
-                        screen: st.screen,
-                        width: c.width,
-                        height: c.height,
-                        scale_x: c.scale_x,
-                        scale_y: c.scale_y,
-                        region: c.region,
-                    });
+                if c.region.is_none() {
+                    if let Ok(mut lv) = last_view.write() {
+                        *lv = Some(LastView {
+                            screen: st.screen,
+                            width: c.width,
+                            height: c.height,
+                            scale_x: c.scale_x,
+                            scale_y: c.scale_y,
+                            region: None,
+                        });
+                    }
                 }
                 (
                     Some(B64.encode(&c.bytes)),

@@ -18,13 +18,13 @@ const MAX_TEXT_ONLY_CONTROLS: usize = 24;
 const MAX_DEPTH: usize = 24;
 const WALK_BUDGET: Duration = Duration::from_millis(900);
 
-// AT-SPI2 state bit positions (from atspi-constants.h):
+// AT-SPI2 state bit positions (verified against libatspi AtspiStateType enum):
 // word 0 = bits 0..31, word 1 = bits 32..63
-const STATE_ENABLED: usize = 7;
-const STATE_FOCUSED: usize = 11;
-const STATE_SENSITIVE: usize = 24;
-const STATE_SHOWING: usize = 25;
-const STATE_VISIBLE: usize = 29;
+const STATE_ENABLED: usize = 8;    // ATSPI_STATE_ENABLED
+const STATE_FOCUSED: usize = 12;   // ATSPI_STATE_FOCUSED
+const STATE_SENSITIVE: usize = 24; // ATSPI_STATE_SENSITIVE
+const STATE_SHOWING: usize = 25;   // ATSPI_STATE_SHOWING
+const STATE_VISIBLE: usize = 30;   // ATSPI_STATE_VISIBLE
 
 fn has_state(words: &[u32], bit: usize) -> bool {
     let idx = bit / 32;
@@ -33,7 +33,10 @@ fn has_state(words: &[u32], bit: usize) -> bool {
 }
 
 fn control_id_hash(role: &str, name: &str, bounds: Option<Rect>, idx: usize) -> String {
-    // Stable FNV-1a 64-bit hash (matches macOS ax-xxxx format)
+    // Stable FNV-1a 64-bit hash (matches macOS ax-xxxx format).
+    // For named controls, omit screen coordinates so IDs remain valid across
+    // scrolls, window moves, and banner shifts; for unnamed controls, include
+    // bounds to distinguish otherwise identical empty nodes.
     let mut h: u64 = 0xcbf29ce484222325;
     let mut feed = |bytes: &[u8]| {
         for &b in bytes {
@@ -45,11 +48,13 @@ fn control_id_hash(role: &str, name: &str, bounds: Option<Rect>, idx: usize) -> 
     };
     feed(role.as_bytes());
     feed(name.as_bytes());
-    if let Some(b) = bounds {
-        feed(&b.x.to_le_bytes());
-        feed(&b.y.to_le_bytes());
-        feed(&b.w.to_le_bytes());
-        feed(&b.h.to_le_bytes());
+    if name.trim().is_empty() {
+        if let Some(b) = bounds {
+            feed(&b.x.to_le_bytes());
+            feed(&b.y.to_le_bytes());
+            feed(&b.w.to_le_bytes());
+            feed(&b.h.to_le_bytes());
+        }
     }
     feed(&(idx as u64).to_le_bytes());
     format!("ax-{:08x}", (h & 0xffff_ffff) as u32)
@@ -262,6 +267,33 @@ fn get_conn_pid(conn: &DbusConnection, bus_name: &str) -> Option<u32> {
     reply.body().deserialize::<u32>().ok()
 }
 
+fn scroll_to_anywhere(conn: &DbusConnection, dest: &str, path: &str) -> bool {
+    // ATSPI_SCROLL_ANYWHERE = 6
+    let Ok(reply) = conn.call_method(
+        Some(dest),
+        path,
+        Some("org.a11y.atspi.Component"),
+        "ScrollTo",
+        &(6u32,),
+    ) else {
+        return false;
+    };
+    reply.body().deserialize::<bool>().unwrap_or(false)
+}
+
+fn grab_focus(conn: &DbusConnection, dest: &str, path: &str) -> bool {
+    let Ok(reply) = conn.call_method(
+        Some(dest),
+        path,
+        Some("org.a11y.atspi.Component"),
+        "GrabFocus",
+        &(),
+    ) else {
+        return false;
+    };
+    reply.body().deserialize::<bool>().unwrap_or(false)
+}
+
 fn do_action(conn: &DbusConnection, dest: &str, path: &str) -> bool {
     let Ok(reply) = conn.call_method(
         Some(dest),
@@ -273,6 +305,40 @@ fn do_action(conn: &DbusConnection, dest: &str, path: &str) -> bool {
         return false;
     };
     reply.body().deserialize::<bool>().unwrap_or(false)
+}
+
+fn set_editable_text(conn: &DbusConnection, dest: &str, path: &str, text: &str) -> bool {
+    let Ok(reply) = conn.call_method(
+        Some(dest),
+        path,
+        Some("org.a11y.atspi.EditableText"),
+        "SetTextContents",
+        &(text,),
+    ) else {
+        return false;
+    };
+    if !reply.body().deserialize::<bool>().unwrap_or(false) {
+        return false;
+    }
+    // Read-back verification so silent no-ops fall back to click+paste
+    if let Some(readback) = get_text_full(conn, dest, path, text.chars().count().max(64) as i32 + 16) {
+        readback == text
+    } else {
+        true
+    }
+}
+
+fn get_text_full(conn: &DbusConnection, dest: &str, path: &str, max_len: i32) -> Option<String> {
+    let reply = conn
+        .call_method(
+            Some(dest),
+            path,
+            Some("org.a11y.atspi.Text"),
+            "GetText",
+            &(0i32, max_len),
+        )
+        .ok()?;
+    reply.body().deserialize::<String>().ok()
 }
 
 fn bounds_dist(a: Rect, b: Rect) -> i32 {
@@ -425,7 +491,11 @@ fn walk_window(
                 let key = (
                     role.clone(),
                     raw_name.clone(),
-                    bounds.map(|b| (b.x, b.y, b.w, b.h)),
+                    if raw_name.trim().is_empty() {
+                        bounds.map(|b| (b.x, b.y, b.w, b.h))
+                    } else {
+                        None
+                    },
                 );
                 let idx = *seen_counts
                     .entry(key)
@@ -555,8 +625,158 @@ pub fn press_control(
         let Some(item) = found.into_iter().next() else {
             return Ok(None);
         };
+        // If control is scrolled outside its window viewport, bring it into view first
+        if let Some(b) = item.info.bounds {
+            let outside = b.y < win.bounds.y
+                || b.y + b.h > win.bounds.y + win.bounds.h
+                || b.x < win.bounds.x
+                || b.x + b.w > win.bounds.x + win.bounds.w;
+            if outside && scroll_to_anywhere(&conn, &item.dest, &item.path) {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        let mut info = item.info;
+        if let Some(fresh_bounds) = get_extents(&conn, &item.dest, &item.path) {
+            info.bounds = Some(fresh_bounds);
+        }
         let acted = do_action(&conn, &item.dest, &item.path);
-        Ok(Some((item.info, acted)))
+        Ok(Some((info, acted)))
+    })
+}
+
+/// Set text on an AT-SPI2 control via EditableText.SetTextContents with readback verification.
+/// Returns `Ok(Some((control_info, set_natively)))` when the control exists, or `Ok(None)` if not found.
+pub fn fill_control(
+    x11_root_prop: Option<String>,
+    target: Option<WindowInfo>,
+    id: &str,
+    text: &str,
+) -> Result<Option<(ControlInfo, bool)>> {
+    let id_owned = id.to_string();
+    let text_owned = text.to_string();
+    run_off_tokio(move || {
+        let Some(win) = target else {
+            return Ok(None);
+        };
+        let conn = connect_a11y(x11_root_prop)?;
+        let Some((root_dest, root_path)) = find_target_root(&conn, &win) else {
+            return Ok(None);
+        };
+        let found = walk_window(&conn, &root_dest, &root_path, None, Some(&id_owned));
+        let Some(item) = found.into_iter().next() else {
+            return Ok(None);
+        };
+        if set_editable_text(&conn, &item.dest, &item.path, &text_owned) {
+            return Ok(Some((item.info, true)));
+        }
+        // Fallback prep: scroll into view and grab focus natively via AT-SPI2 Component
+        // so the caller's click+paste or direct paste lands inside the exact control even
+        // when it started offscreen (e.g. below the fold in Electron/webviews/scroll panes).
+        if scroll_to_anywhere(&conn, &item.dest, &item.path) {
+            std::thread::sleep(Duration::from_millis(45));
+        }
+        let focused_ok = grab_focus(&conn, &item.dest, &item.path);
+        let mut info = item.info;
+        info.focused = focused_ok;
+        if let Some(fresh_bounds) = get_extents(&conn, &item.dest, &item.path) {
+            info.bounds = Some(fresh_bounds);
+        }
+        Ok(Some((info, false)))
+    })
+}
+
+/// Extract readable visible text from an AT-SPI2 window in reading order (DFS),
+/// so `world ax --text` works on Electron, GTK, Qt, and LibreOffice apps as well as Chromium CDP.
+pub fn extract_window_text(
+    x11_root_prop: Option<String>,
+    target: Option<WindowInfo>,
+    max_chars: usize,
+) -> Result<Option<String>> {
+    run_off_tokio(move || {
+        let Some(win) = target else {
+            return Ok(None);
+        };
+        let Ok(conn) = connect_a11y(x11_root_prop) else {
+            return Ok(None);
+        };
+        let Some((root_dest, root_path)) = find_target_root(&conn, &win) else {
+            return Ok(None);
+        };
+        let start = Instant::now();
+        let cap = max_chars.clamp(256, 32_000);
+        let mut stack: Vec<(String, String, usize)> = vec![(root_dest, root_path, 0)];
+        let mut visited = 0usize;
+        let mut lines: Vec<String> = Vec::new();
+        let mut total_chars = 0usize;
+
+        while let Some((dest, path, depth)) = stack.pop() {
+            if visited >= MAX_NODES || total_chars >= cap || start.elapsed() > WALK_BUDGET {
+                break;
+            }
+            visited += 1;
+
+            let role = get_role_name(&conn, &dest, &path);
+            if depth > 0 && is_container_skip(&role) {
+                continue;
+            }
+            let states = get_state(&conn, &dest, &path);
+            let showing = states.is_empty()
+                || has_state(&states, STATE_SHOWING)
+                || has_state(&states, STATE_VISIBLE);
+            if depth > 2 && !showing {
+                continue;
+            }
+            if is_sensitive_role(&role) {
+                continue;
+            }
+
+            // Collect readable leaf/content text without duplicating container names over children
+            let children = if depth < MAX_DEPTH {
+                get_children(&conn, &dest, &path)
+            } else {
+                Vec::new()
+            };
+            let is_leaf_text = matches!(
+                role.as_str(),
+                "static" | "label" | "heading" | "paragraph" | "entry" | "text" | "textbox"
+                    | "table cell" | "list item" | "link" | "button" | "push button"
+                    | "toggle button" | "check box" | "checkbox" | "radio button"
+                    | "status bar" | "info bar"
+            );
+            if depth > 0 && is_leaf_text {
+                let txt = if matches!(role.as_str(), "entry" | "text" | "textbox" | "paragraph" | "static" | "label" | "table cell") {
+                    get_text_full(&conn, &dest, &path, 2000)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| get_string_prop(&conn, &dest, &path, "Name").trim().to_string())
+                } else if children.is_empty() {
+                    get_string_prop(&conn, &dest, &path, "Name").trim().to_string()
+                } else {
+                    String::new()
+                };
+                if !txt.is_empty() {
+                    // Deduplicate consecutive identical lines (Electron often emits paragraph + static with same string)
+                    let is_dup = lines.last().is_some_and(|prev| prev == &txt || prev.contains(&txt));
+                    if !is_dup {
+                        let remaining = cap.saturating_sub(total_chars);
+                        let clipped: String = txt.chars().take(remaining).collect();
+                        total_chars += clipped.len() + 1;
+                        lines.push(clipped);
+                    }
+                }
+            }
+
+            // Push children in reverse so DFS pops them in visual/document order
+            for (cdest, cpath) in children.into_iter().rev() {
+                stack.push((cdest, cpath.as_str().to_string(), depth + 1));
+            }
+        }
+
+        if lines.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(lines.join("\n")))
+        }
     })
 }
 
@@ -579,6 +799,34 @@ pub fn check_available(x11_root_prop: Option<String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atspi_state_bit_constants_match_spec() {
+        // Guard against off-by-one regressions against AtspiStateType:
+        // 7=EDITABLE, 8=ENABLED, 11=FOCUSABLE, 12=FOCUSED, 24=SENSITIVE, 25=SHOWING, 29=VERTICAL, 30=VISIBLE.
+        assert_eq!(STATE_ENABLED, 8);
+        assert_eq!(STATE_FOCUSED, 12);
+        assert_eq!(STATE_SENSITIVE, 24);
+        assert_eq!(STATE_SHOWING, 25);
+        assert_eq!(STATE_VISIBLE, 30);
+        let visible_not_showing = [1u32 << 30];
+        assert!(has_state(&visible_not_showing, STATE_VISIBLE));
+        assert!(!has_state(&visible_not_showing, STATE_SHOWING));
+        let vertical_only = [1u32 << 29];
+        assert!(!has_state(&vertical_only, STATE_VISIBLE));
+
+        // Scroll-stable IDs: named controls keep identical IDs across scroll/move; unnamed use bounds.
+        let r1 = Some(Rect { x: 100, y: 927, w: 400, h: 40 });
+        let r2 = Some(Rect { x: 100, y: 420, w: 400, h: 40 });
+        assert_eq!(
+            control_id_hash("entry", "Conflict ID", r1, 0),
+            control_id_hash("entry", "Conflict ID", r2, 0),
+        );
+        assert_ne!(
+            control_id_hash("list item", "", r1, 0),
+            control_id_hash("list item", "", r2, 0),
+        );
+    }
 
     #[test]
     fn recognizes_gtk_and_electron_atspi_interactive_roles() {

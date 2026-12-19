@@ -582,10 +582,16 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
                     map.insert("text".into(), v);
                 }
             }
-            if map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
+            let has_sel = map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
+            let has_id = map.get("id").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
+            let has_query = map.get("query").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
+                || map.get("label").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
+            if has_sel {
                 map.insert("op".into(), serde_json::Value::String("web_fill".into()));
+            } else if has_id || has_query {
+                map.insert("op".into(), serde_json::Value::String("ax_fill".into()));
             } else {
-                // Fallback when fill has no CSS selector: paste into focused field
+                // Fallback when fill has no selector/id/query: paste into focused field
                 map.insert("op".into(), serde_json::Value::String("paste".into()));
             }
         }
@@ -816,6 +822,20 @@ pub enum Step {
         id: Option<String>,
         #[serde(default)]
         query: Option<String>,
+        #[serde(default)]
+        window: Option<u32>,
+    },
+    /// Fill a native accessibility control (by exact `id` or label `query`) via AT-SPI EditableText / macOS AXValue
+    /// with automatic click + Ctrl/Cmd+A + paste fallback.
+    AxFill {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default, alias = "label")]
+        query: Option<String>,
+        #[serde(alias = "value")]
+        text: String,
+        #[serde(default)]
+        enter: bool,
         #[serde(default)]
         window: Option<u32>,
     },
@@ -1114,6 +1134,15 @@ mod tests {
         assert!(matches!(&steps[1], Step::Press { id: Some(id), .. } if id == "cdp:3"));
         assert!(matches!(&steps[2], Step::WebFill { selector, text, enter: true } if selector == "#email" && text == "a@b.com"));
         assert!(matches!(&steps[3], Step::Paste { text, enter: false } if text == "fallback paste"));
+        let ax_fill_steps = parse_steps_json(
+            r##"[
+                {"op": "fill", "id": "ax-12345678", "text": "32"},
+                {"op": "fill", "query": "Quantity", "value": "64", "enter": true}
+            ]"##,
+        )
+        .unwrap();
+        assert!(matches!(&ax_fill_steps[0], Step::AxFill { id: Some(id), text, enter: false, .. } if id == "ax-12345678" && text == "32"));
+        assert!(matches!(&ax_fill_steps[1], Step::AxFill { query: Some(q), text, enter: true, .. } if q == "Quantity" && text == "64"));
         assert!(matches!(&steps[4], Step::PasteLines { lines, enter: true, .. } if lines.len() == 2));
         assert!(matches!(&steps[5], Step::KeyHold { key, ms: 400 } if key == "space"));
         assert!(matches!(&steps[6], Step::WebWait { selector, timeout_ms: 2500 } if selector == "#done"));

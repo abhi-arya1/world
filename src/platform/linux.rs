@@ -1402,4 +1402,97 @@ impl DesktopDriver for Platform {
             None => Ok(false),
         }
     }
+
+    fn ax_fill(&self, id: &str, text: &str, enter: bool, window_id: Option<u32>) -> Result<String> {
+        let (bus_prop, active, wins) = self.with_x11(|s| {
+            let prop = s.at_spi_bus_prop();
+            let (act, ws) = s.list_windows()?;
+            Ok((prop, act, ws))
+        })?;
+        let target = match window_id {
+            Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(active),
+            None => active,
+        };
+        if id.starts_with("cdp:") {
+            if let Some(port) = super::cdp::detect_port_for_windows(target.as_ref().map(|w| w.pid), &wins) {
+                let (ctrls, _) = super::cdp::list_controls(port, target.as_ref(), None)?;
+                let ctrl = ctrls
+                    .into_iter()
+                    .find(|c| c.id == id)
+                    .ok_or_else(|| anyhow::anyhow!("CDP control {id} not found"))?;
+                if let Some(sel) = ctrl.selector {
+                    if let Some(ref tw) = target {
+                        let mut sess = super::cdp::CdpWebSession::connect(tw)?;
+                        sess.run_step(&crate::types::Step::WebFill {
+                            selector: sel.clone(),
+                            text: text.to_string(),
+                            enter,
+                        })?;
+                        return Ok(format!("filled {id} ({sel}) via CDP"));
+                    }
+                }
+                if let Some(b) = ctrl.bounds {
+                    let cx = b.x + b.w / 2;
+                    let cy = b.y + b.h / 2;
+                    self.click(cx, cy, 1, 1, &[])?;
+                    self.key("ctrl+a", 1)?;
+                    self.paste_text(text, enter)?;
+                    return Ok(format!("filled {id} via click+paste"));
+                }
+                bail!("CDP control {id} has no selector or bounds");
+            }
+            bail!("CDP port not detected for {id}");
+        }
+        match linux_atspi::fill_control(bus_prop, target, id, text)? {
+            Some((ctrl, true)) => {
+                if enter {
+                    if let Some(b) = ctrl.bounds {
+                        let _ = self.click(b.x + b.w / 2, b.y + b.h / 2, 1, 1, &[]);
+                    }
+                    self.key("enter", 1)?;
+                }
+                Ok(format!("filled {:?} ({}) via AT-SPI EditableText", ctrl.name, ctrl.id))
+            }
+            Some((ctrl, false)) => {
+                if !ctrl.focused {
+                    let b = ctrl.bounds.ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "AT-SPI EditableText/GrabFocus unavailable for {:?} ({}) and control has no bounds",
+                            ctrl.name, ctrl.id
+                        )
+                    })?;
+                    let (sw, sh) = self.with_x11(|s| Ok((s.width, s.height)))?;
+                    let cx = b.x + b.w / 2;
+                    let cy = b.y + b.h / 2;
+                    if cx >= 0 && cy >= 0 && cx < sw as i32 && cy < sh as i32 {
+                        self.click(cx, cy, 1, 1, &[])?;
+                    } else {
+                        bail!(
+                            "AT-SPI control {:?} ({}) is offscreen ({},{}) and GrabFocus failed",
+                            ctrl.name, ctrl.id, cx, cy
+                        );
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                self.key("ctrl+a", 1)?;
+                self.paste_text(text, enter)?;
+                Ok(format!("filled {:?} ({}) via focus+paste", ctrl.name, ctrl.id))
+            }
+            None => bail!("AX control {id} not found"),
+        }
+    }
+
+    fn ax_text(&self, window_id: Option<u32>, max_chars: usize) -> Result<Option<String>> {
+        let (bus_prop, active, wins) = self.with_x11(|s| {
+            let prop = s.at_spi_bus_prop();
+            let (act, ws) = s.list_windows()?;
+            Ok((prop, act, ws))
+        })?;
+        let target = match window_id {
+            Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(active),
+            None => active,
+        };
+        linux_atspi::extract_window_text(bus_prop, target, max_chars)
+    }
 }
