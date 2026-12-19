@@ -1,695 +1,578 @@
 <!doctype html>
 <html lang="en">
 	<head>
-		<meta charset="UTF-8" />
+		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
 		<title>World</title>
-		<link
-			rel="icon"
-			href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🌎</text></svg>"
-		/>
-		<meta
-			name="description"
-			content="Let AI agents see and control your Mac or Linux computer."
-		/>
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 		<link
-			href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+			href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
 			rel="stylesheet"
 		/>
 		<style>
 			:root {
 				--bg: #f8f7f4;
-				--surface: #ffffff;
-				--surface-muted: #f2f0ea;
-				--code-bg: #efede8;
-				--border: #e3e0d9;
-				--border-strong: #d4d0c7;
-				--text: #3a3a3a;
-				--text-strong: #181817;
-				--text-muted: #706e69;
-				--accent: #c96442;
-				--accent-soft: #f5e6df;
-				--accent-ink: #9c4427;
-				--bar-other: #c7c3ba;
-				--mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				--sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+				--surface: #fbfaf7;
+				--surface-alt: #f2f0ea;
+				--ink: #1a1a1a;
+				--ink-2: #3a3a3a;
+				--muted: #6e6c66;
+				--line: #e4e1d8;
+				--line-soft: #eceae2;
+				/* Earth palette (🌎 ocean blue + landmass green) */
+				--earth: #1d6fa5;
+				--earth-deep: #14537d;
+				--earth-soft: rgba(29, 111, 165, 0.08);
+				--earth-border: rgba(29, 111, 165, 0.22);
+				--land: #2d8a68;
+				--peer-a: #68737d;
+				--peer-b: #9a8f80;
 			}
 
 			* {
+				box-sizing: border-box;
 				margin: 0;
 				padding: 0;
-				box-sizing: border-box;
 			}
 
 			body {
-				font-family: var(--sans);
-				font-size: 0.9rem;
-				line-height: 1.68;
-				color: var(--text);
-				background-color: var(--bg);
-				max-width: 620px;
+				font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+				background: var(--bg);
+				color: var(--ink);
+				line-height: 1.65;
+				font-size: 0.96rem;
+				padding: 0 24px 72px;
+				max-width: 680px;
 				margin: 0 auto;
-				padding: 12px 20px 72px;
 				-webkit-font-smoothing: antialiased;
 			}
 
 			h1 {
+				font-size: 1.55rem;
+				font-weight: 600;
+				letter-spacing: -0.025em;
+				margin-top: 56px;
+				margin-bottom: 12px;
 				display: flex;
 				align-items: center;
-				gap: 9px;
-				font-size: 1.65rem;
+				gap: 8px;
+			}
+
+			h2 {
+				font-size: 1.05rem;
 				font-weight: 600;
-				margin-top: 56px;
+				letter-spacing: -0.015em;
+				margin-top: 36px;
 				margin-bottom: 10px;
-				color: var(--text-strong);
-				letter-spacing: -0.025em;
+			}
+
+			p {
+				margin-bottom: 14px;
+				color: var(--ink-2);
+			}
+
+			ul {
+				padding-left: 18px;
+				margin-bottom: 16px;
+				color: var(--ink-2);
+			}
+
+			li {
+				margin-bottom: 6px;
+			}
+
+			li strong {
+				color: var(--ink);
+				font-weight: 600;
 			}
 
 			.header-row {
 				display: flex;
 				align-items: center;
-				flex-wrap: wrap;
-				gap: 8px;
+				gap: 10px;
 				margin-bottom: 20px;
+				flex-wrap: wrap;
 			}
 
 			.version {
-				display: inline-flex;
-				align-items: center;
-				font-family: var(--mono);
-				font-size: 0.74rem;
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 0.78rem;
+				color: var(--earth-deep);
+				background: var(--earth-soft);
+				border: 1px solid var(--earth-border);
+				padding: 2px 7px;
+				border-radius: 4px;
 				font-weight: 500;
-				line-height: 1;
-				color: var(--text-muted);
-				background: var(--code-bg);
-				border: 1px solid var(--border);
-				border-radius: 5px;
-				padding: 6px 8px;
 			}
 
 			.btn {
 				display: inline-flex;
 				align-items: center;
 				gap: 5px;
-				font-family: var(--sans);
-				font-size: 0.78rem;
+				font-size: 0.8rem;
 				font-weight: 500;
-				line-height: 1;
-				color: #2a2a2a;
-				background: var(--surface);
-				border: 1px solid var(--border-strong);
-				border-radius: 5px;
-				padding: 5px 10px;
+				color: #444;
 				text-decoration: none;
-				transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+				border: 1px solid #dcd9d0;
+				background: #fff;
+				padding: 3px 9px;
+				border-radius: 5px;
+				transition: border-color 0.15s ease, color 0.15s ease;
 			}
 
 			.btn:hover {
-				color: #111;
-				border-color: #b8b4a8;
-				background: #f3f1ec;
+				border-color: var(--earth);
+				color: var(--earth-deep);
 			}
 
 			.btn svg {
 				width: 13px;
 				height: 13px;
 				fill: currentColor;
-				opacity: 0.8;
-			}
-
-			h2 {
-				font-size: 0.74rem;
-				font-weight: 600;
-				margin-top: 34px;
-				margin-bottom: 10px;
-				color: var(--text-strong);
-				text-transform: uppercase;
-				letter-spacing: 0.055em;
-			}
-
-			p {
-				margin-bottom: 10px;
-				font-size: 0.9rem;
-				line-height: 1.7;
-			}
-
-			ul {
-				margin-left: 0;
-				margin-bottom: 8px;
-				padding-left: 18px;
-			}
-
-			li {
-				margin-bottom: 6px;
-				line-height: 1.62;
-			}
-
-			strong {
-				font-weight: 600;
-				color: var(--text-strong);
 			}
 
 			blockquote {
-				margin: 22px 0 0;
-				padding: 13px 16px;
-				border-left: 2px solid var(--accent);
-				background: var(--surface);
-				border-top: 1px solid var(--border);
-				border-right: 1px solid var(--border);
-				border-bottom: 1px solid var(--border);
-				border-radius: 0 6px 6px 0;
-			}
-
-			blockquote p {
-				margin: 0;
-				color: #242423;
-				font-size: 0.88rem;
+				margin: 18px 0 26px;
+				padding: 2px 0 2px 14px;
+				border-left: 2px solid var(--earth);
+				color: #444;
+				font-size: 0.92rem;
 				line-height: 1.6;
 			}
 
+			blockquote p {
+				margin-bottom: 4px;
+				color: #444;
+			}
+
 			blockquote footer {
-				margin-top: 7px;
 				font-size: 0.78rem;
-				color: var(--text-muted);
+				color: var(--muted);
+			}
+
+			/* ── Interactive Linear Frontier Plot ─────────────────────── */
+			.plot-section {
+				margin: 26px 0 10px;
+			}
+
+			.plot-head {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 12px;
+				flex-wrap: wrap;
+				margin-bottom: 10px;
+			}
+
+			.plot-head h2 {
+				margin: 0;
+			}
+
+			.seg-group {
+				display: inline-flex;
+				background: #eeece5;
+				border: 1px solid #e1ded5;
+				border-radius: 6px;
+				padding: 2px;
+				gap: 2px;
+			}
+
+			.seg-btn {
+				font-family: inherit;
+				font-size: 0.76rem;
+				font-weight: 500;
+				color: #5e5c56;
+				background: transparent;
+				border: none;
+				border-radius: 4px;
+				padding: 4px 10px;
+				cursor: pointer;
+				transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+			}
+
+			.seg-btn:hover {
+				color: var(--ink);
+			}
+
+			.seg-btn[aria-pressed="true"] {
+				background: #fff;
+				color: var(--earth-deep);
+				box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+			}
+
+			.plot-card {
+				position: relative;
+				background: var(--surface);
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				padding: 15px 16px 12px;
+			}
+
+			.plot-sub {
+				font-size: 0.83rem;
+				color: var(--muted);
+				margin-bottom: 8px;
+				line-height: 1.45;
+			}
+
+			.plot-sub strong {
+				color: var(--ink);
+				font-weight: 600;
+			}
+
+			.plot-stage {
+				position: relative;
+				width: 100%;
+			}
+
+			.plot-svg {
+				display: block;
+				width: 100%;
+				height: auto;
+				overflow: visible;
+				user-select: none;
+				-webkit-tap-highlight-color: transparent;
+				cursor: crosshair;
+			}
+
+			.grid-line {
+				stroke: #e9e6dd;
+				stroke-width: 1;
+				stroke-dasharray: 2 3;
+			}
+
+			.axis-line {
+				stroke: #d7d3c8;
+				stroke-width: 1;
+			}
+
+			.tick-label {
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 10.5px;
+				fill: #7b7972;
+			}
+
+			.axis-title {
+				font-family: "Instrument Sans", sans-serif;
+				font-size: 11px;
+				font-weight: 500;
+				fill: #55534e;
+			}
+
+			.ideal-zone {
+				fill: url(#idealGrad);
+			}
+
+			.ideal-label {
+				font-family: "Instrument Sans", sans-serif;
+				font-size: 10px;
+				font-weight: 500;
+				fill: var(--earth);
+				opacity: 0.85;
+			}
+
+			.crosshair {
+				stroke: var(--earth);
+				stroke-width: 1;
+				stroke-dasharray: 2 3;
+				opacity: 0.36;
+				pointer-events: none;
+			}
+
+			.axis-pill-bg {
+				fill: var(--earth-deep);
+				rx: 3;
+			}
+
+			.axis-pill-txt {
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 9.5px;
+				font-weight: 500;
+				fill: #fbfaf7;
+				pointer-events: none;
+			}
+
+			.pt-group {
+				cursor: pointer;
+				outline: none;
+			}
+
+			.pt-halo {
+				transition: r 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+			}
+
+			.pt-dot {
+				transition: r 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+			}
+
+			.pt-name {
+				font-family: "Instrument Sans", sans-serif;
+				font-size: 11.5px;
+				font-weight: 500;
+				fill: #3d3c38;
+				pointer-events: none;
+			}
+
+			.pt-name.is-world {
+				font-weight: 600;
+				fill: var(--earth-deep);
+			}
+
+			.pt-val {
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 10px;
+				fill: #7b7972;
+				pointer-events: none;
+			}
+
+			.pt-val.is-world {
+				fill: var(--earth);
+			}
+
+			.inspector {
+				margin-top: 8px;
+				padding: 9px 12px;
+				background: var(--surface-alt);
+				border: 1px solid var(--line-soft);
+				border-radius: 6px;
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 10px;
+				flex-wrap: wrap;
+				transition: border-color 0.15s ease, background 0.15s ease;
+			}
+
+			.inspector.is-world {
+				border-color: var(--earth-border);
+				background: rgba(29, 111, 165, 0.05);
+			}
+
+			.insp-left {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				min-width: 0;
+			}
+
+			.insp-swatch {
+				width: 9px;
+				height: 9px;
+				border-radius: 99px;
+				flex: none;
+			}
+
+			.insp-title {
+				font-size: 0.84rem;
+				font-weight: 600;
+				color: var(--ink);
+				line-height: 1.25;
+			}
+
+			.insp-tag {
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 0.7rem;
+				color: var(--muted);
+				line-height: 1.3;
+			}
+
+			.insp-stats {
+				display: flex;
+				gap: 13px;
+				flex-wrap: wrap;
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 0.75rem;
+				font-variant-numeric: tabular-nums;
+			}
+
+			.insp-stat span {
+				color: var(--muted);
+				margin-right: 4px;
+				font-family: "Instrument Sans", sans-serif;
+				font-size: 0.72rem;
+			}
+
+			.insp-stat strong {
+				color: var(--ink);
+				font-weight: 600;
+			}
+
+			.plot-foot {
+				margin-top: 8px;
+				display: flex;
+				justify-content: space-between;
+				align-items: center;
+				gap: 8px;
+				flex-wrap: wrap;
+				font-size: 0.73rem;
+				color: var(--muted);
+			}
+
+			.legend-pills {
+				display: flex;
+				align-items: center;
+				gap: 6px;
+				flex-wrap: wrap;
+			}
+
+			.legend-btn {
+				display: inline-flex;
+				align-items: center;
+				gap: 5px;
+				font-family: inherit;
+				font-size: 0.73rem;
+				color: #4a4944;
+				background: transparent;
+				border: 1px solid transparent;
+				border-radius: 4px;
+				padding: 2px 6px;
+				cursor: pointer;
+				transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+			}
+
+			.legend-btn:hover {
+				background: #efede7;
+				color: var(--ink);
+			}
+
+			.legend-btn.active {
+				background: #fff;
+				border-color: var(--line);
+				color: var(--ink);
+				font-weight: 500;
+			}
+
+			.legend-dot {
+				width: 7px;
+				height: 7px;
+				border-radius: 99px;
+				flex: none;
+			}
+
+			.plot-note {
+				font-size: 0.75rem;
+				color: var(--muted);
+				margin-top: 8px;
+				line-height: 1.5;
 			}
 
 			a.inline {
-				color: #4f4d49;
+				color: #555;
 				text-decoration: underline;
-				text-decoration-color: #cbc7be;
+				text-decoration-color: #ccc;
 				text-underline-offset: 2px;
 				font-weight: 500;
 				transition: text-decoration-color 0.15s ease, color 0.15s ease;
 			}
 
 			a.inline:hover {
-				color: var(--text-strong);
-				text-decoration-color: var(--text-strong);
+				color: var(--earth-deep);
+				text-decoration-color: var(--earth);
 			}
 
 			code {
-				font-family: var(--mono);
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 				font-size: 0.8rem;
-				background: var(--code-bg);
-				color: var(--text-strong);
+				background: #efede8;
+				color: var(--ink);
 				padding: 1px 5px;
 				border-radius: 3px;
 			}
 
 			.code-block {
 				position: relative;
-				background: var(--code-bg);
-				border: 1px solid var(--border);
-				border-radius: 6px;
-				padding: 11px 13px;
+				background: #efede8;
+				border: 1px solid #e3e0d9;
+				border-radius: 5px;
+				padding: 10px 12px;
 				margin: 8px 0 12px;
 				overflow-x: auto;
-				-webkit-overflow-scrolling: touch;
 			}
 
 			.code-block pre {
-				font-family: var(--mono);
-				font-size: 0.77rem;
-				line-height: 1.58;
-				color: var(--text-strong);
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 0.78rem;
+				line-height: 1.55;
+				color: var(--ink);
 				margin: 0;
-				padding-right: 52px;
+				padding-right: 48px;
 			}
 
 			.copy-btn {
 				position: absolute;
-				top: 8px;
-				right: 8px;
-				font-family: var(--sans);
+				top: 7px;
+				right: 7px;
+				font-family: "Instrument Sans", sans-serif;
 				font-size: 0.72rem;
-				color: var(--text-muted);
+				color: #666;
 				background: var(--bg);
-				border: 1px solid var(--border-strong);
+				border: 1px solid #dcd9d0;
 				border-radius: 4px;
-				padding: 2px 8px;
+				padding: 2px 7px;
 				cursor: pointer;
 				transition: color 0.15s ease, border-color 0.15s ease;
 			}
 
 			.copy-btn:hover {
-				color: var(--text-strong);
-				border-color: #aaa;
+				color: var(--earth-deep);
+				border-color: var(--earth);
 			}
 
-			/* Editorial benchmark figure */
-			.figure {
-				background: var(--surface);
-				border: 1px solid var(--border);
-				border-radius: 8px;
-				padding: 18px 18px 16px;
-				margin: 12px 0 14px;
-			}
-
-			.figure-head {
-				display: flex;
-				align-items: flex-start;
-				justify-content: space-between;
-				gap: 12px;
-				flex-wrap: wrap;
-				margin-bottom: 14px;
-			}
-
-			.figure-title-wrap {
-				min-width: 0;
-			}
-
-			.figure-eyebrow {
-				font-family: var(--mono);
-				font-size: 0.68rem;
-				letter-spacing: 0.06em;
-				text-transform: uppercase;
-				color: var(--text-muted);
-				margin-bottom: 3px;
-			}
-
-			.figure-title {
-				font-size: 0.98rem;
-				font-weight: 600;
-				color: var(--text-strong);
-				letter-spacing: -0.015em;
-				line-height: 1.3;
-			}
-
-			.axis-toggle {
-				display: inline-flex;
-				background: var(--surface-muted);
-				border: 1px solid var(--border);
-				border-radius: 6px;
-				padding: 2px;
-				gap: 2px;
-				flex-shrink: 0;
-			}
-
-			.axis-btn {
-				appearance: none;
-				border: 0;
-				background: transparent;
-				font-family: var(--sans);
-				font-size: 0.75rem;
-				font-weight: 500;
-				color: var(--text-muted);
-				padding: 5px 10px;
-				border-radius: 4px;
-				cursor: pointer;
-				transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-				white-space: nowrap;
-			}
-
-			.axis-btn:hover {
-				color: var(--text-strong);
-			}
-
-			.axis-btn[aria-pressed="true"] {
-				background: var(--surface);
-				color: var(--text-strong);
-				box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-			}
-
-			.kpi-strip {
-				display: grid;
-				grid-template-columns: repeat(3, minmax(0, 1fr));
-				gap: 8px;
-				margin-bottom: 16px;
-			}
-
-			.kpi {
-				background: var(--bg);
-				border: 1px solid var(--border);
-				border-radius: 6px;
-				padding: 9px 11px;
-			}
-
-			.kpi-val {
-				font-family: var(--mono);
-				font-size: 1.02rem;
-				font-weight: 600;
-				color: var(--text-strong);
-				letter-spacing: -0.02em;
-				line-height: 1.25;
-			}
-
-			.kpi-val.accent {
-				color: var(--accent-ink);
-			}
-
-			.kpi-lbl {
-				font-size: 0.72rem;
-				color: var(--text-muted);
-				margin-top: 2px;
-				line-height: 1.3;
-			}
-
-			.chart-meta {
-				display: flex;
-				align-items: baseline;
-				justify-content: space-between;
-				gap: 8px;
-				margin-bottom: 10px;
-				font-size: 0.76rem;
-				color: var(--text-muted);
-			}
-
-			.chart-direction {
-				font-family: var(--mono);
-				font-size: 0.7rem;
-				color: var(--text-muted);
-				white-space: nowrap;
-			}
-
-			.bars {
-				display: flex;
-				flex-direction: column;
-				gap: 11px;
-			}
-
-			.bar-row {
-				display: grid;
-				grid-template-columns: 174px minmax(0, 1fr) 82px;
-				align-items: center;
-				gap: 12px;
-			}
-
-			.bar-label {
-				display: flex;
-				flex-direction: column;
-				min-width: 0;
-			}
-
-			.bar-name {
-				font-size: 0.82rem;
-				font-weight: 500;
-				color: var(--text-strong);
-				white-space: nowrap;
-				overflow: hidden;
-				text-overflow: ellipsis;
-			}
-
-			.bar-row.is-world .bar-name {
-				font-weight: 600;
-			}
-
-			.bar-sub {
-				font-family: var(--mono);
-				font-size: 0.65rem;
-				color: var(--text-muted);
-				line-height: 1.3;
-				white-space: nowrap;
-			}
-
-			.bar-track {
-				position: relative;
-				height: 22px;
-				background: var(--bg);
-				border: 1px solid #ece9e2;
-				border-radius: 4px;
-				overflow: hidden;
-			}
-
-			.bar-fill {
-				height: 100%;
-				border-radius: 3px;
-				background: var(--bar-other);
-				transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
-			}
-
-			.bar-row.is-world .bar-fill {
-				background: var(--accent);
-			}
-
-			.bar-val {
-				font-family: var(--mono);
-				font-size: 0.79rem;
-				font-weight: 500;
-				color: var(--text-strong);
-				text-align: right;
-				font-variant-numeric: tabular-nums;
-				white-space: nowrap;
-			}
-
-			.bar-row.is-world .bar-val {
-				color: var(--accent-ink);
-				font-weight: 600;
-			}
-
-			.bar-delta {
-				display: block;
-				font-size: 0.66rem;
-				font-weight: 400;
-				color: var(--text-muted);
-			}
-
-			.figure-divider {
-				height: 1px;
-				background: var(--border);
-				margin: 16px 0 12px;
-			}
-
-			.subset-row {
-				display: flex;
-				flex-wrap: wrap;
-				align-items: center;
-				justify-content: space-between;
-				gap: 8px;
-				font-size: 0.78rem;
-				color: var(--text-muted);
-				background: var(--bg);
-				border: 1px solid var(--border);
-				border-radius: 6px;
-				padding: 8px 11px;
-				margin-bottom: 12px;
-			}
-
-			.subset-row strong {
-				font-size: 0.78rem;
-			}
-
-			.subset-pills {
-				display: flex;
-				flex-wrap: wrap;
-				gap: 6px;
-				font-family: var(--mono);
-				font-size: 0.71rem;
-			}
-
-			.pill {
-				background: var(--surface);
-				border: 1px solid var(--border);
-				border-radius: 4px;
-				padding: 2px 6px;
-				color: var(--text);
-			}
-
-			.pill.accent {
-				background: var(--accent-soft);
-				border-color: #ebc9bc;
-				color: var(--accent-ink);
-				font-weight: 500;
-			}
-
-			details.task-breakdown {
-				margin-top: 2px;
-			}
-
-			details.task-breakdown summary {
-				list-style: none;
-				cursor: pointer;
-				display: flex;
-				align-items: center;
-				justify-content: space-between;
-				font-size: 0.78rem;
-				font-weight: 500;
-				color: var(--text-muted);
-				padding: 4px 0;
-				user-select: none;
-			}
-
-			details.task-breakdown summary::-webkit-details-marker {
-				display: none;
-			}
-
-			details.task-breakdown summary:hover {
-				color: var(--text-strong);
-			}
-
-			details.task-breakdown summary .chev {
-				font-family: var(--mono);
-				font-size: 0.78rem;
-				transition: transform 0.18s ease;
-			}
-
-			details.task-breakdown[open] summary .chev {
-				transform: rotate(90deg);
-			}
-
-			.table-scroll {
-				overflow-x: auto;
-				-webkit-overflow-scrolling: touch;
-				margin-top: 8px;
-			}
-
-			table.bench-table {
-				width: 100%;
-				border-collapse: collapse;
-				font-size: 0.76rem;
-				margin: 0;
-				min-width: 420px;
-				font-variant-numeric: tabular-nums;
-			}
-
-			table.bench-table th {
-				text-align: left;
-				font-family: var(--mono);
-				font-size: 0.67rem;
-				font-weight: 500;
-				text-transform: uppercase;
-				letter-spacing: 0.04em;
-				color: var(--text-muted);
-				padding: 6px 6px;
-				border-bottom: 1px solid var(--border-strong);
-				white-space: nowrap;
-			}
-
-			table.bench-table th.num,
-			table.bench-table td.num {
-				text-align: right;
-				font-family: var(--mono);
-			}
-
-			table.bench-table td {
-				padding: 6px 6px;
-				border-bottom: 1px solid #efede7;
-				white-space: nowrap;
-			}
-
-			table.bench-table td:first-child {
-				padding-right: 8px;
-				font-family: var(--mono);
-				font-weight: 500;
-				color: var(--text-strong);
-			}
-
-			table.bench-table tr:last-child td {
-				border-bottom: 0;
-			}
-
-			table.bench-table td.win {
-				color: var(--accent-ink);
-				font-weight: 600;
-			}
-
-			table.bench-table td.miss {
-				color: #a64942;
-			}
-
-			.figure-caption {
-				margin-top: 12px;
-				font-size: 0.75rem;
-				line-height: 1.55;
-				color: var(--text-muted);
-			}
-
-			/* Commands table */
-			table.cmd-table {
+			table {
 				width: 100%;
 				border-collapse: collapse;
 				margin: 6px 0 12px;
-				font-size: 0.84rem;
+				font-size: 0.83rem;
 			}
 
-			table.cmd-table td {
-				padding: 6px 0;
+			td {
+				padding: 5px 0;
 				border-bottom: 1px solid #e9e7e0;
 				vertical-align: top;
 			}
 
-			table.cmd-table td:first-child {
+			td:first-child {
 				width: 44%;
 				padding-right: 12px;
 				white-space: nowrap;
 			}
 
 			.muted {
-				color: var(--text-muted);
-				font-size: 0.83rem;
+				color: #777;
+				font-size: 0.82rem;
 			}
 
 			@media (max-width: 600px) {
 				body {
-					padding: 8px 16px 52px;
-					font-size: 0.91rem;
+					padding: 0 16px 52px;
+					font-size: 0.93rem;
 				}
 				h1 {
-					font-size: 1.45rem;
-					margin-top: 28px;
+					font-size: 1.4rem;
+					margin-top: 32px;
 				}
-				.figure {
-					padding: 14px 14px 13px;
+				.plot-card {
+					padding: 12px 10px 10px;
 				}
-				.figure-head {
-					flex-direction: column;
-					align-items: stretch;
-					gap: 10px;
-				}
-				.axis-toggle {
-					display: grid;
-					grid-template-columns: repeat(3, 1fr);
+				.seg-group {
 					width: 100%;
 				}
-				.axis-btn {
+				.seg-btn {
+					flex: 1;
 					text-align: center;
 					padding: 6px 6px;
 				}
-				.kpi-strip {
-					grid-template-columns: repeat(3, minmax(0, 1fr));
-					gap: 6px;
+				.inspector {
+					padding: 9px 10px;
+					gap: 8px;
 				}
-				.kpi {
-					padding: 8px 8px;
+				.insp-stats {
+					gap: 10px;
+					width: 100%;
 				}
-				.kpi-val {
-					font-size: 0.92rem;
-				}
-				.kpi-lbl {
-					font-size: 0.67rem;
-				}
-				.chart-meta {
-					flex-wrap: wrap;
-					gap: 4px;
-				}
-				.bar-row {
-					grid-template-columns: minmax(0, 1fr) auto;
-					grid-template-areas:
-						"label val"
-						"track track";
-					gap: 5px 8px;
-				}
-				.bar-label {
-					grid-area: label;
-				}
-				.bar-val {
-					grid-area: val;
-				}
-				.bar-track {
-					grid-area: track;
-					height: 16px;
-				}
-				.bar-delta {
-					display: inline;
-					margin-left: 5px;
-				}
-				table.cmd-table td:first-child {
-					width: 48%;
+				td:first-child {
 					white-space: normal;
-				}
-				.code-block pre {
-					font-size: 0.74rem;
 				}
 			}
 		</style>
@@ -728,89 +611,45 @@
 			<footer>Devin</footer>
 		</blockquote>
 
-		<h2>Benchmarks</h2>
-		<p>
-			Measured head-to-head on the 10-task desktop &amp; web
-			<a class="inline" href="https://github.com/cua-ai/cua-driver-bench"
-				>CUA Driver Bench</a
-			>
-			suite (GTK3, LibreOffice Calc, Electron, and Chromium) with the same model
-			(Claude Haiku 5.5, low thinking). World finishes every task at a fraction
-			of the cost and wall-clock time.
-		</p>
-
-		<div class="figure" id="bench-figure">
-			<div class="figure-head">
-				<div class="figure-title-wrap">
-					<div class="figure-eyebrow">Figure 1 &middot; 10-Task Desktop + Web Suite</div>
-					<div class="figure-title" id="chart-title">Total API cost across 10 tasks</div>
-				</div>
-				<div class="axis-toggle" role="group" aria-label="Benchmark metric">
-					<button class="axis-btn" data-metric="cost" aria-pressed="true">Cost</button>
-					<button class="axis-btn" data-metric="latency" aria-pressed="false">Latency</button>
-					<button class="axis-btn" data-metric="accuracy" aria-pressed="false">Accuracy</button>
+		<section class="plot-section" aria-labelledby="bench-heading">
+			<div class="plot-head">
+				<h2 id="bench-heading">Benchmarks</h2>
+				<div class="seg-group" role="group" aria-label="X-axis metric">
+					<button class="seg-btn" data-axis="cost" aria-pressed="true">Cost</button>
+					<button class="seg-btn" data-axis="latency" aria-pressed="false">Latency</button>
+					<button class="seg-btn" data-axis="calls" aria-pressed="false">Tool calls</button>
 				</div>
 			</div>
 
-			<div class="kpi-strip">
-				<div class="kpi">
-					<div class="kpi-val accent">10 / 10</div>
-					<div class="kpi-lbl">100% score &middot; 0 tool errors</div>
+			<div class="plot-card">
+				<p class="plot-sub" id="plot-summary"></p>
+
+				<div class="plot-stage">
+					<svg
+						id="bench-svg"
+						class="plot-svg"
+						viewBox="0 0 600 280"
+						role="img"
+						aria-label="Accuracy vs Cost, Latency, and Tool calls on CUA Driver Bench (linear scale)"
+					></svg>
 				</div>
-				<div class="kpi">
-					<div class="kpi-val accent">6.6&times; less</div>
-					<div class="kpi-lbl">$0.06 vs $0.39 (CUL)</div>
-				</div>
-				<div class="kpi">
-					<div class="kpi-val">354 s</div>
-					<div class="kpi-lbl">19% faster &middot; 1.9&times; fewer calls</div>
-				</div>
-			</div>
 
-			<div class="chart-meta">
-				<span id="chart-subtitle">USD spent across all 10 tasks (Haiku 5.5 low)</span>
-				<span class="chart-direction" id="chart-dir">Lower is better &larr;</span>
-			</div>
+				<div class="inspector is-world" id="inspector" aria-live="polite"></div>
 
-			<div class="bars" id="bench-bars"></div>
-
-			<div class="figure-divider"></div>
-
-			<div class="subset-row">
-				<span><strong>Web-only</strong> (2 Chrome tasks)</span>
-				<div class="subset-pills">
-					<span class="pill accent">World 2/2 &middot; $0.0049 &middot; 17 calls</span>
-					<span class="pill">agent-browser 2/2 &middot; $0.0051 &middot; 28 calls</span>
+				<div class="plot-foot">
+					<div class="legend-pills" id="legend-pills"></div>
+					<span>Hover or click a point</span>
 				</div>
 			</div>
 
-			<details class="task-breakdown">
-				<summary>
-					<span>Per-task breakdown (10 tasks)</span>
-					<span class="chev">&rsaquo;</span>
-				</summary>
-				<div class="table-scroll">
-					<table class="bench-table">
-						<thead>
-							<tr>
-								<th>Task</th>
-								<th class="num">World</th>
-								<th class="num">CUL</th>
-								<th class="num">cua-driver</th>
-							</tr>
-						</thead>
-						<tbody id="task-tbody"></tbody>
-					</table>
-				</div>
-			</details>
-
-			<p class="figure-caption">
-				All drivers evaluated via MCP on identical headless Linux X11 environments
-				using <code>claude-haiku-5.5</code> (low thinking). World ships as a single
-				6.3 MB static binary exposing 5 MCP tools (vs. 21 for
-				<code>computer-use-linux</code> and 66 for <code>cua-driver</code>).
+			<p class="plot-note">
+				10 public <a class="inline" href="https://github.com/trycua/cua/tree/main/libs/cua-driver-bench">CUA Driver Bench</a>
+				tasks on Linux X11 (precision UI, interruptions, web forms, multi-app Calc/Electron) with identical prompts and model
+				(<code>claude-haiku-5.5</code>, low thinking). Linear axes; top-left is better.
+				On the 2 web-form tasks alone, World matches <code>agent-browser</code> (both 2/2; $0.0049 vs $0.0051).
+				On our invoice-form head-to-head against <code>agent-desktop</code>, World passes at 4.7&times; lower cost on Haiku 5.5 ($0.0029 vs $0.0135) and 3.4&times; lower cost on Opus 5.5 ($0.095 vs $0.325).
 			</p>
-		</div>
+		</section>
 
 		<h2>Install</h2>
 		<p>
@@ -867,7 +706,7 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 			</li>
 			<li>
 				<strong>Plugs into your favorite agent.</strong> Run
-				<code>world mcp</code> to connect Devin, Claude Code, Codex, or Cursor
+				<code>world mcp</code> to connect Devin, Claude Code, Codex, or Grok Build
 				in seconds.
 			</li>
 			<li>
@@ -878,7 +717,7 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 		</ul>
 
 		<h2>Commands</h2>
-		<table class="cmd-table">
+		<table>
 			<tr>
 				<td><code>world status</code></td>
 				<td>Active window, screen size, open apps, and permissions</td>
@@ -944,7 +783,7 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 		<h2>Use with AI agents</h2>
 		<p class="muted">
 			Run <code>world mcp</code> to connect Devin, Claude Code, Codex, or
-			Cursor. Every command supports <code>--json</code> and
+			Grok Build. Every command supports <code>--json</code> and
 			<code>-S &lt;host&gt;</code> to pick a machine, and
 			<code>world skill</code> prints a ready-to-use prompt. Using
 			<a class="inline" href="https://pi.dev">Pi</a>? Add
@@ -976,152 +815,530 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 				});
 			}
 
-			const DRIVERS = [
+			// ── Linear-scale interactive frontier plot (Earth ocean-blue + landmass green) ──
+			const POINTS = [
 				{
 					id: "world",
 					name: "World",
-					sub: "5 tools · 107 calls · 0 err",
+					sub: "v0.2.3+ · 5 MCP tools · Haiku 5.5",
+					scope: "10/10 passed",
+					accuracy: 100.0,
 					cost: 0.0598,
 					latency: 353.5,
-					accuracy: 100.0,
-					pass: "10/10",
+					calls: 107,
+					errors: 0,
+					color: "#1d6fa5",
 					isWorld: true,
+					labelPos: { cost: [14, -4], latency: [-14, -12], calls: [14, -4] },
+				},
+				{
+					id: "world-v021",
+					name: "World v0.2.1",
+					sub: "baseline · 5 MCP tools · Haiku 5.5",
+					scope: "9/10 passed",
+					accuracy: 97.5,
+					cost: 0.0462,
+					latency: 311.8,
+					calls: 112,
+					errors: 1,
+					color: "#2d8a68",
+					isWorld: false,
+					muted: true,
+					labelPos: { cost: [14, 15], latency: [-14, 15], calls: [14, 15] },
 				},
 				{
 					id: "cul",
 					name: "computer-use-linux",
-					sub: "21 tools · 208 calls · 9 err",
+					sub: "21 MCP tools · Haiku 5.5",
+					scope: "10/10 passed",
+					accuracy: 100.0,
 					cost: 0.3923,
 					latency: 436.3,
-					accuracy: 100.0,
-					pass: "10/10",
+					calls: 208,
+					errors: 9,
+					color: "#68737d",
 					isWorld: false,
+					labelPos: { cost: [-12, -12], latency: [12, -12], calls: [-12, -12] },
 				},
 				{
 					id: "cua",
 					name: "cua-driver",
-					sub: "66 tools · 175 calls · 58 err",
+					sub: "66 MCP tools · Haiku 5.5",
+					scope: "8/10 passed",
+					accuracy: 88.5,
 					cost: 0.2429,
 					latency: 536.6,
-					accuracy: 88.5,
-					pass: "8/10",
+					calls: 175,
+					errors: 58,
+					color: "#9a8f80",
 					isWorld: false,
+					labelPos: { cost: [12, 3], latency: [-12, 3], calls: [-12, 3] },
 				},
 			];
 
-			const TASKS = [
-				{ id: "MB-09",   w: [1.00, 14.1, 0.0023], l: [1.00, 12.4, 0.0091], c: [1.00, 19.4, 0.0023] },
-				{ id: "MB-10",   w: [1.00,  5.4, 0.0006], l: [1.00,  5.3, 0.0021], c: [1.00, 14.4, 0.0020] },
-				{ id: "MB-11",   w: [1.00,  7.1, 0.0010], l: [1.00, 25.5, 0.0086], c: [1.00, 18.4, 0.0023] },
-				{ id: "IR-01",   w: [1.00, 17.0, 0.0025], l: [1.00, 16.9, 0.0074], c: [1.00, 17.4, 0.0025] },
-				{ id: "IR-02",   w: [1.00, 10.6, 0.0016], l: [1.00,  9.7, 0.0047], c: [1.00, 18.6, 0.0024] },
-				{ id: "IR-03",   w: [1.00, 29.8, 0.0058], l: [1.00, 29.6, 0.0138], c: [1.00, 31.0, 0.0057] },
-				{ id: "IR-04",   w: [1.00, 13.7, 0.0027], l: [1.00, 10.3, 0.0052], c: [1.00, 30.4, 0.0049] },
-				{ id: "WEB-01",  w: [1.00, 30.6, 0.0023], l: [1.00, 44.8, 0.0065], c: [1.00, 45.6, 0.0061] },
-				{ id: "WEB-02",  w: [1.00, 36.3, 0.0025], l: [1.00, 45.5, 0.0090], c: [0.00, 27.0, 0.0036] },
-				{ id: "CDB-G02", w: [1.00,188.9, 0.0385], l: [1.00,236.2, 0.3259], c: [0.85,314.3, 0.2111] },
-			];
-
-			const METRICS = {
+			const AXES = {
 				cost: {
-					title: "Total API cost across 10 tasks",
-					subtitle: "USD spent across all 10 tasks (Haiku 5.5 low)",
-					dir: "Lower is better ←",
-					max: 0.42,
-					fmt: (d) => "$" + d.cost.toFixed(3),
-					delta: (d) => (d.isWorld ? "baseline" : (d.cost / DRIVERS[0].cost).toFixed(1) + "×"),
-					val: (d) => d.cost,
-					cell: (arr) => (arr[0] < 1 ? "FAIL · " : "") + "$" + arr[2].toFixed(4),
-					best: (t) => Math.min(t.w[2], t.l[2], t.c[2]),
-					metricVal: (arr) => arr[2],
+					label: "Total LLM cost across 10 tasks (USD, linear)",
+					min: 0,
+					max: 0.44,
+					ticks: [0, 0.1, 0.2, 0.3, 0.4],
+					fmtTick: (v) => (v === 0 ? "$0" : "$" + v.toFixed(2)),
+					fmtVal: (p) => "$" + p.cost.toFixed(3),
+					fmtPill: (p) => "$" + p.cost.toFixed(3),
+					getX: (p) => p.cost,
+					summary:
+						"<strong>World</strong> hits <strong>100%</strong> across all 10 tasks for <strong>$0.060</strong> total &mdash; <strong>6.6&times; cheaper</strong> than computer-use-linux ($0.392) and <strong>4.1&times; cheaper</strong> than cua-driver ($0.243).",
 				},
 				latency: {
-					title: "Total wall-clock time across 10 tasks",
-					subtitle: "Seconds elapsed end-to-end (lower = faster completion)",
-					dir: "Lower is better ←",
-					max: 560,
-					fmt: (d) => Math.round(d.latency) + " s",
-					delta: (d) =>
-						d.isWorld
-							? "fastest"
-							: "+" + Math.round(((d.latency - DRIVERS[0].latency) / DRIVERS[0].latency) * 100) + "%",
-					val: (d) => d.latency,
-					cell: (arr) => (arr[0] < 1 ? "FAIL · " : "") + arr[1].toFixed(1) + "s",
-					best: (t) => Math.min(t.w[1], t.l[1], t.c[1]),
-					metricVal: (arr) => arr[1],
+					label: "Total wall time across 10 tasks (seconds, linear)",
+					min: 0,
+					max: 600,
+					ticks: [0, 150, 300, 450, 600],
+					fmtTick: (v) => v + "s",
+					fmtVal: (p) => Math.round(p.latency) + "s",
+					fmtPill: (p) => Math.round(p.latency) + "s",
+					getX: (p) => p.latency,
+					summary:
+						"<strong>World</strong> finishes all 10 tasks in <strong>353 s</strong> at 100% accuracy &mdash; <strong>1.23&times; faster</strong> than computer-use-linux (436 s) and <strong>1.52&times; faster</strong> than cua-driver (537 s).",
 				},
-				accuracy: {
-					title: "Mean benchmark score across 10 tasks",
-					subtitle: "Official task verifier score (pass count shown below)",
-					dir: "Higher is better →",
-					max: 100,
-					fmt: (d) => d.accuracy.toFixed(1) + "%",
-					delta: (d) => d.pass + " pass",
-					val: (d) => d.accuracy,
-					cell: (arr) => Math.round(arr[0] * 100) + "%",
-					best: (t) => Math.max(t.w[0], t.l[0], t.c[0]),
-					metricVal: (arr) => arr[0],
+				calls: {
+					label: "Total MCP tool calls across 10 tasks (linear)",
+					min: 0,
+					max: 240,
+					ticks: [0, 60, 120, 180, 240],
+					fmtTick: (v) => String(v),
+					fmtVal: (p) => p.calls + " calls",
+					fmtPill: (p) => String(p.calls),
+					getX: (p) => p.calls,
+					summary:
+						"<strong>World</strong> solves all 10 tasks in <strong>107 tool calls</strong> with <strong>0 errors</strong> &mdash; nearly half the calls of computer-use-linux (208 calls, 9 errors) vs cua-driver (175 calls, 58 errors).",
 				},
 			};
 
-			const barsEl = document.getElementById("bench-bars");
-			const titleEl = document.getElementById("chart-title");
-			const subEl = document.getElementById("chart-subtitle");
-			const dirEl = document.getElementById("chart-dir");
-			const tbodyEl = document.getElementById("task-tbody");
-			const buttons = document.querySelectorAll(".axis-btn");
+			const SVG_NS = "http://www.w3.org/2000/svg";
+			const W = 600;
+			const H = 280;
+			const PAD = { top: 26, right: 26, bottom: 46, left: 52 };
+			const PW = W - PAD.left - PAD.right;
+			const PH = H - PAD.top - PAD.bottom;
+			const Y_MIN = 80;
+			const Y_MAX = 102;
+			const Y_TICKS = [80, 85, 90, 95, 100];
 
-			function render(metricKey) {
-				const cfg = METRICS[metricKey];
-				titleEl.textContent = cfg.title;
-				subEl.textContent = cfg.subtitle;
-				dirEl.textContent = cfg.dir;
+			let currentAxis = "cost";
+			let pinnedId = "world";
+			let hoverId = null;
+			const animPos = {};
+			let animFrame = null;
 
-				for (const b of buttons) {
-					b.setAttribute("aria-pressed", String(b.dataset.metric === metricKey));
+			const svg = document.getElementById("bench-svg");
+			const summaryEl = document.getElementById("plot-summary");
+			const inspectorEl = document.getElementById("inspector");
+			const legendEl = document.getElementById("legend-pills");
+
+			function el(tag, attrs, parent) {
+				const node = document.createElementNS(SVG_NS, tag);
+				if (attrs) {
+					for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+				}
+				if (parent) parent.appendChild(node);
+				return node;
+			}
+
+			function xScale(val, axis) {
+				const a = AXES[axis];
+				return PAD.left + ((val - a.min) / (a.max - a.min)) * PW;
+			}
+
+			function yScale(acc) {
+				return PAD.top + ((Y_MAX - acc) / (Y_MAX - Y_MIN)) * PH;
+			}
+
+			// Gradient for top-left ideal region (Earth ocean-blue tint)
+			const defs = el("defs", {}, svg);
+			const grad = el("linearGradient", { id: "idealGrad", x1: "0%", y1: "0%", x2: "100%", y2: "100%" }, defs);
+			el("stop", { offset: "0%", "stop-color": "#1d6fa5", "stop-opacity": "0.11" }, grad);
+			el("stop", { offset: "100%", "stop-color": "#2d8a68", "stop-opacity": "0.0" }, grad);
+
+			el("rect", {
+				class: "ideal-zone",
+				x: PAD.left,
+				y: PAD.top,
+				width: PW * 0.38,
+				height: PH * 0.42,
+				rx: 4,
+			}, svg);
+			const idealTxt = el("text", { class: "ideal-label", x: PAD.left + 8, y: PAD.top + 14 }, svg);
+			idealTxt.textContent = "Ideal (higher score, lower x)";
+
+			const gridLayer = el("g", {}, svg);
+			const axisLayer = el("g", {}, svg);
+			const xTitleEl = el("text", {
+				class: "axis-title",
+				x: PAD.left + PW / 2,
+				y: H - 8,
+				"text-anchor": "middle",
+			}, svg);
+			const yTitleEl = el("text", {
+				class: "axis-title",
+				x: 14,
+				y: PAD.top + PH / 2,
+				"text-anchor": "middle",
+				transform: "rotate(-90 14 " + (PAD.top + PH / 2) + ")",
+			}, svg);
+			yTitleEl.textContent = "Mean score (%)";
+
+			// Static Y gridlines & ticks
+			for (const yt of Y_TICKS) {
+				const y = yScale(yt);
+				el("line", { class: "grid-line", x1: PAD.left, y1: y, x2: PAD.left + PW, y2: y }, svg);
+				const t = el("text", {
+					class: "tick-label",
+					x: PAD.left - 8,
+					y: y + 3.5,
+					"text-anchor": "end",
+				}, svg);
+				t.textContent = yt + "%";
+			}
+			el("line", { class: "axis-line", x1: PAD.left, y1: PAD.top, x2: PAD.left, y2: PAD.top + PH }, svg);
+			el("line", { class: "axis-line", x1: PAD.left, y1: PAD.top + PH, x2: PAD.left + PW, y2: PAD.top + PH }, svg);
+
+			// Live crosshair + axis readout pills (Liveline-inspired tactile feedback)
+			const crossX = el("line", { class: "crosshair", y1: PAD.top, y2: PAD.top + PH }, svg);
+			const crossY = el("line", { class: "crosshair", x1: PAD.left, x2: PAD.left + PW }, svg);
+
+			const xPillG = el("g", {}, svg);
+			const xPillRect = el("rect", { class: "axis-pill-bg", height: 16, y: PAD.top + PH + 3 }, xPillG);
+			const xPillTxt = el("text", { class: "axis-pill-txt", y: PAD.top + PH + 14, "text-anchor": "middle" }, xPillG);
+
+			const yPillG = el("g", {}, svg);
+			const yPillRect = el("rect", { class: "axis-pill-bg", x: 6, width: PAD.left - 11, height: 16 }, yPillG);
+			const yPillTxt = el("text", { class: "axis-pill-txt", x: 6 + (PAD.left - 11) / 2, "text-anchor": "middle" }, yPillG);
+
+			// Subtle dashed connector from World v0.2.1 -> World
+			const trajLine = el("line", {
+				stroke: "#1d6fa5",
+				"stroke-width": "1.25",
+				"stroke-dasharray": "3 3",
+				opacity: "0.45",
+			}, svg);
+
+			// Render point nodes
+			const pointNodes = {};
+			for (const p of POINTS) {
+				const g = el("g", {
+					class: "pt-group",
+					tabindex: "0",
+					role: "button",
+					"aria-label": p.name + ": " + p.accuracy + "% score",
+				}, svg);
+
+				const halo = el("circle", {
+					class: "pt-halo",
+					r: p.isWorld ? 14 : 0,
+					fill: p.color,
+					opacity: p.isWorld ? 0.14 : 0,
+				}, g);
+
+				const dot = el("circle", {
+					class: "pt-dot",
+					r: p.isWorld ? 7 : p.muted ? 4.8 : 5.6,
+					fill: p.color,
+					stroke: "#fbfaf7",
+					"stroke-width": 1.8,
+				}, g);
+
+				el("circle", { r: 20, fill: "transparent" }, g);
+
+				const nameEl = el("text", {
+					class: "pt-name" + (p.isWorld ? " is-world" : ""),
+				}, g);
+				nameEl.textContent = p.name;
+
+				const valEl = el("text", {
+					class: "pt-val" + (p.isWorld ? " is-world" : ""),
+				}, g);
+
+				g.addEventListener("mouseenter", () => {
+					hoverId = p.id;
+					refreshActiveState();
+				});
+				g.addEventListener("mouseleave", () => {
+					hoverId = null;
+					refreshActiveState();
+				});
+				g.addEventListener("focus", () => {
+					hoverId = p.id;
+					refreshActiveState();
+				});
+				g.addEventListener("blur", () => {
+					hoverId = null;
+					refreshActiveState();
+				});
+				g.addEventListener("click", (e) => {
+					e.stopPropagation();
+					pinnedId = p.id;
+					refreshActiveState();
+				});
+				g.addEventListener("keydown", (e) => {
+					if (e.key === "Enter" || e.key === " ") {
+						e.preventDefault();
+						pinnedId = p.id;
+						refreshActiveState();
+					}
+				});
+
+				pointNodes[p.id] = { g, halo, dot, nameEl, valEl };
+				animPos[p.id] = {
+					x: xScale(AXES[currentAxis].getX(p), currentAxis),
+					y: yScale(p.accuracy),
+				};
+			}
+
+			// Magnetic hover / tap anywhere on the plot snaps to the nearest point
+			function nearestPoint(clientX, clientY) {
+				const rect = svg.getBoundingClientRect();
+				const sx = ((clientX - rect.left) / rect.width) * W;
+				const sy = ((clientY - rect.top) / rect.height) * H;
+				let best = null;
+				let bestD = Infinity;
+				for (const p of POINTS) {
+					const pos = animPos[p.id];
+					const d = Math.hypot(sx - pos.x, sy - pos.y);
+					if (d < bestD) {
+						bestD = d;
+						best = p;
+					}
+				}
+				return bestD < 130 ? best : null;
+			}
+
+			svg.addEventListener("pointermove", (e) => {
+				if (e.pointerType === "touch") return;
+				const near = nearestPoint(e.clientX, e.clientY);
+				const next = near ? near.id : null;
+				if (next !== hoverId) {
+					hoverId = next;
+					refreshActiveState();
+				}
+			});
+			svg.addEventListener("pointerleave", () => {
+				if (hoverId !== null) {
+					hoverId = null;
+					refreshActiveState();
+				}
+			});
+			svg.addEventListener("click", (e) => {
+				const near = nearestPoint(e.clientX, e.clientY);
+				if (near) {
+					pinnedId = near.id;
+					refreshActiveState();
+				}
+			});
+
+			// Legend pills
+			for (const p of POINTS) {
+				const btn = document.createElement("button");
+				btn.className = "legend-btn";
+				btn.dataset.id = p.id;
+				const dot = document.createElement("span");
+				dot.className = "legend-dot";
+				dot.style.background = p.color;
+				btn.appendChild(dot);
+				btn.appendChild(document.createTextNode(p.name));
+				btn.addEventListener("mouseenter", () => {
+					hoverId = p.id;
+					refreshActiveState();
+				});
+				btn.addEventListener("mouseleave", () => {
+					hoverId = null;
+					refreshActiveState();
+				});
+				btn.addEventListener("click", () => {
+					pinnedId = p.id;
+					refreshActiveState();
+				});
+				legendEl.appendChild(btn);
+			}
+
+			function renderAxisGrid(axis) {
+				gridLayer.innerHTML = "";
+				axisLayer.innerHTML = "";
+				const a = AXES[axis];
+				for (const xt of a.ticks) {
+					const x = xScale(xt, axis);
+					if (xt > a.min) {
+						el("line", { class: "grid-line", x1: x, y1: PAD.top, x2: x, y2: PAD.top + PH }, gridLayer);
+					}
+					const t = el("text", {
+						class: "tick-label",
+						x: x,
+						y: PAD.top + PH + 16,
+						"text-anchor": "middle",
+					}, axisLayer);
+					t.textContent = a.fmtTick(xt);
+				}
+				xTitleEl.textContent = a.label;
+				summaryEl.innerHTML = a.summary;
+			}
+
+			function placePoints() {
+				const a = AXES[currentAxis];
+				for (const p of POINTS) {
+					const pos = animPos[p.id];
+					const n = pointNodes[p.id];
+					n.g.setAttribute("transform", "translate(" + pos.x.toFixed(1) + ", " + pos.y.toFixed(1) + ")");
+
+					const lp = p.labelPos[currentAxis];
+					const dx = lp[0];
+					const dy = lp[1];
+					const anchor = dx < 0 ? "end" : "start";
+					n.nameEl.setAttribute("x", dx);
+					n.nameEl.setAttribute("y", dy);
+					n.nameEl.setAttribute("text-anchor", anchor);
+
+					n.valEl.setAttribute("x", dx);
+					n.valEl.setAttribute("y", dy + 12);
+					n.valEl.setAttribute("text-anchor", anchor);
+					const accStr = p.accuracy % 1 === 0 ? p.accuracy.toFixed(0) : p.accuracy.toFixed(1);
+					n.valEl.textContent = accStr + "% · " + a.fmtVal(p);
 				}
 
-				barsEl.innerHTML = DRIVERS.map((d) => {
-					const pct = Math.max(4, Math.min(100, (cfg.val(d) / cfg.max) * 100));
-					return (
-						'<div class="bar-row ' + (d.isWorld ? "is-world" : "") + '">' +
-							'<div class="bar-label">' +
-								'<span class="bar-name">' + d.name + '</span>' +
-								'<span class="bar-sub">' + d.sub + '</span>' +
-							'</div>' +
-							'<div class="bar-track">' +
-								'<div class="bar-fill" style="width: ' + pct.toFixed(1) + '%"></div>' +
-							'</div>' +
-							'<div class="bar-val">' +
-								cfg.fmt(d) + '<span class="bar-delta">' + cfg.delta(d) + '</span>' +
-							'</div>' +
-						'</div>'
-					);
-				}).join("");
+				const w0 = animPos["world-v021"];
+				const w1 = animPos["world"];
+				trajLine.setAttribute("x1", w0.x.toFixed(1));
+				trajLine.setAttribute("y1", w0.y.toFixed(1));
+				trajLine.setAttribute("x2", w1.x.toFixed(1));
+				trajLine.setAttribute("y2", w1.y.toFixed(1));
 
-				tbodyEl.innerHTML = TASKS.map((t) => {
-					const best = cfg.best(t);
-					const cls = (arr) => {
-						if (arr[0] < 1) return "num miss";
-						const v = cfg.metricVal(arr);
-						return Math.abs(v - best) < 1e-6 ? "num win" : "num";
+				updateCrosshair();
+			}
+
+			function updateCrosshair() {
+				const activeId = hoverId || pinnedId;
+				const p = POINTS.find((pt) => pt.id === activeId) || POINTS[0];
+				const pos = animPos[p.id];
+				const a = AXES[currentAxis];
+
+				crossX.setAttribute("x1", pos.x.toFixed(1));
+				crossX.setAttribute("x2", pos.x.toFixed(1));
+				crossY.setAttribute("y1", pos.y.toFixed(1));
+				crossY.setAttribute("y2", pos.y.toFixed(1));
+				crossX.setAttribute("stroke", p.color);
+				crossY.setAttribute("stroke", p.color);
+
+				const xLabel = a.fmtPill(p);
+				const xw = Math.max(36, xLabel.length * 6.5 + 10);
+				const cx = Math.min(PAD.left + PW - xw / 2, Math.max(PAD.left + xw / 2, pos.x));
+				xPillRect.setAttribute("x", (cx - xw / 2).toFixed(1));
+				xPillRect.setAttribute("width", xw.toFixed(1));
+				xPillRect.setAttribute("fill", p.color);
+				xPillTxt.setAttribute("x", cx.toFixed(1));
+				xPillTxt.textContent = xLabel;
+
+				const yLabel = (p.accuracy % 1 === 0 ? p.accuracy.toFixed(0) : p.accuracy.toFixed(1)) + "%";
+				yPillRect.setAttribute("y", (pos.y - 8).toFixed(1));
+				yPillRect.setAttribute("fill", p.color);
+				yPillTxt.setAttribute("y", (pos.y + 3).toFixed(1));
+				yPillTxt.textContent = yLabel;
+			}
+
+			function refreshActiveState() {
+				const activeId = hoverId || pinnedId;
+				const p = POINTS.find((pt) => pt.id === activeId) || POINTS[0];
+
+				for (const pt of POINTS) {
+					const n = pointNodes[pt.id];
+					const isAct = pt.id === activeId;
+					n.halo.setAttribute("r", isAct ? (pt.isWorld ? 16 : 13) : pt.isWorld ? 12 : 0);
+					n.halo.setAttribute("opacity", isAct ? 0.2 : pt.isWorld ? 0.11 : 0);
+					n.dot.setAttribute("r", isAct ? (pt.isWorld ? 8 : 6.8) : pt.isWorld ? 7 : pt.muted ? 4.8 : 5.6);
+					n.g.style.opacity = hoverId && !isAct ? "0.52" : "1";
+				}
+
+				for (const btn of legendEl.querySelectorAll(".legend-btn")) {
+					btn.classList.toggle("active", btn.dataset.id === activeId);
+				}
+
+				inspectorEl.classList.toggle("is-world", p.isWorld);
+				inspectorEl.innerHTML =
+					'<div class="insp-left">' +
+						'<span class="insp-swatch" style="background:' + p.color + '"></span>' +
+						'<div>' +
+							'<div class="insp-title">' + p.name + '</div>' +
+							'<div class="insp-tag">' + p.sub + ' &middot; ' + p.scope + '</div>' +
+						'</div>' +
+					'</div>' +
+					'<div class="insp-stats">' +
+						'<div class="insp-stat"><span>Score</span><strong>' + p.accuracy.toFixed(1) + '%</strong></div>' +
+						'<div class="insp-stat"><span>Cost</span><strong>$' + p.cost.toFixed(3) + '</strong></div>' +
+						'<div class="insp-stat"><span>Time</span><strong>' + Math.round(p.latency) + 's</strong></div>' +
+						'<div class="insp-stat"><span>Calls</span><strong>' + p.calls + '</strong></div>' +
+						'<div class="insp-stat"><span>Errors</span><strong>' + p.errors + '</strong></div>' +
+					'</div>';
+
+				updateCrosshair();
+			}
+
+			function animateToAxis(axis) {
+				currentAxis = axis;
+				renderAxisGrid(axis);
+
+				const starts = {};
+				const targets = {};
+				for (const p of POINTS) {
+					starts[p.id] = { x: animPos[p.id].x, y: animPos[p.id].y };
+					targets[p.id] = {
+						x: xScale(AXES[axis].getX(p), axis),
+						y: yScale(p.accuracy),
 					};
-					return (
-						"<tr>" +
-							"<td>" + t.id + "</td>" +
-							'<td class="' + cls(t.w) + '">' + cfg.cell(t.w) + "</td>" +
-							'<td class="' + cls(t.l) + '">' + cfg.cell(t.l) + "</td>" +
-							'<td class="' + cls(t.c) + '">' + cfg.cell(t.c) + "</td>" +
-						"</tr>"
-					);
-				}).join("");
+				}
+
+				if (animFrame) cancelAnimationFrame(animFrame);
+				const t0 = performance.now();
+				const dur = 360;
+
+				function tick(now) {
+					const u = Math.min(1, (now - t0) / dur);
+					const e = 1 - Math.pow(1 - u, 3);
+					for (const p of POINTS) {
+						animPos[p.id].x = starts[p.id].x + (targets[p.id].x - starts[p.id].x) * e;
+						animPos[p.id].y = starts[p.id].y + (targets[p.id].y - starts[p.id].y) * e;
+					}
+					placePoints();
+					if (u < 1) {
+						animFrame = requestAnimationFrame(tick);
+					} else {
+						animFrame = null;
+					}
+				}
+				animFrame = requestAnimationFrame(tick);
 			}
 
-			for (const b of buttons) {
-				b.addEventListener("click", () => render(b.dataset.metric));
+			for (const btn of document.querySelectorAll(".seg-btn")) {
+				btn.addEventListener("click", () => {
+					const axis = btn.dataset.axis;
+					if (axis === currentAxis) return;
+					for (const b of document.querySelectorAll(".seg-btn")) {
+						b.setAttribute("aria-pressed", String(b === btn));
+					}
+					animateToAxis(axis);
+				});
 			}
 
-			render("cost");
+			const initAxis = new URLSearchParams(location.search).get("axis");
+			if (initAxis && AXES[initAxis]) {
+				currentAxis = initAxis;
+				for (const b of document.querySelectorAll(".seg-btn")) {
+					b.setAttribute("aria-pressed", String(b.dataset.axis === initAxis));
+				}
+				for (const p of POINTS) {
+					animPos[p.id] = { x: xScale(AXES[currentAxis].getX(p), currentAxis), y: yScale(p.accuracy) };
+				}
+			}
+			renderAxisGrid(currentAxis);
+			placePoints();
+			refreshActiveState();
 		</script>
 	</body>
 </html>
