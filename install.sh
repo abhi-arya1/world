@@ -3,8 +3,8 @@
 #
 # Usage:
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.1.4 sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.1.4
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.2.0 sh
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.2.0
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 
@@ -144,6 +144,21 @@ pick_default_bin_dir() {
     fi
   done
 
+  # Scan remaining PATH entries for any existing user-writable directory (e.g. ~/.cargo/bin, custom PATH)
+  old_ifs="$IFS"
+  IFS=:
+  for dir in ${PATH:-}; do
+    case "$dir" in
+      ""|"."|".."|/bin|/sbin|/usr/bin|/usr/sbin|/System/*) continue ;;
+    esac
+    if can_write_dir "$dir"; then
+      IFS="$old_ifs"
+      printf '%s' "$dir"
+      return 0
+    fi
+  done
+  IFS="$old_ifs"
+
   # If /usr/local/bin is in PATH and we are root, we can create it if missing
   if [ "$(id -u)" -eq 0 ] && in_path /usr/local/bin; then
     printf '%s' "/usr/local/bin"
@@ -167,7 +182,11 @@ mkdir -p "$BIN_DIR"
 # GitHub's web redirect /releases/latest -> /releases/tag/vX.Y.Z is unthrottled.
 resolve_version() {
   if [ "$VERSION" != "latest" ]; then
-    printf '%s' "$VERSION"
+    case "$VERSION" in
+      v*) printf '%s' "$VERSION" ;;
+      [0-9]*) printf 'v%s' "$VERSION" ;;
+      *) printf '%s' "$VERSION" ;;
+    esac
     return 0
   fi
 
@@ -186,10 +205,8 @@ resolve_version() {
     esac
   fi
 
-  # Last-resort fallback to GitHub API only if the web redirect failed
-  if [ -z "$tag" ]; then
-    tag="$(fetch_stdout "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null       | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p'       | head -n 1 || true)"
-  fi
+  # Never call api.github.com (strictly rate-limited on shared cloud/CI NATs);
+  # if the redirect ever returns empty, install_from_prebuilt falls back to /releases/latest/download/.
 
   printf '%s' "$tag"
 }

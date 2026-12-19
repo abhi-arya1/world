@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unit-and-macos-check:
+    name: Unit tests & cross-checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl,aarch64-apple-darwin
+      - name: Shell syntax & install.sh sync check
+        run: |
+          sh -n install.sh
+          diff -u install.sh docs/install.sh
+      - name: Node web_probe tests
+        run: node --test scripts/web-probe.test.mjs
+      - name: Rust unit tests
+        run: cargo test --locked
+      - name: macOS arm64 compile check
+        run: cargo check --locked --target aarch64-apple-darwin
+
+  linux-e2e-sla:
+    name: Linux Xvfb + Chrome CDP E2E & p95 SLAs
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Install musl, Xvfb, xfwm4 & Chromium
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools xvfb xfwm4
+          if ! command -v google-chrome >/dev/null 2>&1 && ! command -v chromium >/dev/null 2>&1; then
+            sudo apt-get install -y chromium-browser || sudo apt-get install -y chromium
+          fi
+      - name: Build static musl release binary
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl
+      - name: Run E2E regression & p95 latency SLA suite
+        run: |
+          python3 scripts/e2e_sla.py \
+            --bin target/x86_64-unknown-linux-musl/release/world \
+            --check-static \
+            --sla-multiplier 1.75

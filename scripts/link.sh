@@ -45,11 +45,11 @@ install -m 755 world "$BIN_DIR/world"
 echo "Installed: $("$BIN_DIR/world" --version) -> $BIN_DIR/world"
 if ! command -v world >/dev/null 2>&1; then
     echo ""
-    echo "Tip: add ~/.local/bin to your PATH so you can run 'world' directly:"
-    echo '  echo '''export PATH="$HOME/.local/bin:$PATH"''' >> ~/.zshrc && source ~/.zshrc'
+    echo "Tip: add $BIN_DIR to your PATH so you can run 'world' directly:"
+    printf '  export PATH="%s:$PATH"\n' "$BIN_DIR"
 fi
 echo ""
 echo "Next steps (pick one):"
-echo "  Run now in terminal:      ~/.local/bin/world server run --tailscale"
-echo "  Or run in background:     ~/.local/bin/world server start --tailscale"
-echo "  Or auto-start at login:   ~/.local/bin/world server install"
+echo "  Run now in terminal:      $BIN_DIR/world server run --tailscale"
+echo "  Or run in background:     $BIN_DIR/world server start --tailscale"
+echo "  Or auto-start at login:   $BIN_DIR/world server install"

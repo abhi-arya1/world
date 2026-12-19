@@ -93,6 +93,12 @@ enum Command {
         /// Draw a crosshair overlay at the current pointer position on the screenshot
         #[arg(long)]
         cursor: bool,
+        /// Include interactive AX/CDP controls alongside the screenshot (pass --ax or --ax=diff)
+        #[arg(long, num_args = 0..=1, default_missing_value = "full")]
+        ax: Option<String>,
+        /// Max inline AX controls when --ax is enabled (default 80)
+        #[arg(long)]
+        ax_limit: Option<usize>,
     },
 
     /// List visible windows and the active window
@@ -387,6 +393,12 @@ enum Command {
         /// Coordinate space for --at: screen (default), image (last see image), or WxH
         #[arg(long)]
         coord_space: Option<String>,
+        /// Maximum number of controls to return
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Also extract visible page text (url, title, innerText) on CDP-enabled Chromium windows
+        #[arg(long)]
+        text: bool,
     },
 
     /// Run a batch of steps in ONE round-trip (from JSON stdin/file, --steps JSON, or repeatable -s/--step DSL)
@@ -436,10 +448,20 @@ enum Command {
         /// Optional path for --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
+        /// Include interactive AX/CDP controls in the response (--ax or --ax=diff)
+        #[arg(long, num_args = 0..=1, default_missing_value = "full")]
+        ax: Option<String>,
+        /// Max inline AX controls when --ax is enabled (default 80)
+        #[arg(long)]
+        ax_limit: Option<usize>,
     },
 
-    /// Start the built-in stdio MCP server (returns inline screenshots for Devin, Claude Code, Codex, Cursor, etc.)
-    Mcp,
+    /// Start the built-in stdio MCP server (5 default GUI tools + inline screenshots; pass --with-fs to add sh/read/write)
+    Mcp {
+        /// Also expose world_sh, world_read, and world_write (auto-enabled when -S <remote> is set)
+        #[arg(long)]
+        with_fs: bool,
+    },
 
     /// Show identity, permissions, and server connection info (like `rex whoami`)
     Status,
@@ -757,7 +779,7 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
         "paste_enter" => Ok(Step::Paste { text: rest.to_string(), enter: true }),
         "open" => {
             ensure!(!rest.is_empty(), "open expects: open TARGET");
-            Ok(Step::Open { target: rest.to_string(), wait: None, app: None, timeout_ms: 5000 })
+            Ok(Step::Open { target: rest.to_string(), wait: None, app: None, timeout_ms: 12_000 })
         }
         "focus" => {
             ensure!(!rest.is_empty(), "focus expects: focus ID_OR_QUERY");
@@ -788,14 +810,28 @@ fn parse_step_dsl(raw: &str) -> Result<Step> {
         }
         "wait" => {
             ensure!(!rest.is_empty(), "wait expects: wait WINDOW [TIMEOUT_MS]");
-            Ok(Step::Wait { window: Some(rest.to_string()), app: None, ax: None, ms: None, timeout_ms: 5000 })
+            let (needle, timeout_ms) = split_trailing_timeout(rest, 12_000);
+            Ok(Step::Wait { window: Some(needle), app: None, ax: None, ms: None, timeout_ms })
         }
         "wait_ax" => {
-            ensure!(!rest.is_empty(), "wait_ax expects: wait_ax QUERY");
-            Ok(Step::Wait { window: None, app: None, ax: Some(rest.to_string()), ms: None, timeout_ms: 5000 })
+            ensure!(!rest.is_empty(), "wait_ax expects: wait_ax QUERY [TIMEOUT_MS]");
+            let (needle, timeout_ms) = split_trailing_timeout(rest, 12_000);
+            Ok(Step::Wait { window: None, app: None, ax: Some(needle), ms: None, timeout_ms })
         }
         other => bail!("unknown --step op {other:?} (supported: click, move, drag, scroll, key, key_hold, type, type_enter, paste, paste_enter, open, focus, press, expect, sleep, settle, wait, wait_ax)"),
     }
+}
+
+fn split_trailing_timeout(rest: &str, default_ms: u64) -> (String, u64) {
+    let trimmed = rest.trim();
+    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace) {
+        if let Ok(ms) = tail.trim_end_matches("ms").parse::<u64>() {
+            if !head.trim().is_empty() {
+                return (head.trim().to_string(), ms.clamp(100, 60_000));
+            }
+        }
+    }
+    (trimmed.to_string(), default_ms)
 }
 
 fn expand_tilde_local(p: PathBuf) -> PathBuf {
@@ -912,6 +948,20 @@ fn default_run_req(steps: Vec<Step>, settle_ms: u64, see: bool, out: Option<&Pat
         expect_app: None,
         yield_human_ms: None,
         continue_on_error: false,
+        ax: AxMode::None,
+        ax_limit: None,
+    }
+}
+
+fn parse_ax_mode_flag(raw: Option<&str>) -> Result<AxMode> {
+    match raw {
+        None => Ok(AxMode::None),
+        Some(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "" | "true" | "full" | "on" | "1" => Ok(AxMode::Full),
+            "false" | "none" | "off" | "0" => Ok(AxMode::None),
+            "diff" | "delta" | "changes" => Ok(AxMode::Diff),
+            other => bail!("invalid --ax mode {other:?}; expected full/true, none/false, or diff"),
+        },
     }
 }
 
@@ -936,7 +986,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             print!("{}", SKILL_GUIDE);
             Ok(())
         }
-        Command::Mcp => mcp::run_stdio(cli.server, timeout, autostart).await,
+        Command::Mcp { with_fs } => mcp::run_stdio(cli.server, timeout, autostart, with_fs).await,
         Command::Server { cmd } => handle_server(cmd, cli.server.as_deref(), timeout, cli.json).await,
         Command::Hosts { cmd } => handle_hosts(cmd.unwrap_or(HostsCmd::List), cli.json).await,
         Command::Status => {
@@ -945,11 +995,12 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             print_status(&c, &st, cli.json)?;
             Ok(())
         }
-        Command::See { out, max_width, quality, format, region, windows, cursor } => {
+        Command::See { out, max_width, quality, format, region, windows, cursor, ax, ax_limit } => {
             let region = region.as_deref().map(parse_region).transpose()?;
             let fmt = parse_image_format(format.as_deref(), out.as_ref())?;
+            let ax_mode = parse_ax_mode_flag(ax.as_deref())?;
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c.see(&SeeRequest { max_width, quality, format: fmt, region, windows, cursor }).await?;
+            let resp = c.see(&SeeRequest { max_width, quality, format: fmt, region, windows, cursor, ax: ax_mode, ax_limit }).await?;
             let path = save_image(&resp.jpeg_b64, resp.format, out)?;
             if cli.json {
                 let mut v = serde_json::to_value(&resp)?;
@@ -1159,7 +1210,6 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         }
         Command::Use { label } => handle_hosts(HostsCmd::Default { label }, cli.json).await,
         Command::Open { target, wait, app, timeout_ms, settle, see, max_width, cursor, out } => {
-            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             if see {
                 let mut req = default_run_req(
                     vec![Step::Open { target, wait, app, timeout_ms }],
@@ -1169,10 +1219,13 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 );
                 req.max_width = max_width;
                 req.cursor = cursor;
+                let c = Client::resolve(cli.server.as_deref(), timeout.max(req.estimated_timeout()), autostart).await?;
                 let resp = c.run(&req).await?;
                 return print_run_outcome(&resp, out, cli.json);
             }
-            let resp = c.open(&OpenRequest { target, wait, app, timeout_ms }).await?;
+            let open_req = OpenRequest { target, wait, app, timeout_ms };
+            let c = Client::resolve(cli.server.as_deref(), timeout.max(open_req.estimated_timeout()), autostart).await?;
+            let resp = c.open(&open_req).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
@@ -1321,14 +1374,14 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             Ok(())
         }
-        Command::Ax { query, press, window, at, coord_space } => {
+        Command::Ax { query, press, window, at, coord_space, limit, text } => {
             let at = at.as_deref().map(parse_point).transpose()?;
             let (space, cw, ch) = match coord_space.as_deref() {
                 Some(cs) => parse_coord_space_flag(cs)?,
                 None => (CoordSpace::Screen, None, None),
             };
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            let resp = c.ax(&AxRequest { query, press, window, at, coord_space: space, coord_width: cw, coord_height: ch }).await?;
+            let resp = c.ax(&AxRequest { query, press, window, at, coord_space: space, coord_width: cw, coord_height: ch, limit, text }).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
@@ -1351,14 +1404,29 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                         } else {
                             ""
                         };
+                        let sel = ctrl
+                            .selector
+                            .as_deref()
+                            .map(|s| format!("  sel={s}"))
+                            .unwrap_or_default();
                         println!(
-                            "  {}  {:<20} {:<40} {}{}",
+                            "  {}  {:<20} {:<40} {}{}{}",
                             ctrl.id,
                             truncate(&ctrl.role, 20),
                             truncate(&ctrl.name, 40),
                             b,
-                            state
+                            state,
+                            sel
                         );
+                    }
+                    if let Some(pt) = &resp.page_text {
+                        if let Some(u) = &resp.page_url {
+                            println!("url:    {u}");
+                        }
+                        if let Some(t) = &resp.page_title {
+                            println!("title:  {t}");
+                        }
+                        println!("--- page_text ---\n{pt}");
                     }
                 }
             }
@@ -1380,6 +1448,8 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             see,
             cursor,
             out,
+            ax,
+            ax_limit,
         } => {
             let mut req: RunRequest = if !dsl_steps.is_empty() {
                 let parsed: Vec<Step> = dsl_steps
@@ -1428,7 +1498,11 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             if see { req.see = true; }
             if cursor { req.cursor = true; }
-            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
+            let ax_mode = parse_ax_mode_flag(ax.as_deref())?;
+            if ax_mode.is_enabled() { req.ax = ax_mode; }
+            if ax_limit.is_some() { req.ax_limit = ax_limit; }
+            let req_timeout = timeout.max(req.estimated_timeout());
+            let c = Client::resolve(cli.server.as_deref(), req_timeout, autostart).await?;
             let resp = c.run(&req).await?;
             print_run_outcome(&resp, out, cli.json)
         }

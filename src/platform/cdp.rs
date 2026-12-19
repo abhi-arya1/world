@@ -84,29 +84,70 @@ pub fn detect_port_for_windows(target_pid: Option<u32>, wins: &[WindowInfo]) -> 
 }
 
 pub fn is_chromium_app(app: &str) -> bool {
-    let lc = app.to_ascii_lowercase();
+    let lc = app.trim().to_ascii_lowercase();
     lc.contains("chrome")
         || lc.contains("chromium")
         || lc.contains("brave")
         || lc.contains("msedge")
-        || lc.contains("edge")
+        || lc.contains("microsoft edge")
         || lc.contains("vivaldi")
-        || lc.contains("arc")
+        || lc == "edge"
+        || lc == "edge.exe"
+        || lc == "arc"
+        || lc == "arc.exe"
+        || lc.starts_with("arc ")
 }
 
 fn port_for_pid(pid: u32) -> Option<u16> {
-    let args = read_pid_cmdline(pid)?;
-    parse_debugging_port_from_args(&args)
+    if let Some(args) = read_pid_cmdline(pid) {
+        if let Some(p) = parse_debugging_port_from_args(&args) {
+            return Some(p);
+        }
+    }
+    // Walk up to 4 ancestor PIDs within the same process tree (handles Linux Snap/Flatpak/helper PIDs)
+    #[cfg(target_os = "linux")]
+    {
+        let mut cur = pid;
+        for _ in 0..4 {
+            let Some(ppid) = read_linux_ppid(cur) else { break };
+            if ppid <= 1 || ppid == cur { break; }
+            if let Some(args) = read_pid_cmdline(ppid) {
+                if let Some(p) = parse_debugging_port_from_args(&args) {
+                    return Some(p);
+                }
+            }
+            cur = ppid;
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_ppid(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after_comm = stat.rsplit_once(") ")?.1;
+    // Fields after ") ": state(0) ppid(1) ...
+    after_comm.split_whitespace().nth(1)?.parse::<u32>().ok()
 }
 
 #[cfg(target_os = "linux")]
 fn read_pid_cmdline(pid: u32) -> Option<Vec<String>> {
     let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
-    let args: Vec<String> = raw
-        .split(|&b| b == 0)
-        .filter(|s| !s.is_empty())
-        .map(|s| String::from_utf8_lossy(s).into_owned())
-        .collect();
+    // Chromium/Electron on Linux often rewrite argv in-place with ASCII spaces instead of NUL
+    // separators, leaving the entire command line inside a single NUL-delimited token.
+    // Split on NUL first, and if a token contains "--remote-debugging-port" alongside spaces,
+    // also split whitespace tokens so flag parsing works reliably on real Chrome processes.
+    let mut args: Vec<String> = Vec::new();
+    for part in raw.split(|&b| b == 0).filter(|s| !s.is_empty()) {
+        let s = String::from_utf8_lossy(part);
+        if s.contains(' ') && s.contains("--") {
+            for tok in s.split_whitespace() {
+                args.push(tok.to_string());
+            }
+        } else {
+            args.push(s.into_owned());
+        }
+    }
     (!args.is_empty()).then_some(args)
 }
 
@@ -269,6 +310,10 @@ pub fn wait_page_ready(port: u16, active_title: Option<&str>, timeout_ms: u64) -
 
 /// Pick the best page target from `/json/list`, matching active window title when possible.
 fn pick_page_ws_path(port: u16, active_title: Option<&str>) -> Result<String> {
+    pick_page_ws_path_inner(port, active_title, false)
+}
+
+fn pick_page_ws_path_inner(port: u16, active_title: Option<&str>, strict_multi_tab: bool) -> Result<String> {
     let (status, body) = http_request(port, "GET", "/json/list")?;
     if !(200..300).contains(&status) {
         bail!("CDP /json/list returned HTTP {status}");
@@ -278,24 +323,37 @@ fn pick_page_ws_path(port: u16, active_title: Option<&str>) -> Result<String> {
         .iter()
         .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
         .filter(|t| t.get("webSocketDebuggerUrl").and_then(Value::as_str).is_some())
+        .filter(|t| {
+            let u = t.get("url").and_then(Value::as_str).unwrap_or("");
+            !u.starts_with("devtools://") && !u.starts_with("chrome-extension://")
+        })
         .collect();
     if pages.is_empty() {
         bail!("no inspectable CDP page targets on port {port}");
     }
-    let title_lc = active_title.unwrap_or("").to_ascii_lowercase();
-    let chosen = pages
-        .iter()
-        .find(|t| {
-            let pt = t.get("title").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
-            !pt.is_empty() && !title_lc.is_empty() && (title_lc.contains(&pt) || pt.contains(&title_lc))
-        })
-        .or_else(|| {
-            pages.iter().find(|t| {
-                let u = t.get("url").and_then(Value::as_str).unwrap_or("");
-                !u.starts_with("devtools://") && !u.starts_with("chrome-extension://")
-            })
-        })
-        .unwrap_or(&pages[0]);
+    let title_lc = active_title.unwrap_or("").trim().to_ascii_lowercase();
+    // Strip common browser window suffixes (" - Google Chrome", " - Chromium", etc.) before matching
+    let stripped_title = title_lc
+        .rsplit_once(" - ")
+        .map(|(head, _)| head.trim())
+        .unwrap_or(title_lc.as_str());
+    let matched = pages.iter().find(|t| {
+        let pt = t.get("title").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+        !pt.is_empty()
+            && !stripped_title.is_empty()
+            && (title_lc.contains(&pt) || pt.contains(stripped_title) || stripped_title.contains(&pt))
+    });
+    let chosen = match matched {
+        Some(t) => t,
+        None if strict_multi_tab && pages.len() > 1 && !stripped_title.is_empty() => {
+            bail!(
+                "ambiguous CDP targets ({} open pages) and none matched active window title {:?}",
+                pages.len(),
+                active_title.unwrap_or("")
+            );
+        }
+        None => &pages[0],
+    };
 
     let ws_url = chosen
         .get("webSocketDebuggerUrl")
@@ -546,12 +604,41 @@ pub fn list_controls(
           ''
         ).replace(/\s+/g, ' ').trim().slice(0, 120);
         if (!name && tag !== 'input' && tag !== 'textarea' && tag !== 'select') continue;
+        const esc = s => (typeof CSS !== 'undefined' && CSS.escape) ? CSS.escape(s) : s.replace(/([ #;?%&,.+*~':"!^$[\]()=>|/@])/g, '\\$1');
+        const uniq = cand => { try { return !!cand && document.querySelectorAll(cand).length === 1; } catch (_) { return false; } };
+        const attrVal = v => String(v).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        let uniqueSel = null;
+        if (el.id && uniq('#' + esc(el.id))) {
+          uniqueSel = '#' + esc(el.id);
+        } else {
+          for (const attr of ['data-testid', 'data-test', 'name', 'aria-label', 'placeholder']) {
+            const av = el.getAttribute(attr);
+            if (!av || av.length > 80) continue;
+            const c = tag + '[' + attr + '="' + attrVal(av) + '"]';
+            if (uniq(c)) { uniqueSel = c; break; }
+          }
+          if (!uniqueSel) {
+            const parts = [];
+            let cur = el;
+            for (let depth = 0; cur && cur.nodeType === 1 && depth < 5; depth++) {
+              const t = cur.tagName.toLowerCase();
+              if (cur.id && uniq('#' + esc(cur.id))) { parts.unshift('#' + esc(cur.id)); break; }
+              let idx = 1, sib = cur.previousElementSibling;
+              while (sib) { if (sib.tagName === cur.tagName) idx++; sib = sib.previousElementSibling; }
+              parts.unshift(t + ':nth-of-type(' + idx + ')');
+              const cand = parts.join(' > ');
+              if (uniq(cand)) { uniqueSel = cand; break; }
+              cur = cur.parentElement;
+            }
+          }
+        }
         out.push({
           id: 'cdp:' + i,
           role: role,
           name: name,
           enabled: !el.disabled && el.getAttribute('aria-disabled') !== 'true',
           focused: document.activeElement === el,
+          selector: uniqueSel,
           x: Math.round(wx + chromeLeft + r.left),
           y: Math.round(wy + chromeTop + r.top),
           w: Math.round(r.width),
@@ -581,6 +668,7 @@ pub fn list_controls(
         let y = item.get("y").and_then(Value::as_i64).unwrap_or(0) as i32;
         let w = item.get("w").and_then(Value::as_i64).unwrap_or(0) as i32;
         let h = item.get("h").and_then(Value::as_i64).unwrap_or(0) as i32;
+        let selector = item.get("selector").and_then(Value::as_str).map(str::to_string);
         controls.push(ControlInfo {
             id,
             role,
@@ -588,6 +676,7 @@ pub fn list_controls(
             enabled: item.get("enabled").and_then(Value::as_bool).unwrap_or(true),
             focused: item.get("focused").and_then(Value::as_bool).unwrap_or(false),
             bounds: (w > 0 && h > 0).then_some(Rect { x, y, w, h }),
+            selector,
         });
     }
     Ok((
@@ -675,16 +764,65 @@ fn dispatch_click(ws: &mut CdpWs, x: f64, y: f64) -> Result<()> {
     Ok(())
 }
 
+/// Extract visible page text, URL, and title from the active Chromium tab via CDP.
+pub fn read_page_text(port: u16, window: Option<&WindowInfo>, max_chars: usize) -> Result<(String, String, String)> {
+    let ws_path = pick_page_ws_path(port, window.map(|w| w.title.as_str()))?;
+    let cap = max_chars.clamp(256, 32_000);
+    let js = format!(
+        "(function(){{const raw=(document.body&&typeof document.body.innerText==='string')?document.body.innerText:'';return {{url:location.href||'',title:document.title||'',text:raw.trim().slice(0,{cap})}};}})()"
+    );
+    let val = ws_eval_json(port, &ws_path, &js, false)?;
+    let url = val.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+    let title = val.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+    let raw_text = val.get("text").and_then(Value::as_str).unwrap_or("");
+    let mut text = String::with_capacity(raw_text.len());
+    let mut nl_run = 0u8;
+    for ch in raw_text.chars() {
+        if ch == '\r' { continue; }
+        if ch == '\n' {
+            nl_run = nl_run.saturating_add(1);
+            if nl_run <= 2 { text.push('\n'); }
+        } else {
+            nl_run = 0;
+            text.push(ch);
+        }
+    }
+    Ok((url, title, text))
+}
+
+/// Reusable CDP WebSocket session across consecutive `web_*` steps in a `world run` batch,
+/// avoiding redundant `/proc`/`ps`, `/json/list`, and TCP+WS handshakes per step.
+pub struct CdpWebSession {
+    window_id: u32,
+    ws: CdpWs,
+}
+
+impl CdpWebSession {
+    pub fn connect(win: &WindowInfo) -> Result<Self> {
+        if !is_chromium_app(&win.app) {
+            bail!("active window is not Chromium");
+        }
+        let port = port_for_pid(win.pid).context("active browser needs a CDP port")?;
+        let path = pick_page_ws_path_inner(port, Some(&win.title), true)?;
+        let ws = CdpWs::connect(port, &path)?;
+        Ok(Self { window_id: win.id, ws })
+    }
+
+    pub fn matches_window(&self, win: &WindowInfo) -> bool {
+        self.window_id == win.id
+    }
+
+    pub fn run_step(&mut self, step: &crate::types::Step) -> Result<()> {
+        run_web_action(&mut self.ws, step)
+    }
+}
+
 /// Explicit browser actions only. Never fall back to another Chrome process or
 /// to typing in the OS window. Only retry the readiness probe, not the action.
+#[allow(dead_code)]
 pub fn web_step(win: &WindowInfo, step: &crate::types::Step) -> Result<()> {
-    if !is_chromium_app(&win.app) {
-        bail!("active window is not Chromium");
-    }
-    let port = port_for_pid(win.pid).context("active browser needs a CDP port")?;
-    let path = pick_page_ws_path(port, Some(&win.title))?;
-    let mut ws = CdpWs::connect(port, &path)?;
-    run_web_action(&mut ws, step)
+    let mut sess = CdpWebSession::connect(win)?;
+    sess.run_step(step)
 }
 
 fn run_web_action(ws: &mut CdpWs, step: &crate::types::Step) -> Result<()> {
@@ -692,7 +830,6 @@ fn run_web_action(ws: &mut CdpWs, step: &crate::types::Step) -> Result<()> {
     use serde_json::json;
     let (selector, op) = match step {
         Step::WebClick { selector } => (selector, "click"),
-        Step::WebFill { text, .. } if text.is_empty() => bail!("empty fill not supported"),
         Step::WebFill { selector, .. } => (selector, "fill"),
         Step::WebWait { selector, .. } => (selector, "wait"),
         _ => bail!("expected a web step"),
@@ -724,13 +861,22 @@ fn run_web_action(ws: &mut CdpWs, step: &crate::types::Step) -> Result<()> {
         }
         Step::WebFill { text, enter, .. } => {
             if value != true { bail!("field is not ready for input"); }
-            ws.call("Input.insertText", json!({"text":text}))?;
+            if text.is_empty() {
+                for kind in ["keyDown", "keyUp"] {
+                    ws.call("Input.dispatchKeyEvent", json!({
+                        "type": kind, "key": "Backspace", "code": "Backspace",
+                        "windowsVirtualKeyCode": 8, "nativeVirtualKeyCode": 8
+                    }))?;
+                }
+            } else {
+                ws.call("Input.insertText", json!({"text": text}))?;
+            }
             if *enter {
                 for kind in ["keyDown", "keyUp"] {
                     ws.call("Input.dispatchKeyEvent", json!({
-                        "type":kind,"key":"Enter","code":"Enter",
-                        "text":if kind == "keyDown" { "\r" } else { "" },
-                        "windowsVirtualKeyCode":13, "nativeVirtualKeyCode":13
+                        "type": kind, "key": "Enter", "code": "Enter",
+                        "text": if kind == "keyDown" { "\r" } else { "" },
+                        "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13
                     }))?;
                 }
             }
@@ -764,6 +910,11 @@ mod tests {
 
         let d = vec!["chromium".into(), "--new-tab".into()];
         assert_eq!(parse_debugging_port_from_args(&d), None);
+
+        // Space-joined single token (how Linux Chromium rewrites /proc/<pid>/cmdline)
+        let raw_cmdline = "/opt/google/chrome/chrome --no-sandbox --remote-debugging-port=19222 --user-data-dir=/tmp/p";
+        let split_args: Vec<String> = raw_cmdline.split_whitespace().map(str::to_string).collect();
+        assert_eq!(parse_debugging_port_from_args(&split_args), Some(19222));
     }
 
     #[test]
@@ -1050,5 +1201,23 @@ mod tests {
                 "Input.dispatchMouseEvent:mouseReleased",
             ]
         );
+    }
+
+    #[test]
+    fn is_chromium_app_avoids_arc_and_edge_substring_false_positives() {
+        assert!(is_chromium_app("Google Chrome"));
+        assert!(is_chromium_app("chromium-browser"));
+        assert!(is_chromium_app("Brave Browser"));
+        assert!(is_chromium_app("Microsoft Edge"));
+        assert!(is_chromium_app("msedge"));
+        assert!(is_chromium_app("Arc"));
+        assert!(is_chromium_app("Vivaldi"));
+        // Non-browser apps containing "arc" or "edge" substrings must NOT match
+        assert!(!is_chromium_app("Search"));
+        assert!(!is_chromium_app("Archive Utility"));
+        assert!(!is_chromium_app("Archive Manager"));
+        assert!(!is_chromium_app("Knowledge"));
+        assert!(!is_chromium_app("Ledger Live"));
+        assert!(!is_chromium_app("LibreOffice Calc"));
     }
 }

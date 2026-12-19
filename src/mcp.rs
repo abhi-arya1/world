@@ -5,9 +5,14 @@
 //! with **inline base64 images** returned directly in tool results — eliminating the 2-call
 //! `world see` + `read` shell tax.
 //!
-//! All pointer coordinates in `world_run` and `world_ax` accept `coord_space: "image" | "screen"`
-//! (defaulting to `"image"` in MCP mode so vision models can click directly in the pixels of the
-//! screenshot they just saw, with zero mental scaling).
+//! By default `world mcp` exposes a tight **5-tool** GUI surface:
+//!   `world_see`, `world_run`, `world_ax`, `world_windows` (includes status/platform fields),
+//!   and `world_clipboard`.
+//! Pass `--with-fs` (or target a remote host with `-S <host>`) to also expose
+//! `world_sh`, `world_read`, and `world_write`.
+//!
+//! All pointer coordinates in `world_run` and `world_ax` default to `coord_space: "image"`
+//! so vision models can click directly in the pixels of the screenshot they just saw.
 
 use crate::client::Client;
 use crate::types::*;
@@ -19,7 +24,13 @@ use std::time::Duration;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
-pub async fn run_stdio(default_server: Option<String>, timeout: Duration, autostart: bool) -> Result<()> {
+pub async fn run_stdio(
+    default_server: Option<String>,
+    timeout: Duration,
+    autostart: bool,
+    with_fs: bool,
+) -> Result<()> {
+    let expose_fs = with_fs || default_server.is_some();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
@@ -74,7 +85,7 @@ pub async fn run_stdio(default_server: Option<String>, timeout: Duration, autost
                             "name": "world",
                             "version": env!("CARGO_PKG_VERSION")
                         },
-                        "instructions": MCP_INSTRUCTIONS
+                        "instructions": if expose_fs { MCP_INSTRUCTIONS_FS } else { MCP_INSTRUCTIONS }
                     }
                 })
             }
@@ -86,7 +97,7 @@ pub async fn run_stdio(default_server: Option<String>, timeout: Duration, autost
             "tools/list" => json!({
                 "jsonrpc": "2.0",
                 "id": id_val,
-                "result": { "tools": tool_definitions() }
+                "result": { "tools": tool_definitions(expose_fs) }
             }),
             "tools/call" => {
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -129,38 +140,20 @@ fn write_json_line(out: &mut impl Write, val: &Value) -> Result<()> {
     Ok(())
 }
 
-const MCP_INSTRUCTIONS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. Prefer world_sh / world_write / world_read for deterministic file, script, and system work. For GUI work, batch multiple steps into a single world_run call with see: true (screenshots are returned inline!). By default in MCP mode, world_run and world_ax accept coordinates directly in the pixel space of the last screenshot (coord_space: "image"), so you can click directly on what you see without multiplying by scale_x/scale_y. Pass coord_space: "screen" if using logical desktop coordinates from window bounds or world_ax."#;
+const MCP_INSTRUCTIONS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. Batch multiple GUI actions into a single world_run call (open, focus, click, fill, paste, key, wait, etc.) with see: true (screenshots are returned inline!) and optional ax: true or "diff" to get interactive controls + CSS selectors in the same round-trip. Pointer coordinates default to image pixel space (coord_space: "image") matching the last screenshot."#;
 
-fn tool_definitions() -> Value {
-    json!([
-        {
-            "name": "world_status",
-            "description": "Inspect screen dimensions, active window, open apps, cursor position, permissions, and Tailscale status on the target machine.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "host": { "type": "string", "description": "Optional target host label, Tailscale MagicDNS name, or 100.x IP" }
-                }
-            }
-        },
-        {
-            "name": "world_windows",
-            "description": "List all visible windows with numeric IDs, app names, titles, and logical bounds, plus the active window and cursor.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "host": { "type": "string" }
-                }
-            }
-        },
-        {
+const MCP_INSTRUCTIONS_FS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. Prefer world_sh / world_write / world_read for deterministic remote file, script, and system work. For GUI work, batch multiple steps into a single world_run call with see: true and optional ax: true or "diff". Pointer coordinates default to image pixel space (coord_space: "image") matching the last screenshot."#;
+
+fn tool_definitions(expose_fs: bool) -> Value {
+    let mut tools = vec![
+        json!({
             "name": "world_see",
-            "description": "Capture a screenshot (returned inline as an image!) along with active window, cursor, image dimensions, and scale_x/scale_y.",
+            "description": "Capture an inline screenshot along with active window, cursor, dimensions, scale_x/scale_y, and optional interactive AX/CDP controls (ax: true | \"diff\").",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "host": { "type": "string" },
-                    "max_width": { "type": "integer", "description": "Max output width in pixels (default 1024; 0 = native)" },
+                    "host": { "type": "string", "description": "Optional remote host label, Tailscale DNS, or 100.x IP" },
+                    "max_width": { "type": "integer", "description": "Max output width px (default 1024; 0 = native)" },
                     "quality": { "type": "integer", "description": "JPEG quality 30..95 (default 78)" },
                     "format": { "type": "string", "enum": ["jpeg", "png"], "description": "Image format (default jpeg)" },
                     "region": {
@@ -174,92 +167,36 @@ fn tool_definitions() -> Value {
                         },
                         "required": ["x", "y", "w", "h"]
                     },
-                    "cursor": { "type": "boolean", "description": "Draw a high-contrast crosshair at the current cursor position (default true in MCP)" },
-                    "windows": { "type": "boolean", "description": "Include full window list in metadata" }
+                    "cursor": { "type": "boolean", "description": "Draw crosshair at current cursor (default true)" },
+                    "windows": { "type": "boolean", "description": "Include full window list" },
+                    "ax": { "type": ["boolean", "string"], "description": "Include interactive AX/CDP controls: true, false (default), or \"diff\" (returns ax_unchanged:true if unchanged)" },
+                    "ax_limit": { "type": "integer", "description": "Max inline AX controls when ax is enabled (default 80)" }
                 }
             }
-        },
-        {
-            "name": "world_open",
-            "description": "Open a URL, file path, or installed application natively, with optional window wait and inline screenshot.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "target": { "type": "string", "description": "URL (https://...), file path, or app name" },
-                    "host": { "type": "string" },
-                    "wait": { "type": ["string", "boolean"], "description": "Window title/app substring to wait for, or true for smart URL browser wait" },
-                    "app": { "type": "string", "description": "Optional app substring filter for wait" },
-                    "timeout_ms": { "type": "integer", "description": "Wait timeout ms (default 12000)" },
-                    "settle_ms": { "type": "integer", "description": "Visual settle ms before screenshot (default 450)" },
-                    "see": { "type": "boolean", "description": "Return an inline screenshot after opening/waiting" },
-                    "cursor": { "type": "boolean", "description": "Draw cursor overlay on screenshot (default true)" },
-                    "max_width": { "type": "integer" }
-                },
-                "required": ["target"]
-            }
-        },
-        {
-            "name": "world_focus",
-            "description": "Bring a window to the front by numeric ID or title/app substring, with optional inline screenshot.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "target": { "type": ["string", "integer"], "description": "Window ID or title/app substring" },
-                    "host": { "type": "string" },
-                    "see": { "type": "boolean" },
-                    "cursor": { "type": "boolean" },
-                    "max_width": { "type": "integer" }
-                },
-                "required": ["target"]
-            }
-        },
-        {
-            "name": "world_ax",
-            "description": "Inspect native accessibility controls (macOS AX / Linux AT-SPI2), hit-test a point via at: [x, y], or press a control ID natively.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "host": { "type": "string" },
-                    "query": { "type": "string", "description": "Filter controls by label/role substring" },
-                    "press": { "type": "string", "description": "Exact control ID (ax-...) to press natively" },
-                    "window": { "type": "integer", "description": "Optional window ID (inspect/press without stealing focus)" },
-                    "at": {
-                        "type": "array",
-                        "items": { "type": "integer" },
-                        "minItems": 2,
-                        "maxItems": 2,
-                        "description": "[x, y] point to hit-test"
-                    },
-                    "coord_space": { "type": "string", "enum": ["image", "screen"], "description": "Coordinate space for 'at' (default 'image' in MCP)" },
-                    "coord_width": { "type": "integer" },
-                    "coord_height": { "type": "integer" }
-                }
-            }
-        },
-        {
+        }),
+        json!({
             "name": "world_run",
-            "description": "Execute a batched sequence of GUI steps in ONE round-trip with optional focus guard, automatic visual settle, and inline post-action screenshot. Defaults to coord_space: 'image' so click/drag/scroll coordinates match the last screenshot directly.",
+            "description": "Execute a batched sequence of GUI/browser actions in ONE round-trip and optionally return an inline screenshot (see: true, default) and AX controls (ax: true | \"diff\"). Unified step ops: click (x+y OR id OR selector OR text; button/clicks/count/modifiers), fill (selector + text, or focused paste), paste (text: string | string[], enter), type (text, enter), key (combo, count OR ms to hold), move, drag, scroll, open (target, wait), focus (target), wait (window | ax | selector | ms), expect (window/app), sleep, settle.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "host": { "type": "string" },
                     "steps": {
                         "type": "array",
-                        "minItems": 1,
-                        "description": "Array of step objects with 'op' (click, move, drag, scroll, key, key_hold, type, paste, paste_lines, open, focus, press, expect, sleep, settle, wait). With focused Chromium and CDP: web_fill (selector, text, optional enter), web_click (selector), web_wait (selector, optional timeout_ms, default 12000). Use a unique CSS selector.",
-                        "items": { "type": "object" }
+                        "description": "Ordered step objects: click({x,y}|{id}|{selector}|{text}), fill({selector,text,enter?}), paste({text: string|string[], enter?}), type({text,enter?}), key({combo,count?,ms?}), move({x,y}), drag({x1,y1,x2,y2,ms?}), scroll({x?,y?,dy,dx?}), open({target,wait?}), focus({target}), wait({window?|ax?|selector?|ms?,timeout_ms?}), expect({window?,app?}), sleep({ms}), settle({max_ms?}). Legacy ops (press, web_click, web_fill, web_wait, paste_lines, key_hold, double_click, right_click) also accepted.",
+                        "items": {
+                            "type": "object",
+                            "properties": { "op": { "type": "string" } },
+                            "required": ["op"]
+                        }
                     },
-                    "host": { "type": "string" },
-                    "coord_space": { "type": "string", "enum": ["image", "screen"], "description": "Coordinate space for x/y steps (default 'image' = last screenshot pixels; use 'screen' for logical desktop coords)" },
-                    "coord_width": { "type": "integer", "description": "Optional explicit reference width (implies coord_space: 'image')" },
-                    "coord_height": { "type": "integer", "description": "Optional explicit reference height (implies coord_space: 'image')" },
-                    "expect_window": { "type": "string" },
-                    "expect_app": { "type": "string" },
-                    "yield_human_ms": { "type": "integer" },
-                    "settle_ms": { "type": "integer", "description": "Visual settle budget in ms (default 550)" },
-                    "see": { "type": "boolean", "description": "Return an inline screenshot after the batch (default true)" },
-                    "cursor": { "type": "boolean", "description": "Draw cursor overlay on screenshot (default true)" },
+                    "see": { "type": "boolean", "description": "Return inline screenshot after batch (default true)" },
+                    "ax": { "type": ["boolean", "string"], "description": "Return interactive AX/CDP controls after batch: true, false (default), or \"diff\"" },
+                    "ax_limit": { "type": "integer", "description": "Max inline AX controls when ax is enabled (default 80)" },
+                    "settle_ms": { "type": "integer", "description": "Visual settle budget ms before screenshot (default 550)" },
+                    "max_width": { "type": "integer", "description": "Max screenshot width px (default 1024)" },
+                    "quality": { "type": "integer", "description": "JPEG quality (default 78)" },
                     "format": { "type": "string", "enum": ["jpeg", "png"] },
-                    "max_width": { "type": "integer", "description": "Screenshot max width (default 1024; 0 = native)" },
                     "region": {
                         "type": "object",
                         "properties": {
@@ -270,63 +207,130 @@ fn tool_definitions() -> Value {
                         },
                         "required": ["x", "y", "w", "h"]
                     },
+                    "cursor": { "type": "boolean", "description": "Draw cursor crosshair on screenshot (default true)" },
+                    "coord_space": { "type": "string", "enum": ["image", "screen"], "description": "Coordinate space for x/y steps (default 'image')" },
+                    "coord_width": { "type": "integer" },
+                    "coord_height": { "type": "integer" },
+                    "expect_window": { "type": "string", "description": "Abort before input if active window title/app does not contain this substring" },
+                    "expect_app": { "type": "string", "description": "Abort before input if active app does not contain this substring" },
+                    "yield_human_ms": { "type": "integer", "description": "Abort if human HID idle time < ms" },
                     "continue_on_error": { "type": "boolean" }
                 },
                 "required": ["steps"]
             }
-        },
-        {
-            "name": "world_clipboard",
-            "description": "Read or write the target machine's system clipboard (UTF-8 text). Pure-Rust on both macOS and Linux X11.",
+        }),
+        json!({
+            "name": "world_ax",
+            "description": "Inspect accessibility controls (macOS AX, Linux AT-SPI2, and Chromium CDP DOM/ARIA with unique CSS selectors), extract visible page text (text: true), hit-test a point via at: [x, y], or press a control ID (ax-... or cdp:N) natively.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "set": { "type": "string", "description": "If provided, writes this text to the clipboard; omit to read" },
+                    "host": { "type": "string" },
+                    "query": { "type": "string", "description": "Filter controls by label/role substring" },
+                    "press": { "type": "string", "description": "Exact control ID (ax-... or cdp:N) to press natively" },
+                    "window": { "type": "integer", "description": "Optional window ID (inspect/press without stealing focus)" },
+                    "at": {
+                        "type": "array",
+                        "items": { "type": "integer" },
+                        "minItems": 2,
+                        "maxItems": 2,
+                        "description": "Point [x, y] to hit-test which control sits underneath"
+                    },
+                    "coord_space": { "type": "string", "enum": ["image", "screen"], "description": "Coordinate space for at (default 'image')" },
+                    "coord_width": { "type": "integer" },
+                    "coord_height": { "type": "integer" },
+                    "limit": { "type": "integer", "description": "Maximum number of controls to return" },
+                    "text": { "type": "boolean", "description": "Also return visible page text (page_url, page_title, page_text) on CDP-enabled Chromium windows" }
+                }
+            }
+        }),
+        json!({
+            "name": "world_windows",
+            "description": "List visible windows (IDs, apps, titles, bounds), active window, cursor, screen dimensions, platform, permissions, and daemon version.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
                     "host": { "type": "string" }
                 }
             }
-        },
-        {
-            "name": "world_sh",
-            "description": "Run a shell command directly on the target machine (inherits DISPLAY and a11y env on Linux).",
+        }),
+        json!({
+            "name": "world_clipboard",
+            "description": "Read or write the target machine's system clipboard (UTF-8 text).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string" },
-                    "cwd": { "type": "string" },
-                    "timeout_ms": { "type": "integer", "description": "Timeout ms (default 30000, max 300000)" },
-                    "host": { "type": "string" }
-                },
-                "required": ["command"]
+                    "host": { "type": "string" },
+                    "set": { "type": "string", "description": "Text to set in clipboard; omit to read current clipboard" }
+                }
             }
-        },
-        {
-            "name": "world_write",
-            "description": "Write UTF-8 text directly to a file on the target machine with zero shell escaping.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "content": { "type": "string" },
-                    "mode": { "type": "string", "description": "Optional octal file mode e.g. '755'" },
-                    "host": { "type": "string" }
-                },
-                "required": ["path", "content"]
-            }
-        },
-        {
-            "name": "world_read",
-            "description": "Read a UTF-8 text file directly from the target machine.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "host": { "type": "string" }
-                },
-                "required": ["path"]
-            }
-        }
-    ])
+        }),
+    ];
+
+    if expose_fs {
+        tools.extend([
+            json!({
+                "name": "world_sh",
+                "description": "Run a shell command on the target machine (fast, deterministic; use for files, scripts, git, apps).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "host": { "type": "string" },
+                        "command": { "type": "string", "description": "Shell command string" },
+                        "cwd": { "type": "string" },
+                        "timeout_ms": { "type": "integer", "description": "Timeout ms (default 30000, max 300000)" }
+                    },
+                    "required": ["command"]
+                }
+            }),
+            json!({
+                "name": "world_write",
+                "description": "Write UTF-8 text directly to a file on the target machine (creates parent dirs, zero shell escaping).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "host": { "type": "string" },
+                        "path": { "type": "string" },
+                        "content": { "type": "string" },
+                        "mode": { "type": "string", "description": "Optional octal mode e.g. '755'" }
+                    },
+                    "required": ["path", "content"]
+                }
+            }),
+            json!({
+                "name": "world_read",
+                "description": "Read a UTF-8 text file directly from the target machine.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "host": { "type": "string" },
+                        "path": { "type": "string" }
+                    },
+                    "required": ["path"]
+                }
+            }),
+        ]);
+    }
+
+    Value::Array(tools)
+}
+
+fn parse_region_arg(args: &Value) -> Result<Option<Rect>> {
+    let Some(r) = args.get("region") else {
+        return Ok(None);
+    };
+    if r.is_null() {
+        return Ok(None);
+    }
+    let rect: Rect = serde_json::from_value(r.clone()).context("invalid region object {x,y,w,h}")?;
+    Ok(Some(rect))
+}
+
+fn parse_format_arg(args: &Value) -> ImageFormatKind {
+    match args.get("format").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("png") => ImageFormatKind::Png,
+        _ => ImageFormatKind::Jpeg,
+    }
 }
 
 fn parse_coord_space_arg(args: &Value, default_space: CoordSpace) -> Result<CoordSpace> {
@@ -340,21 +344,10 @@ fn parse_coord_space_arg(args: &Value, default_space: CoordSpace) -> Result<Coor
     }
 }
 
-fn parse_format_arg(args: &Value) -> ImageFormatKind {
-    match args.get("format").and_then(|v| v.as_str()) {
-        Some(s) if s.eq_ignore_ascii_case("png") => ImageFormatKind::Png,
-        _ => ImageFormatKind::Jpeg,
-    }
-}
-
-fn parse_region_arg(args: &Value) -> Result<Option<Rect>> {
-    match args.get("region") {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => {
-            let r: Rect = serde_json::from_value(v.clone()).context("invalid region {x,y,w,h}")?;
-            anyhow::ensure!(r.is_valid(), "region width and height must be positive");
-            Ok(Some(r))
-        }
+fn parse_ax_mode_arg(args: &Value) -> Result<AxMode> {
+    match args.get("ax") {
+        None | Some(Value::Null) => Ok(AxMode::None),
+        Some(v) => serde_json::from_value::<AxMode>(v.clone()).context("invalid 'ax' argument"),
     }
 }
 
@@ -375,21 +368,21 @@ async fn call_tool(
     let host_arg = args
         .get("host")
         .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
         .or(default_server);
 
     match name {
         "world_status" => {
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let st = c.status().await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&st)? })])
+            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&st)? })])
         }
         "world_windows" => {
             let c = Client::resolve(host_arg, timeout, autostart).await?;
-            let w = c.windows().await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&w)? })])
+            let resp = c.windows().await?;
+            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
         }
         "world_see" => {
-            let c = Client::resolve(host_arg, timeout, autostart).await?;
             let req = SeeRequest {
                 max_width: args.get("max_width").and_then(|v| v.as_u64()).unwrap_or(1024) as u32,
                 quality: args.get("quality").and_then(|v| v.as_u64()).unwrap_or(78) as u8,
@@ -397,14 +390,17 @@ async fn call_tool(
                 region: parse_region_arg(&args)?,
                 windows: args.get("windows").and_then(|v| v.as_bool()).unwrap_or(false),
                 cursor: args.get("cursor").and_then(|v| v.as_bool()).unwrap_or(true),
+                ax: parse_ax_mode_arg(&args)?,
+                ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize),
             };
+            let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = c.see(&req).await?;
             let mut meta = serde_json::to_value(&resp)?;
             if let Some(obj) = meta.as_object_mut() {
                 obj.remove("jpeg_b64");
             }
             Ok(vec![
-                json!({ "type": "text", "text": serde_json::to_string_pretty(&meta)? }),
+                json!({ "type": "text", "text": serde_json::to_string(&meta)? }),
                 json!({ "type": "image", "data": resp.jpeg_b64, "mimeType": mime_for(resp.format) }),
             ])
         }
@@ -415,26 +411,13 @@ async fn call_tool(
                 .context("world_open requires 'target'")?
                 .to_string();
             let wait = match args.get("wait") {
-                Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-                Some(Value::Bool(true)) => {
-                    let t = target.trim();
-                    if t.starts_with("http://") || t.starts_with("https://") {
-                        Some("__url__".to_string())
-                    } else {
-                        Some(
-                            args.get("app")
-                                .and_then(|v| v.as_str())
-                                .map(str::to_string)
-                                .unwrap_or_else(|| t.to_string()),
-                        )
-                    }
-                }
+                Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+                Some(Value::Bool(true)) => Some("__url__".to_string()),
                 _ => None,
             };
             let app = args.get("app").and_then(|v| v.as_str()).map(str::to_string);
             let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(12_000);
             let see = args.get("see").and_then(|v| v.as_bool()).unwrap_or(false);
-            let c = Client::resolve(host_arg, timeout, autostart).await?;
             if see {
                 let req = RunRequest {
                     steps: vec![Step::Open { target, wait, app, timeout_ms }],
@@ -452,12 +435,17 @@ async fn call_tool(
                     expect_app: None,
                     yield_human_ms: None,
                     continue_on_error: false,
+                    ax: parse_ax_mode_arg(&args)?,
+                    ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize),
                 };
+                let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart).await?;
                 let resp = c.run(&req).await?;
                 return run_resp_to_mcp(resp);
             }
-            let resp = c.open(&OpenRequest { target, wait, app, timeout_ms }).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&resp)? })])
+            let open_req = OpenRequest { target, wait, app, timeout_ms };
+            let c = Client::resolve(host_arg, timeout.max(open_req.estimated_timeout()), autostart).await?;
+            let resp = c.open(&open_req).await?;
+            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
         }
         "world_focus" => {
             let (id, query) = match args.get("target") {
@@ -487,12 +475,14 @@ async fn call_tool(
                     expect_app: None,
                     yield_human_ms: None,
                     continue_on_error: false,
+                    ax: parse_ax_mode_arg(&args)?,
+                    ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize),
                 };
                 let resp = c.run(&req).await?;
                 return run_resp_to_mcp(resp);
             }
             let resp = c.focus(&FocusRequest { id, query }).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&resp)? })])
+            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
         }
         "world_ax" => {
             let at = match args.get("at") {
@@ -511,10 +501,12 @@ async fn call_tool(
                 coord_space: parse_coord_space_arg(&args, CoordSpace::Image)?,
                 coord_width: args.get("coord_width").and_then(|v| v.as_u64()).map(|v| v as u32),
                 coord_height: args.get("coord_height").and_then(|v| v.as_u64()).map(|v| v as u32),
+                limit: args.get("limit").and_then(|v| v.as_u64()).map(|v| v as usize),
+                text: args.get("text").and_then(|v| v.as_bool()).unwrap_or(false),
             };
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = c.ax(&req).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&resp)? })])
+            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
         }
         "world_run" => {
             let steps_val = args
@@ -538,8 +530,10 @@ async fn call_tool(
                 expect_app: args.get("expect_app").and_then(|v| v.as_str()).map(str::to_string),
                 yield_human_ms: args.get("yield_human_ms").and_then(|v| v.as_u64()),
                 continue_on_error: args.get("continue_on_error").and_then(|v| v.as_bool()).unwrap_or(false),
+                ax: parse_ax_mode_arg(&args)?,
+                ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize),
             };
-            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart).await?;
             let resp = c.run(&req).await?;
             run_resp_to_mcp(resp)
         }
@@ -547,7 +541,7 @@ async fn call_tool(
             let text = args.get("set").and_then(|v| v.as_str()).map(str::to_string);
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = c.clipboard(&ClipboardRequest { text }).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&resp)? })])
+            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
         }
         "world_sh" => {
             let command = args
@@ -560,7 +554,7 @@ async fn call_tool(
             let req_timeout = Duration::from_millis(timeout_ms.clamp(1000, 300_000) + 5000);
             let c = Client::resolve(host_arg, timeout.max(req_timeout), autostart).await?;
             let resp = c.exec(&ExecRequest { command, cwd, timeout_ms, stdin: None }).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&resp)? })])
+            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
         }
         "world_write" => {
             let path = args.get("path").and_then(|v| v.as_str()).context("world_write requires 'path'")?.to_string();
@@ -578,7 +572,7 @@ async fn call_tool(
                     mode,
                 })
                 .await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&resp)? })])
+            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
         }
         "world_read" => {
             let path = args.get("path").and_then(|v| v.as_str()).context("world_read requires 'path'")?.to_string();
@@ -588,7 +582,7 @@ async fn call_tool(
             let content = String::from_utf8_lossy(&bytes).into_owned();
             Ok(vec![json!({
                 "type": "text",
-                "text": serde_json::to_string_pretty(&json!({
+                "text": serde_json::to_string(&json!({
                     "ok": true,
                     "path": resp.path,
                     "size": resp.size,
@@ -607,9 +601,41 @@ fn run_resp_to_mcp(resp: RunResponse) -> Result<Vec<Value>> {
     if let Some(obj) = meta.as_object_mut() {
         obj.remove("jpeg_b64");
     }
-    let mut content = vec![json!({ "type": "text", "text": serde_json::to_string_pretty(&meta)? })];
+    let mut content = vec![json!({ "type": "text", "text": serde_json::to_string(&meta)? })];
     if let Some(b64) = img_b64 {
         content.push(json!({ "type": "image", "data": b64, "mimeType": mime_for(fmt) }));
     }
     Ok(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mcp_default_surface_is_five_tools_and_with_fs_adds_three() {
+        let base = tool_definitions(false);
+        let base_names: Vec<&str> = base
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(
+            base_names,
+            vec!["world_see", "world_run", "world_ax", "world_windows", "world_clipboard"]
+        );
+
+        let full = tool_definitions(true);
+        let full_names: Vec<&str> = full
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(full_names.len(), 8);
+        assert!(full_names.contains(&"world_sh"));
+        assert!(full_names.contains(&"world_write"));
+        assert!(full_names.contains(&"world_read"));
+    }
 }

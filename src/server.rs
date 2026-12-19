@@ -137,9 +137,60 @@ struct ServerState {
     hostname: String,
     ts: std::sync::RwLock<TsRuntime>,
     last_view: Arc<std::sync::RwLock<Option<LastView>>>,
+    last_ax_hash: Arc<std::sync::RwLock<Option<u64>>>,
     auth_policy: AuthPolicy,
     exec_enabled: bool,
     display: Option<String>,
+}
+
+fn hash_ax_snapshot(active: Option<&WindowInfo>, controls: &[ControlInfo]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Some(a) = active {
+        a.id.hash(&mut h);
+        a.title.hash(&mut h);
+    }
+    controls.len().hash(&mut h);
+    for c in controls {
+        c.id.hash(&mut h);
+        c.role.hash(&mut h);
+        c.name.hash(&mut h);
+        c.enabled.hash(&mut h);
+        c.focused.hash(&mut h);
+        c.selector.hash(&mut h);
+        if let Some(b) = c.bounds {
+            (b.x / 4, b.y / 4, b.w / 4, b.h / 4).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn collect_inline_ax(
+    driver: &dyn DesktopDriver,
+    mode: AxMode,
+    limit: Option<usize>,
+    last_ax_hash: &std::sync::RwLock<Option<u64>>,
+) -> (Option<Vec<ControlInfo>>, Option<bool>, Option<String>) {
+    if !mode.is_enabled() {
+        return (None, None, None);
+    }
+    let cap = limit.unwrap_or(80).clamp(1, 500);
+    match driver.ax_controls(None, None) {
+        Ok((act, mut ctrls, note)) => {
+            ctrls.truncate(cap);
+            let h = hash_ax_snapshot(act.as_ref(), &ctrls);
+            let prev = last_ax_hash.read().ok().and_then(|g| *g);
+            if let Ok(mut g) = last_ax_hash.write() {
+                *g = Some(h);
+            }
+            if mode == AxMode::Diff && prev == Some(h) {
+                (None, Some(true), None)
+            } else {
+                (Some(ctrls), if mode == AxMode::Diff { Some(false) } else { None }, note)
+            }
+        }
+        Err(e) => (None, None, Some(format!("ax error: {e:#}"))),
+    }
 }
 
 fn json_resp<T: Serialize>(code: StatusCode, body: &T) -> Response<RespBody> {
@@ -328,16 +379,30 @@ async fn dispatch(
             ))
         }
         (Method::GET, "/windows") => {
-            let (screen, active, windows, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let hostname = state.hostname.clone();
+            let exec_enabled = state.exec_enabled;
+            let (st, active, windows, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let st = driver.status()?;
                 let (active, windows) = driver.windows()?;
                 let pointer = driver.pointer();
-                Ok((st.screen, active, windows, pointer))
+                Ok((st, active, windows, pointer))
             })
             .await??;
             Ok(json_resp(
                 StatusCode::OK,
-                &WindowsResponse { ok: true, screen, active, pointer, windows },
+                &WindowsResponse {
+                    ok: true,
+                    screen: st.screen,
+                    active,
+                    pointer,
+                    windows,
+                    version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                    platform: Some(st.platform.to_string()),
+                    hostname: Some(hostname),
+                    exec_enabled: Some(exec_enabled),
+                    screen_recording: Some(st.screen_recording),
+                    accessibility: Some(st.accessibility),
+                },
             ))
         }
         (Method::POST, "/see") => {
@@ -349,12 +414,15 @@ async fn dispatch(
                     region: None,
                     windows: false,
                     cursor: false,
+                    ax: AxMode::None,
+                    ax_limit: None,
                 }
             } else {
                 serde_json::from_slice(&body).context("invalid SeeRequest JSON")?
             };
             let t0 = Instant::now();
             let last_view = state.last_view.clone();
+            let last_ax_hash = state.last_ax_hash.clone();
             let resp = tokio::task::spawn_blocking(move || -> Result<SeeResponse> {
                 let st = driver.status()?;
                 let cap = driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor)?;
@@ -370,6 +438,7 @@ async fn dispatch(
                 }
                 let (active, wins) = driver.windows().unwrap_or((None, Vec::new()));
                 let pointer = driver.pointer();
+                let (ax, ax_unchanged, ax_note) = collect_inline_ax(&*driver, req.ax, req.ax_limit, &last_ax_hash);
                 Ok(SeeResponse {
                     ok: true,
                     screen: st.screen,
@@ -382,6 +451,9 @@ async fn dispatch(
                     active,
                     pointer,
                     windows: if req.windows { wins } else { Vec::new() },
+                    ax,
+                    ax_unchanged,
+                    ax_note,
                     jpeg_b64: B64.encode(&cap.bytes),
                     elapsed_ms: t0.elapsed().as_millis() as u64,
                 })
@@ -420,7 +492,19 @@ async fn dispatch(
             .await??;
             Ok(json_resp(
                 StatusCode::OK,
-                &WindowsResponse { ok: true, screen, active, pointer, windows: Vec::new() },
+                &WindowsResponse {
+                    ok: true,
+                    screen,
+                    active,
+                    pointer,
+                    windows: Vec::new(),
+                    version: None,
+                    platform: None,
+                    hostname: None,
+                    exec_enabled: None,
+                    screen_recording: None,
+                    accessibility: None,
+                },
             ))
         }
         (Method::POST, "/open") => {
@@ -478,6 +562,8 @@ async fn dispatch(
                     coord_space: CoordSpace::Screen,
                     coord_width: None,
                     coord_height: None,
+                    limit: None,
+                    text: false,
                 }
             } else {
                 serde_json::from_slice(&body).context("invalid AxRequest")?
@@ -504,6 +590,9 @@ async fn dispatch(
                         active,
                         pressed: Some(pressed),
                         controls: Vec::new(),
+                        page_text: None,
+                        page_url: None,
+                        page_title: None,
                         note: if pressed { None } else { Some(format!("control {pid} not found")) },
                     });
                 }
@@ -525,7 +614,39 @@ async fn dispatch(
                             .unwrap_or(i64::MAX)
                     });
                 }
-                Ok(AxResponse { ok: true, active, pressed: None, controls, note })
+                if let Some(lim) = req.limit {
+                    controls.truncate(lim.clamp(1, 500));
+                }
+                let (mut page_url, mut page_title, mut page_text) = (None, None, None);
+                if req.text {
+                    if let Ok((act, wins)) = driver.windows() {
+                        let target = match req.window {
+                            Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(act),
+                            None => act,
+                        };
+                        if let Some(ref tw) = target {
+                            if crate::platform::cdp::is_chromium_app(&tw.app) {
+                                if let Some(port) = crate::platform::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
+                                    if let Ok((u, t, txt)) = crate::platform::cdp::read_page_text(port, Some(tw), 12_000) {
+                                        page_url = Some(u);
+                                        page_title = Some(t);
+                                        page_text = Some(txt);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(AxResponse {
+                    ok: true,
+                    active,
+                    pressed: None,
+                    controls,
+                    page_text,
+                    page_url,
+                    page_title,
+                    note,
+                })
             })
             .await??;
             Ok(json_resp(StatusCode::OK, &resp))
@@ -534,7 +655,8 @@ async fn dispatch(
             let req: RunRequest = serde_json::from_slice(&body).context("invalid RunRequest")?;
             ensure!(!req.steps.is_empty() && req.steps.len() <= 256, "steps must be 1..=256");
             let last_view = state.last_view.clone();
-            let resp = tokio::task::spawn_blocking(move || execute_run(&*driver, req, &last_view)).await??;
+            let last_ax_hash = state.last_ax_hash.clone();
+            let resp = tokio::task::spawn_blocking(move || execute_run(&*driver, req, &last_view, &last_ax_hash)).await??;
             Ok(json_resp(StatusCode::OK, &resp))
         }
         _ => Ok(err_resp(StatusCode::NOT_FOUND, format!("unknown route {path}"))),
@@ -1052,6 +1174,7 @@ fn execute_run(
     driver: &dyn DesktopDriver,
     req: RunRequest,
     last_view: &std::sync::RwLock<Option<LastView>>,
+    last_ax_hash: &std::sync::RwLock<Option<u64>>,
 ) -> Result<RunResponse> {
     let t0 = Instant::now();
     let mut results = Vec::with_capacity(req.steps.len());
@@ -1071,6 +1194,7 @@ fn execute_run(
     } else {
         None
     };
+    let mut cdp_session: Option<crate::platform::cdp::CdpWebSession> = None;
 
     for (index, step) in req.steps.iter().enumerate() {
         let op = step_name(step).to_string();
@@ -1092,11 +1216,11 @@ fn execute_run(
                             (mx, my, None)
                         }
                         _ => {
-                            let lookup_q = text.as_deref();
+                            let lookup_q = if id.is_some() { None } else { text.as_deref() };
                             let (_, ctrls, _) = driver.ax_controls(lookup_q, *window)?;
                             let matched = if let Some(exact_id) = id.as_deref() {
                                 ctrls.into_iter().find(|c| c.id == exact_id)
-                            } else if let Some(q) = lookup_q {
+                            } else if let Some(q) = text.as_deref() {
                                 let q_lc = q.to_ascii_lowercase();
                                 // Prefer exact name match, then enabled with bounds
                                 ctrls
@@ -1191,6 +1315,7 @@ fn execute_run(
                     out
                 }
                 Step::Open { target, wait, app, timeout_ms } => {
+                    cdp_session = None;
                     let prev_active = driver.windows().ok().and_then(|(a, _)| a);
                     let note = driver.open(target)?;
                     if let Some(w) = wait {
@@ -1200,13 +1325,25 @@ fn execute_run(
                         Ok(Some(note))
                     }
                 }
-                Step::Focus { id, query } => driver.focus(*id, query.as_deref()).map(|w| {
-                    w.map(|info| format!("focused {} [{}] ({})", info.title, info.app, info.id))
-                }),
+                Step::Focus { id, query } => {
+                    cdp_session = None;
+                    driver.focus(*id, query.as_deref()).map(|w| {
+                        w.map(|info| format!("focused {} [{}] ({})", info.title, info.app, info.id))
+                    })
+                }
                 Step::WebFill { .. } | Step::WebClick { .. } | Step::WebWait { .. } => {
                     driver.windows().and_then(|(active, _)| {
                         let win = active.context("no active browser window")?;
-                        crate::platform::cdp::web_step(&win, step)?;
+                        let need_new = cdp_session.as_ref().is_none_or(|s| !s.matches_window(&win));
+                        if need_new {
+                            cdp_session = Some(crate::platform::cdp::CdpWebSession::connect(&win)?);
+                        }
+                        let res = cdp_session.as_mut().unwrap().run_step(step);
+                        if res.is_err() {
+                            // Drop cached socket on error so subsequent steps reconnect cleanly
+                            cdp_session = None;
+                        }
+                        res?;
                         Ok(None)
                     })
                 }
@@ -1274,13 +1411,13 @@ fn execute_run(
         }
     }
 
-    let effective_settle = req.settle_ms;
-    let min_initial = if !has_input {
+    // Skip post-run visual settle captures when no screenshot is requested or no input was dispatched.
+    let effective_settle = if !req.see || !has_input { 0 } else { req.settle_ms };
+    let last_was_web_wait = matches!(req.steps.last(), Some(Step::WebWait { .. }));
+    let min_initial = if effective_settle == 0 || last_was_web_wait {
         0
-    } else if req.see {
-        240
     } else {
-        80
+        240
     };
     let settled_ms = settle_visual(driver, effective_settle, min_initial, pre_luma.as_ref());
     let st = driver.status()?;
@@ -1317,6 +1454,8 @@ fn execute_run(
         (None, None, None, None, None)
     };
 
+    let (ax, ax_unchanged, ax_note) = collect_inline_ax(driver, req.ax, req.ax_limit, last_ax_hash);
+
     let first_err = results.iter().find(|r| !r.ok);
     let failed_step = first_err.map(|r| r.index);
     let error = first_err
@@ -1347,6 +1486,9 @@ fn execute_run(
         image_size,
         scale_x,
         scale_y,
+        ax,
+        ax_unchanged,
+        ax_note,
     })
 }
 
@@ -1471,6 +1613,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
             auth_url: ts_auth_url.clone(),
         }),
         last_view: Arc::new(std::sync::RwLock::new(None)),
+        last_ax_hash: Arc::new(std::sync::RwLock::new(None)),
         auth_policy,
         exec_enabled: !opts.no_exec,
         display: opts.display.clone().or_else(|| std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())),

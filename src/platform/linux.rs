@@ -124,7 +124,9 @@ impl ClipboardOwner {
         self.tx
             .send(ClipboardCmd::Set { bytes: text.as_bytes().to_vec(), ack: ack_tx })
             .map_err(|_| anyhow::anyhow!("clipboard thread exited"))?;
-        ack_rx.recv().context("clipboard ack failed")?
+        ack_rx
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|_| anyhow::anyhow!("clipboard thread ack timed out"))?
     }
 
     fn get(&self) -> Result<String> {
@@ -132,7 +134,9 @@ impl ClipboardOwner {
         self.tx
             .send(ClipboardCmd::Get { ack: ack_tx })
             .map_err(|_| anyhow::anyhow!("clipboard thread exited"))?;
-        ack_rx.recv().context("clipboard get ack failed")?
+        ack_rx
+            .recv_timeout(Duration::from_secs(3))
+            .map_err(|_| anyhow::anyhow!("clipboard thread get timed out"))?
     }
 }
 
@@ -400,19 +404,26 @@ impl X11State {
     }
 
     fn press_mods(&self, modifiers: &[String]) -> Result<Vec<Keycode>> {
-        let mut held = Vec::new();
+        // Validate and resolve every modifier before pressing any so a bad token never leaks a held key.
+        let mut to_press = Vec::new();
         for raw in modifiers {
             let t = raw.trim();
             if t.is_empty() { continue; }
             let sym = modifier_keysym(t).with_context(|| format!("unknown modifier {t:?}"))?;
             let (kc, _) = self.keysym_map.get(&sym).copied()
                 .with_context(|| format!("unmapped X11 modifier {t:?}"))?;
-            if !held.contains(&kc) {
-                self.conn.xtest_fake_input(2, kc, 0, self.root, 0, 0, 0)?;
-                self.conn.flush()?;
-                held.push(kc);
-                thread::sleep(Duration::from_millis(5));
+            if !to_press.contains(&kc) {
+                to_press.push(kc);
             }
+        }
+        let mut held = Vec::with_capacity(to_press.len());
+        for kc in to_press {
+            if let Err(e) = self.conn.xtest_fake_input(2, kc, 0, self.root, 0, 0, 0).and_then(|_| self.conn.flush()) {
+                self.release_mods(&held);
+                return Err(e.into());
+            }
+            held.push(kc);
+            thread::sleep(Duration::from_millis(5));
         }
         Ok(held)
     }
@@ -781,14 +792,23 @@ impl X11State {
     }
 
     fn paste_text(&self, text: &str, enter: bool) -> Result<()> {
+        let prev = self.clipboard.get().ok();
         self.clipboard.set(text)?;
         thread::sleep(Duration::from_millis(16));
-        self.key_combo("ctrl+v", 1)?;
-        thread::sleep(Duration::from_millis(35));
-        if enter {
-            self.key_combo("enter", 1)?;
+        let res = (|| -> Result<()> {
+            self.key_combo("ctrl+v", 1)?;
+            thread::sleep(Duration::from_millis(50));
+            if enter {
+                self.key_combo("enter", 1)?;
+            }
+            Ok(())
+        })();
+        if let Some(old) = prev {
+            if !old.is_empty() && old != text {
+                let _ = self.clipboard.set(&old);
+            }
         }
-        Ok(())
+        res
     }
 }
 
@@ -973,7 +993,7 @@ impl Platform {
         let res = f(guard.as_ref().unwrap());
         if let Err(ref e) = res {
             let msg = format!("{e:#}");
-            if msg.contains("Connection") || msg.contains("Broken pipe") || msg.contains("EOF") || msg.contains("connection") {
+            if msg.contains("Connection") || msg.contains("Broken pipe") || msg.contains("EOF") || msg.contains("connection") || msg.contains("clipboard thread") {
                 *guard = None;
             }
         }
@@ -1182,25 +1202,33 @@ impl DesktopDriver for Platform {
                 thread::sleep(Duration::from_millis(10));
                 s.conn.xtest_fake_input(4, button, 0, s.root, 0, 0, 0)?;
                 s.conn.sync()?;
-                let steps = (ms / 10).clamp(8, 120);
-                let delay = u64::from(ms.clamp(40, 3000)) / u64::from(steps);
-                let max_x = i32::from(s.width.saturating_sub(1));
-                let max_y = i32::from(s.height.saturating_sub(1));
-                let sx1 = x1.clamp(0, max_x);
-                let sy1 = y1.clamp(0, max_y);
-                let sx2 = x2.clamp(0, max_x);
-                let sy2 = y2.clamp(0, max_y);
-                for i in 1..=steps {
-                    let t = f64::from(i) / f64::from(steps);
-                    let ease = if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 };
-                    let px = (f64::from(sx1) + f64::from(sx2 - sx1) * ease).round() as i16;
-                    let py = (f64::from(sy1) + f64::from(sy2 - sy1) * ease).round() as i16;
-                    s.conn.xtest_fake_input(6, 0, 0, s.root, px, py, 0)?;
-                    s.conn.flush()?;
-                    thread::sleep(Duration::from_millis(delay.max(4)));
-                }
-                s.conn.xtest_fake_input(5, button, 0, s.root, 0, 0, 0)?;
-                s.conn.sync()?;
+                let drag_res = (|| -> Result<()> {
+                    let steps = (ms / 10).clamp(8, 120);
+                    let delay = u64::from(ms.clamp(40, 3000)) / u64::from(steps);
+                    let max_x = i32::from(s.width.saturating_sub(1));
+                    let max_y = i32::from(s.height.saturating_sub(1));
+                    let sx1 = x1.clamp(0, max_x);
+                    let sy1 = y1.clamp(0, max_y);
+                    let sx2 = x2.clamp(0, max_x);
+                    let sy2 = y2.clamp(0, max_y);
+                    for i in 1..=steps {
+                        let t = f64::from(i) / f64::from(steps);
+                        let ease = if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 };
+                        let px = (f64::from(sx1) + f64::from(sx2 - sx1) * ease).round() as i16;
+                        let py = (f64::from(sy1) + f64::from(sy2 - sy1) * ease).round() as i16;
+                        s.conn.xtest_fake_input(6, 0, 0, s.root, px, py, 0)?;
+                        s.conn.flush()?;
+                        thread::sleep(Duration::from_millis(delay.max(4)));
+                    }
+                    Ok(())
+                })();
+                let rel_res: Result<()> = s
+                    .conn
+                    .xtest_fake_input(5, button, 0, s.root, 0, 0, 0)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|_| s.conn.sync().map_err(anyhow::Error::from));
+                drag_res?;
+                rel_res?;
                 Ok(())
             })();
             s.release_mods(&held);
@@ -1250,13 +1278,36 @@ impl DesktopDriver for Platform {
 
     fn key_hold(&self, key: &str, ms: u64) -> Result<()> {
         self.with_x11(|s| {
-            let ksym = key_token_to_keysym(key.trim()).with_context(|| format!("unknown key {key:?}"))?;
-            let (kc, _) = s.keysym_map.get(&ksym).copied().with_context(|| format!("unmapped key {key:?}"))?;
-            s.conn.xtest_fake_input(2, kc, 0, s.root, 0, 0, 0)?;
-            s.conn.sync()?;
+            let trimmed = key.trim();
+            ensure!(!trimmed.is_empty(), "empty key");
+            let mut held_kcs: Vec<Keycode> = Vec::new();
+            let parts: Vec<&str> = if trimmed == "+" {
+                vec!["plus"]
+            } else {
+                trimmed.split('+').map(str::trim).filter(|p| !p.is_empty()).collect()
+            };
+            // Resolve all tokens before sending any KeyPress
+            for tok in parts {
+                let ksym = modifier_keysym(tok)
+                    .or_else(|| key_token_to_keysym(tok))
+                    .with_context(|| format!("unknown key {tok:?} in {key:?}"))?;
+                let (kc, _) = s.keysym_map.get(&ksym).copied()
+                    .with_context(|| format!("unmapped key {tok:?} in {key:?}"))?;
+                if !held_kcs.contains(&kc) {
+                    held_kcs.push(kc);
+                }
+            }
+            let mut pressed = Vec::with_capacity(held_kcs.len());
+            for kc in held_kcs {
+                if let Err(e) = s.conn.xtest_fake_input(2, kc, 0, s.root, 0, 0, 0).and_then(|_| s.conn.flush()) {
+                    s.release_mods(&pressed);
+                    return Err(e.into());
+                }
+                pressed.push(kc);
+            }
+            let _ = s.conn.sync();
             thread::sleep(Duration::from_millis(ms.clamp(20, 5000)));
-            s.conn.xtest_fake_input(3, kc, 0, s.root, 0, 0, 0)?;
-            s.conn.sync()?;
+            s.release_mods(&pressed);
             Ok(())
         })
     }
@@ -1306,6 +1357,13 @@ impl DesktopDriver for Platform {
                             return Ok((win.or(target), controls, merged_note));
                         }
                     }
+                } else if controls.is_empty() && note.is_none() {
+                    let diag = if query.is_some() {
+                        "0 matching controls (query missed or Chromium has no --remote-debugging-port)".to_string()
+                    } else {
+                        "0 interactive controls exposed (Chromium without --force-renderer-accessibility or --remote-debugging-port)".to_string()
+                    };
+                    return Ok((win.or(target), controls, Some(diag)));
                 }
             }
         }

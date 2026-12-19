@@ -5,9 +5,7 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const WORLD_BIN = existsSync(join(homedir(), ".local/bin/world"))
-  ? join(homedir(), ".local/bin/world")
-  : "world";
+const WORLD_BIN = process.env.WORLD_BIN || "world";
 
 const SHOT_DIR = join(homedir(), "Temp", "world-shots");
 
@@ -64,11 +62,18 @@ const ButtonSchema = Type.Union([
 
 const StepSchema = Type.Union([
   Type.Object({
-    op: Type.Literal("click"),
+    op: Type.Union([
+      Type.Literal("click"),
+      Type.Literal("double_click"),
+      Type.Literal("triple_click"),
+      Type.Literal("right_click"),
+      Type.Literal("middle_click"),
+    ]),
     x: Type.Optional(Type.Integer({ description: "Logical X coordinate (0..screen[0]). Omit when using text or id." })),
     y: Type.Optional(Type.Integer({ description: "Logical Y coordinate (0..screen[1]). Omit when using text or id." })),
     text: Type.Optional(Type.String({ description: "Locate & click accessibility control by label/role substring (macOS AX & Linux AT-SPI2)" })),
-    id: Type.Optional(Type.String({ description: "Exact AX control ID from world.ax()" })),
+    id: Type.Optional(Type.String({ description: "Exact AX/CDP control ID from world.ax() (e.g. 'cdp:3' or 'ax-...')" })),
+    selector: Type.Optional(Type.String({ description: "Unique CSS selector in focused CDP Chromium (unified with web_click)" })),
     window: Type.Optional(Type.Integer({ description: "Optional window ID for text/id lookup" })),
     button: Type.Optional(ButtonSchema),
     clicks: Type.Optional(Type.Integer({ minimum: 1, maximum: 3, description: "1=single, 2=double, 3=triple" })),
@@ -106,6 +111,7 @@ const StepSchema = Type.Union([
     op: Type.Literal("key"),
     combo: Type.String({ description: "Key or chord: 'enter', 'escape', 'cmd+l', 'cmd+shift+s', 'ctrl+c'" }),
     count: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
+    ms: Type.Optional(Type.Integer({ minimum: 10, maximum: 10000, description: "Optional hold duration ms (unified with key_hold)" })),
   }),
   Type.Object({
     op: Type.Literal("key_hold"),
@@ -119,7 +125,14 @@ const StepSchema = Type.Union([
   }),
   Type.Object({
     op: Type.Literal("paste"),
-    text: Type.String({ description: "Paste via clipboard (preserves user clipboard on macOS)" }),
+    text: Type.Union([Type.String(), Type.Array(Type.String(), { minItems: 1, maxItems: 64 })], { description: "String or array of lines to paste via clipboard (preserves prior clipboard)" }),
+    enter: Type.Optional(Type.Boolean()),
+    gap_ms: Type.Optional(Type.Integer({ description: "Delay between lines in ms when text is an array (default 70)" })),
+  }),
+  Type.Object({
+    op: Type.Literal("fill"),
+    selector: Type.Optional(Type.String({ description: "Unique CSS selector in focused CDP Chromium (or omit to paste into focused field)" })),
+    text: Type.String({ description: "Text to insert (pass '' with selector to clear)" }),
     enter: Type.Optional(Type.Boolean()),
   }),
   Type.Object({
@@ -180,8 +193,9 @@ const StepSchema = Type.Union([
     window: Type.Optional(Type.String({ description: "Wait until a window title/app contains this substring" })),
     app: Type.Optional(Type.String({ description: "Optional app filter when waiting for window" })),
     ax: Type.Optional(Type.String({ description: "Wait until an enabled AX control matches this substring" })),
-    ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 15000, description: "Fixed delay in ms (when not waiting for window/ax)" })),
-    timeout_ms: Type.Optional(Type.Integer({ description: "Timeout in ms for window/ax wait (default 12000)" })),
+    selector: Type.Optional(Type.String({ description: "Wait for unique visible CSS selector in CDP Chromium (unified with web_wait)" })),
+    ms: Type.Optional(Type.Integer({ minimum: 0, maximum: 15000, description: "Fixed delay in ms (when not waiting for window/ax/selector)" })),
+    timeout_ms: Type.Optional(Type.Integer({ description: "Timeout in ms (default 12000)" })),
   }),
 ]);
 
@@ -255,6 +269,9 @@ const SeeOutputSchema = Type.Object({
   active: Type.Optional(WindowInfoSchema),
   pointer: Type.Optional(PointerInfoSchema),
   windows: Type.Optional(Type.Array(WindowInfoSchema)),
+  ax: Type.Optional(Type.Array(AxControlSchema)),
+  ax_unchanged: Type.Optional(Type.Boolean()),
+  ax_note: Type.Optional(Type.String()),
   elapsed_ms: Type.Integer(),
   image_path: Type.String(),
   image: Type.Optional(ImageBlockSchema),
@@ -290,6 +307,7 @@ const AxControlSchema = Type.Object({
   name: Type.String(),
   value: Type.Optional(Type.String()),
   bounds: Type.Optional(RectSchema),
+  selector: Type.Optional(Type.String()),
   enabled: Type.Boolean(),
   focused: Type.Boolean(),
 });
@@ -299,6 +317,9 @@ const AxOutputSchema = Type.Object({
   active: Type.Optional(WindowInfoSchema),
   controls: Type.Array(AxControlSchema),
   pressed: Type.Optional(Type.Boolean()),
+  page_text: Type.Optional(Type.String()),
+  page_url: Type.Optional(Type.String()),
+  page_title: Type.Optional(Type.String()),
   note: Type.Optional(Type.String()),
 });
 
@@ -316,6 +337,9 @@ const RunOutputSchema = Type.Object({
   format: Type.Optional(ImageFormatSchema),
   scale_x: Type.Optional(Type.Number()),
   scale_y: Type.Optional(Type.Number()),
+  ax: Type.Optional(Type.Array(AxControlSchema)),
+  ax_unchanged: Type.Optional(Type.Boolean()),
+  ax_note: Type.Optional(Type.String()),
   image_path: Type.Optional(Type.String()),
   image: Type.Optional(ImageBlockSchema),
 });
@@ -450,7 +474,7 @@ function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.1.4).
+const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.2.0).
 
 ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
 - status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
@@ -462,8 +486,8 @@ ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); ins
 - see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, cursor?, windows?, host? }) — screenshot (default 1024px) + scale_x/scale_y + active + pointer + res.image (pass cursor:true to draw a crosshair at the pointer; save_as writes on the local caller machine; use world.push for remote hosts).
 - open({ target, wait?: string|boolean, app?, timeout_ms?, see?, cursor?, save_as?, format?, max_width?, host? }) — open URL/file/app (URL wait:true waits smartly for browser; fast-fails if launcher errors).
 - focus({ target|id, see?, cursor?, max_width?, host? }) — raise & verify frontmost window.
-- ax({ query?, press?, window?, at?: [x,y], coord_space?: "image"|"screen", host? }) — macOS AX & Linux AT-SPI2 controls with bounds, hit-test via at:[x,y], or press by ID.
-- run({ steps, coord_space?: "image"|"screen", coord_width?, coord_height?, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, cursor?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (pass coord_space:"image" to use coordinates directly from the last screenshot with zero mental scaling; click supports x/y OR text/id; scroll supports optional x/y; two-phase pixel-change settle before see:true).
+- ax({ query?, press?, window?, at?: [x,y], coord_space?: "image"|"screen", limit?, text?, host? }) — macOS AX, Linux AT-SPI2, & Chromium CDP DOM/ARIA controls (with unique CSS `selector` hints), `text: true` for instant page innerText, hit-test via at:[x,y], or press by ID (`ax-...` or `cdp:N`).
+- run({ steps, coord_space?: "image"|"screen", coord_width?, coord_height?, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, cursor?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (pass coord_space:"image" to use coordinates directly from the last screenshot; click/double_click/right_click; on CDP Chromium: web_fill, web_click, web_wait using unique CSS selectors from world.ax()).
 
 OPERATING RULES (SPEED & RELIABILITY):
 1. Start with ONE tools.world.status() call to get screen [W,H], active window, open_apps, accessibility.
@@ -718,6 +742,8 @@ export default function (pi: ExtensionAPI) {
       save_as: Type.Optional(Type.String({ description: "Save screenshot on the local caller machine at this path (supports ~/...; .png auto-selects PNG). Use world.push to copy to a remote host." })),
       cursor: Type.Optional(Type.Boolean({ description: "Draw a high-contrast crosshair overlay at the current cursor position" })),
       windows: Type.Optional(Type.Boolean({ description: "Include full window list" })),
+      ax: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("diff")], { description: "Also return interactive AX/CDP controls in one call (true or 'diff' to omit unchanged)" })),
+      ax_limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500, description: "Max inline AX controls when ax is set (default 80)" })),
     }),
     outputSchema: SeeOutputSchema,
     async execute(_id, params: any) {
@@ -729,6 +755,9 @@ export default function (pi: ExtensionAPI) {
       if (params.quality) args.push("--quality", String(params.quality));
       if (params.cursor) args.push("--cursor");
       if (params.windows) args.push("--windows");
+      if (params.ax === true) args.push("--ax=full");
+      else if (params.ax === "diff") args.push("--ax=diff");
+      if (params.ax_limit !== undefined) args.push("--ax-limit", String(params.ax_limit));
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data, true);
     },
@@ -819,14 +848,16 @@ export default function (pi: ExtensionAPI) {
     label: "world.ax",
     namespace: ns,
     exposure: "codemode",
-    description: "Inspect accessibility controls (macOS AX & Linux AT-SPI2), hit-test a point via at: [x, y], or press a control by ID.",
+    description: "Inspect accessibility controls (macOS AX, Linux AT-SPI2, and Chromium CDP DOM/ARIA with CSS selector hints), extract page text (text: true), hit-test via at: [x, y], or press by ID (ax-... or cdp:N).",
     parameters: Type.Object({
       host: Type.Optional(Type.String()),
       query: Type.Optional(Type.String({ description: "Filter controls by label/role substring" })),
-      press: Type.Optional(Type.String({ description: "Exact control ID (ax-...) to press natively" })),
+      press: Type.Optional(Type.String({ description: "Exact control ID (ax-... or cdp:N) to press natively" })),
       window: Type.Optional(Type.Integer({ description: "Optional window ID (inspect/press without stealing focus)" })),
       at: Type.Optional(Type.Array(Type.Integer(), { minItems: 2, maxItems: 2, description: "[x, y] point to hit-test which control sits underneath" })),
       coord_space: Type.Optional(Type.Union([Type.Literal("screen"), Type.Literal("image")], { description: "Coordinate space for 'at': 'screen' (default logical) or 'image' (last see screenshot pixels)" })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500, description: "Optional max number of controls to return" })),
+      text: Type.Optional(Type.Boolean({ description: "When true on CDP Chromium, also return page_url, page_title, and page_text (innerText)" })),
     }),
     outputSchema: AxOutputSchema,
     async execute(_id, params: any) {
@@ -838,6 +869,8 @@ export default function (pi: ExtensionAPI) {
         args.push("--at", `${params.at[0]},${params.at[1]}`);
       }
       if (params.coord_space) args.push("--coord-space", String(params.coord_space));
+      if (params.limit !== undefined) args.push("--limit", String(params.limit));
+      if (params.text) args.push("--text");
       const data = await execWorld(args, { host: resolveHostArg(params) });
       return okResult(data);
     },
@@ -860,6 +893,8 @@ export default function (pi: ExtensionAPI) {
       yield_human_ms: Type.Optional(Type.Integer({ description: "Abort if human used mouse/keyboard within this many ms (e.g. 400)" })),
       settle_ms: Type.Optional(Type.Integer({ description: "Visual settle wait ms after batch (default 550; two-phase pixel-change + quiet)" })),
       see: Type.Optional(Type.Boolean({ description: "Capture post-batch screenshot (res.image) after visual settle" })),
+      ax: Type.Optional(Type.Union([Type.Boolean(), Type.Literal("diff")], { description: "Return interactive AX/CDP controls after batch (true or 'diff' to omit unchanged)" })),
+      ax_limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500, description: "Max inline AX controls when ax is set (default 80)" })),
       cursor: Type.Optional(Type.Boolean({ description: "Draw cursor crosshair overlay on post-batch screenshot" })),
       format: Type.Optional(ImageFormatSchema),
       save_as: Type.Optional(Type.String({ description: "Optional local caller path to save screenshot when see: true" })),
@@ -886,11 +921,24 @@ export default function (pi: ExtensionAPI) {
         expect_app: params.expect_app,
         yield_human_ms: params.yield_human_ms,
         continue_on_error: Boolean(params.continue_on_error),
+        ax: params.ax ?? false,
+        ax_limit: params.ax_limit,
       };
       const args = ["run", "-"];
       if (shotInfo) args.push("-o", shotInfo.path);
+      let estMs = 20_000 + Math.min(payload.settle_ms ?? 550, 5_000);
+      for (const s of Array.isArray(params.steps) ? params.steps : []) {
+        if (!s || typeof s !== "object") continue;
+        if (s.op === "sleep") estMs += Math.min(Number(s.ms) || 0, 15_000);
+        else if (s.op === "wait") estMs += Math.min(Number(s.ms ?? s.timeout_ms) || 12_000, 30_000);
+        else if (s.op === "web_wait") estMs += Math.min(Number(s.timeout_ms) || 12_000, 30_000);
+        else if (s.op === "open" && s.wait) estMs += Math.min(Number(s.timeout_ms) || 12_000, 30_000);
+        else estMs += 1_500;
+      }
+      const timeoutSec = Math.min(180, Math.max(45, Math.ceil(estMs / 1000)));
       const data = await execWorld(args, {
         host: resolveHostArg(params),
+        timeoutSec,
         stdin: JSON.stringify(payload),
         allowNonZeroJson: true,
       });

@@ -12,11 +12,11 @@ One binary (`world`) gives AI agents and scripts the entire computer — shell, 
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh
 ```
 
-Installs `world` to `~/.local/bin/world` using prebuilt GitHub Release binaries (macOS Apple Silicon / Intel, Linux x86_64 / arm64), with automatic fallback to `cargo build --release` when no prebuilt asset matches.
+Installs `world` straight onto your `PATH` (first writable directory on `PATH`, e.g. `/opt/homebrew/bin`, `/usr/local/bin`, or `~/.local/bin`) using prebuilt GitHub Release binaries (macOS Apple Silicon / Intel, Linux x86_64 / arm64), with automatic fallback to `cargo build --release` when no prebuilt asset matches.
 
 Options:
 ```bash
-curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.1.4 sh
+curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.2.0 sh
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 ```
@@ -53,7 +53,7 @@ Target any host on demand with `-S <host>` / `-H <host>` or `WORLD_SERVER=<host>
 ## Capabilities
 
 - **Unified surface** — mix shell (`sh`), clean file I/O (`write`, `read`, `push`, `pull`), clipboard (`clipboard`), accessibility (`ax`), and GUI (`open`, `focus`, `run`, `see`) over the same endpoint.
-- **Single-round-trip GUI batching + image-space coords** — send multi-step JSON or `-s` DSL sequences to `world run` with `--coord-space image` (click directly in the last screenshot's pixels with zero math), `expect_window` / `expect_app` focus guards, human-activity yield (`--yield-human`), optional `--cursor` overlay, and automatic two-phase pixel-change + quiet settle.
+- **Single-round-trip GUI batching + image-space coords** — send multi-step JSON or `-s` DSL sequences to `world run` with `--coord-space image` (click directly in the last screenshot's pixels with zero math), `expect_window` / `expect_app` focus guards, human-activity yield (`--yield-human-ms`), optional `--cursor` overlay, and automatic two-phase pixel-change + quiet settle.
 - **Built-in stdio MCP server (`world mcp`)** — connect Devin, Claude Code, Codex, Cursor, or any MCP client directly to `world` with inline screenshot returns and image-space coordinates by default.
 - **Zero-dependency Linux X11** — pure-Rust `x11rb` handles screen capture, XTest input, EWMH window control, AND full `CLIPBOARD` read/write (no `xclip`/`xsel` required).
 - **Native accessibility on both OSes** — macOS Accessibility (AXUIElement) and pure-Rust Linux AT-SPI2 over D-Bus, supporting semantic queries, point hit-testing (`--at x,y`), and native press / click-by-label without pixel guessing.
@@ -73,13 +73,13 @@ Target any host on demand with `-S <host>` / `-H <host>` or `WORLD_SERVER=<host>
 | Command | Purpose |
 | --- | --- |
 | `world status` | Screen geometry, active window, open apps, cursor, permissions, Tailscale state |
-| `world see [-o path] [--format png] [--cursor] [--max-width 0]` | Capture screenshot + active window + cursor + `scale_x`/`scale_y` |
+| `world see [-o path] [--format png] [--cursor] [--ax[=diff]]` | Capture screenshot + active window + cursor + optional inline AX controls |
 | `world windows` | List visible windows with IDs, app, title, and bounds |
 | `world open <url\|file\|app> [--wait <str>] [--see]` | Open natively and optionally wait for its window + screenshot |
 | `world focus <id\|query> [--see]` | Raise and verify the frontmost window |
 | `world ax [-q <str>] [--at x,y] [--press <id>]` | Query accessibility controls, hit-test a point, or press by ID |
 | `world run [-s <step>...] [--coord-space image] [--see] [--cursor]` | Execute batched GUI steps (JSON stdin or `-s` DSL) with guards & settle |
-| `world mcp` | Start the built-in stdio MCP server (inline screenshots + image-space coords) |
+| `world mcp [--with-fs]` | Built-in stdio MCP server (5 tight GUI tools by default; `--with-fs` adds `sh`/`read`/`write`) |
 | `world sh <cmd>` | Run a shell command on the target machine (inherits display & a11y env) |
 | `world write <remote> / read <remote>` | Direct UTF-8 file read/write with zero shell escaping |
 | `world push <local> <remote> / pull <remote> [local]` | Binary file transfer up to 20 MiB |
@@ -102,15 +102,18 @@ For example, on a page with a search form:
 ```sh
 world run --settle 0 - <<'JSON'
 [
-  {"op":"web_fill","selector":"input[name=q]","text":"example","enter":true},
-  {"op":"web_wait","selector":"#results","timeout_ms":8000},
-  {"op":"web_click","selector":"#results li:first-child a"}
+  {"op":"fill","selector":"input[name=q]","text":"example","enter":true},
+  {"op":"wait","selector":"#results","timeout_ms":8000},
+  {"op":"click","selector":"#results li:first-child a"}
 ]
 JSON
 ```
 
-- `web_fill` selects the contents of a text input or textarea and inserts
-  nonempty text without using the OS clipboard. `enter` defaults to false.
+- `web_fill` selects the contents of a text/number/date/time input, textarea,
+  or `contenteditable` element and inserts text (or clears when `text: ""`) without
+  using the OS clipboard. `enter` defaults to false.
+- `world ax` on a CDP-enabled Chromium tab also returns unique CSS `selector`
+  hints on controls and supports `--text` (`text: true`) for instant page text extraction.
 - `web_click` scrolls the element into view and clicks its center using CDP.
 - `web_wait` checks visibility, not network idle. It does not require page
   focus and retries transient execution-context loss during navigation.
@@ -124,7 +127,7 @@ Keep visual settling enabled if you need a screenshot of the result.
 
 ## Agent Integrations
 
-- **MCP (Devin, Claude Code, Codex, Cursor, Windsurf):** run `world mcp` (or `world -S macbook mcp`) as a stdio MCP server — screenshots come back inline in a single tool call and pointer coordinates default to `coord_space: "image"`.
+- **MCP (Devin, Claude Code, Codex, Cursor, Windsurf):** run `world mcp` (5 tight default tools: `world_see`, `world_run`, `world_ax`, `world_windows`, `world_clipboard`; pass `--with-fs` or `-S <remote>` to also expose `world_sh`/`world_read`/`world_write`). Screenshots return inline with compact JSON metadata, optional `ax: true | "diff"`, and image-space coordinates by default.
 - **Built-in skill:** run `world skill` or load [`skills/world/SKILL.md`](skills/world/SKILL.md).
 - **Pi coding agent:** drop [`pi-extension/world.ts`](pi-extension/world.ts) into `~/.pi/agent/extensions/` to expose typed `tools.world.*` codemode tools with automatic cache-friendly screenshot pruning.
 

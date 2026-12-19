@@ -58,6 +58,9 @@ pub struct ControlInfo {
     pub focused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Rect>,
+    /// Unique CSS selector when available (e.g. Chromium CDP controls) — directly usable in web_fill/web_click/web_wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -103,6 +106,18 @@ pub struct WindowsResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<PointerInfo>,
     pub windows: Vec<WindowInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exec_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_recording: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessibility: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -135,6 +150,64 @@ pub enum CoordSpace {
     Image,
 }
 
+/// Controls optional inline accessibility-control return on `see` and `run`:
+/// - `false` / `"none"` (default): do not query AX controls
+/// - `true` / `"full"`: include interactive controls (+ unique CSS selectors on Chromium)
+/// - `"diff"`: include controls only if changed since the previous inline AX snapshot, else set `ax_unchanged: true`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AxMode {
+    #[default]
+    None,
+    Full,
+    Diff,
+}
+
+impl AxMode {
+    pub fn is_enabled(self) -> bool {
+        self != AxMode::None
+    }
+}
+
+impl Serialize for AxMode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            AxMode::None => serializer.serialize_bool(false),
+            AxMode::Full => serializer.serialize_bool(true),
+            AxMode::Diff => serializer.serialize_str("diff"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AxMode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct AxModeVisitor;
+        impl<'de> serde::de::Visitor<'de> for AxModeVisitor {
+            type Value = AxMode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, r#"boolean or "none" | "full" | "diff""#)
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<AxMode, E> {
+                Ok(if v { AxMode::Full } else { AxMode::None })
+            }
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<AxMode, E> {
+                match s.trim().to_ascii_lowercase().as_str() {
+                    "" | "false" | "none" | "off" | "0" => Ok(AxMode::None),
+                    "true" | "full" | "on" | "1" => Ok(AxMode::Full),
+                    "diff" | "delta" | "changes" => Ok(AxMode::Diff),
+                    other => Err(E::custom(format!(r#"invalid ax mode "{other}"; expected true, false, or "diff""#))),
+                }
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<AxMode, E> {
+                Ok(AxMode::None)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<AxMode, E> {
+                Ok(AxMode::None)
+            }
+        }
+        deserializer.deserialize_any(AxModeVisitor)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeeRequest {
     #[serde(default = "default_max_width")]
@@ -150,6 +223,12 @@ pub struct SeeRequest {
     /// Draw a subtle crosshair/dot at the current cursor position on the returned image.
     #[serde(default)]
     pub cursor: bool,
+    /// Optionally include interactive AX/CDP controls alongside the screenshot (true | false | "diff").
+    #[serde(default)]
+    pub ax: AxMode,
+    /// Optional cap on inline AX controls when `ax` is enabled (default 80).
+    #[serde(default)]
+    pub ax_limit: Option<usize>,
 }
 
 fn default_max_width() -> u32 { 1024 }
@@ -177,6 +256,12 @@ pub struct SeeResponse {
     pub pointer: Option<PointerInfo>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub windows: Vec<WindowInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax: Option<Vec<ControlInfo>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_unchanged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_note: Option<String>,
     pub jpeg_b64: String,
     pub elapsed_ms: u64,
 }
@@ -217,6 +302,14 @@ pub struct OpenRequest {
     pub timeout_ms: u64,
 }
 
+impl OpenRequest {
+    /// Conservative HTTP client timeout covering open + optional wait + overhead.
+    pub fn estimated_timeout(&self) -> std::time::Duration {
+        let wait_ms = if self.wait.is_some() { self.timeout_ms.min(60_000) } else { 0 };
+        std::time::Duration::from_millis((wait_ms + 15_000).clamp(15_000, 120_000))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AxRequest {
     #[serde(default)]
@@ -234,6 +327,12 @@ pub struct AxRequest {
     pub coord_width: Option<u32>,
     #[serde(default)]
     pub coord_height: Option<u32>,
+    /// Optional maximum number of controls to return (agents frequently pass limit).
+    #[serde(default)]
+    pub limit: Option<usize>,
+    /// When true on a CDP-enabled Chromium window, also return visible page text (url, title, innerText).
+    #[serde(default)]
+    pub text: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -245,6 +344,12 @@ pub struct AxResponse {
     pub pressed: Option<bool>,
     #[serde(default)]
     pub controls: Vec<ControlInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }
@@ -418,6 +523,81 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
         if let Some(q) = map.remove("query") {
             map.entry("window".to_string()).or_insert(q);
         }
+    }
+
+    // Case 4: normalize common LLM click aliases (double_click, triple_click, right_click, middle_click)
+    match map.get("op").and_then(|v| v.as_str()) {
+        Some("double_click" | "dblclick") => {
+            map.insert("op".into(), serde_json::Value::String("click".into()));
+            map.entry("clicks".to_string()).or_insert(serde_json::Value::Number(2.into()));
+        }
+        Some("triple_click") => {
+            map.insert("op".into(), serde_json::Value::String("click".into()));
+            map.entry("clicks".to_string()).or_insert(serde_json::Value::Number(3.into()));
+        }
+        Some("right_click" | "context_click") => {
+            map.insert("op".into(), serde_json::Value::String("click".into()));
+            map.entry("button".to_string()).or_insert(serde_json::Value::Number(3.into()));
+        }
+        Some("middle_click") => {
+            map.insert("op".into(), serde_json::Value::String("click".into()));
+            map.entry("button".to_string()).or_insert(serde_json::Value::Number(2.into()));
+        }
+        _ => {}
+    }
+
+    // Case 5: unified v0.2 ops — collapse overlapping click/press/web_click, fill/web_fill,
+    // paste/paste_lines, key/key_hold, and wait/web_wait onto canonical Step variants while
+    // keeping every legacy op name working seamlessly.
+    match map.get("op").and_then(|v| v.as_str()) {
+        Some("click") => {
+            let has_xy = map.contains_key("x") || map.contains_key("y");
+            let has_sel = map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
+            let has_id = map.get("id").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
+            let has_custom_btn = map.contains_key("button")
+                || map.contains_key("clicks")
+                || map.contains_key("count")
+                || map.contains_key("modifiers");
+            if !has_xy && has_sel {
+                map.insert("op".into(), serde_json::Value::String("web_click".into()));
+            } else if !has_xy && has_id && !has_custom_btn {
+                // Plain {op: "click", id: "cdp:3" | "ax-..."} dispatches native AXPress / trusted CDP click
+                map.insert("op".into(), serde_json::Value::String("press".into()));
+            }
+        }
+        Some("fill") => {
+            if map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
+                map.insert("op".into(), serde_json::Value::String("web_fill".into()));
+            } else {
+                // Fallback when fill has no CSS selector: paste into focused field
+                map.insert("op".into(), serde_json::Value::String("paste".into()));
+            }
+        }
+        Some("paste") => {
+            if let Some(serde_json::Value::Array(arr)) = map.get("text").cloned() {
+                map.remove("text");
+                map.insert("op".into(), serde_json::Value::String("paste_lines".into()));
+                map.insert("lines".into(), serde_json::Value::Array(arr));
+            } else if map.contains_key("lines") {
+                map.insert("op".into(), serde_json::Value::String("paste_lines".into()));
+            }
+        }
+        Some("key") => {
+            if map.contains_key("ms") {
+                map.insert("op".into(), serde_json::Value::String("key_hold".into()));
+                if !map.contains_key("key") {
+                    if let Some(c) = map.remove("combo") {
+                        map.insert("key".into(), c);
+                    }
+                }
+            }
+        }
+        Some("wait") => {
+            if map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
+                map.insert("op".into(), serde_json::Value::String("web_wait".into()));
+            }
+        }
+        _ => {}
     }
 
     serde_json::Value::Object(map)
@@ -654,9 +834,54 @@ pub struct RunRequest {
     pub yield_human_ms: Option<u64>,
     #[serde(default)]
     pub continue_on_error: bool,
+    /// Optionally include interactive AX/CDP controls in the response (true | false | "diff").
+    #[serde(default)]
+    pub ax: AxMode,
+    /// Optional cap on inline AX controls when `ax` is enabled (default 80).
+    #[serde(default)]
+    pub ax_limit: Option<usize>,
 }
 
 fn default_run_settle_ms() -> u64 { 550 }
+
+impl RunRequest {
+    /// Conservative HTTP client timeout derived from declared step budgets so valid
+    /// multi-step batches (e.g. sleep + wait + web_wait + settle) never abort mid-flight.
+    pub fn estimated_timeout(&self) -> std::time::Duration {
+        let mut ms: u64 = 15_000;
+        for step in &self.steps {
+            ms = ms.saturating_add(match step {
+                Step::Sleep { ms } => (*ms).min(15_000),
+                Step::Settle { max_ms } => (*max_ms).min(5_000) + 500,
+                Step::Wait { ms: Some(d), .. } => (*d).min(15_000),
+                Step::Wait { window: None, ax: None, timeout_ms, .. } => (*timeout_ms).min(5_000),
+                Step::Wait { timeout_ms, .. } => (*timeout_ms).min(30_000),
+                Step::WebWait { timeout_ms, .. } => (*timeout_ms).clamp(50, 30_000) + 500,
+                Step::WebClick { .. } | Step::WebFill { .. } => 3_000,
+                Step::Open { wait: Some(_), timeout_ms, .. } => (*timeout_ms).min(30_000) + 2_000,
+                Step::Open { .. } => 3_000,
+                Step::Drag { ms, count, gap_ms, .. } => {
+                    let n = u64::from((*count).clamp(1, 20));
+                    n * (u64::from((*ms).clamp(40, 3000)) + (*gap_ms).min(2000) + 200)
+                }
+                Step::Click { count, gap_ms, .. } => {
+                    let n = u64::from((*count).clamp(1, 50));
+                    n * ((*gap_ms).min(2000) + 150)
+                }
+                Step::KeyHold { ms, .. } => (*ms).clamp(20, 5_000) + 200,
+                Step::PasteLines { lines, gap_ms, .. } => {
+                    (lines.len() as u64).min(200) * ((*gap_ms).min(2000) + 120)
+                }
+                _ => 400,
+            });
+        }
+        ms = ms.saturating_add(self.settle_ms.min(5_000));
+        if self.see {
+            ms = ms.saturating_add(2_000);
+        }
+        std::time::Duration::from_millis(ms.clamp(15_000, 180_000))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepResult {
@@ -695,6 +920,12 @@ pub struct RunResponse {
     pub scale_x: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale_y: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax: Option<Vec<ControlInfo>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_unchanged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ax_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -747,5 +978,88 @@ mod tests {
             }
             other => panic!("expected Step::Expect, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn normalizes_click_aliases_and_estimates_dynamic_run_timeout() {
+        let steps = parse_steps_json(
+            r##"[
+                {"op": "double_click", "x": 100, "y": 200},
+                {"op": "right_click", "x": 50, "y": 60},
+                {"op": "middle_click", "x": 10, "y": 20},
+                {"op": "sleep", "ms": 15000},
+                {"op": "sleep", "ms": 15000},
+                {"op": "web_wait", "selector": "#done", "timeout_ms": 12000}
+            ]"##,
+        )
+        .unwrap();
+        assert_eq!(steps.len(), 6);
+        match &steps[0] {
+            Step::Click { clicks, button, x, y, .. } => {
+                assert_eq!(*clicks, 2);
+                assert_eq!(*button, 1);
+                assert_eq!(*x, Some(100));
+                assert_eq!(*y, Some(200));
+            }
+            other => panic!("expected double click, got {other:?}"),
+        }
+        match &steps[1] {
+            Step::Click { button, .. } => assert_eq!(*button, 3),
+            other => panic!("expected right click, got {other:?}"),
+        }
+        match &steps[2] {
+            Step::Click { button, .. } => assert_eq!(*button, 2),
+            other => panic!("expected middle click, got {other:?}"),
+        }
+        let req = RunRequest {
+            steps,
+            settle_ms: 550,
+            see: true,
+            max_width: 1024,
+            quality: 78,
+            format: ImageFormatKind::Jpeg,
+            region: None,
+            cursor: false,
+            coord_space: CoordSpace::Image,
+            coord_width: None,
+            coord_height: None,
+            expect_window: None,
+            expect_app: None,
+            yield_human_ms: None,
+            continue_on_error: false,
+            ax: AxMode::None,
+            ax_limit: None,
+        };
+        let timeout = req.estimated_timeout();
+        assert!(timeout.as_secs() >= 55, "expected dynamic timeout >= 55s, got {timeout:?}");
+        assert!(timeout.as_secs() <= 180);
+    }
+
+    #[test]
+    fn unified_v02_ops_and_ax_mode_deserialize() {
+        let steps = parse_steps_json(
+            r##"[
+                {"op": "click", "selector": "#submit"},
+                {"op": "click", "id": "cdp:3"},
+                {"op": "fill", "selector": "#email", "text": "a@b.com", "enter": true},
+                {"op": "fill", "text": "fallback paste"},
+                {"op": "paste", "text": ["line1", "line2"], "enter": true},
+                {"op": "key", "combo": "space", "ms": 400},
+                {"op": "wait", "selector": "#done", "timeout_ms": 2500}
+            ]"##,
+        )
+        .unwrap();
+        assert_eq!(steps.len(), 7);
+        assert!(matches!(&steps[0], Step::WebClick { selector } if selector == "#submit"));
+        assert!(matches!(&steps[1], Step::Press { id: Some(id), .. } if id == "cdp:3"));
+        assert!(matches!(&steps[2], Step::WebFill { selector, text, enter: true } if selector == "#email" && text == "a@b.com"));
+        assert!(matches!(&steps[3], Step::Paste { text, enter: false } if text == "fallback paste"));
+        assert!(matches!(&steps[4], Step::PasteLines { lines, enter: true, .. } if lines.len() == 2));
+        assert!(matches!(&steps[5], Step::KeyHold { key, ms: 400 } if key == "space"));
+        assert!(matches!(&steps[6], Step::WebWait { selector, timeout_ms: 2500 } if selector == "#done"));
+
+        assert_eq!(serde_json::from_str::<AxMode>("false").unwrap(), AxMode::None);
+        assert_eq!(serde_json::from_str::<AxMode>("true").unwrap(), AxMode::Full);
+        assert_eq!(serde_json::from_str::<AxMode>(r#""diff""#).unwrap(), AxMode::Diff);
     }
 }

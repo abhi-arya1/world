@@ -3,7 +3,7 @@ name: world
 description: Control local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), direct file read/write/transfer (write, read, push, pull), system clipboard (clipboard), accessibility tree & hit-testing (ax on macOS & Linux AT-SPI2), and fast batched GUI automation (status, windows, see, open, focus, run). Use whenever a task involves acting on another machine or interacting with desktop apps.
 ---
 
-# World — Native Computer Control (v0.1.4)
+# World — Native Computer Control (v0.2.0)
 
 World gives you the whole computer — shell, filesystem, clipboard, accessibility tree, and batched GUI — over one fast surface across macOS and Linux.
 
@@ -26,17 +26,18 @@ For an active Chromium window with an explicit local `--remote-debugging-port`,
 use unique top-level CSS selectors in `world.run` JSON steps:
 
 ```js
-await tools.world.run({ settle_ms: 0, steps: [
-  { op: "web_fill", selector: "input[name=q]", text: "pathlib", enter: true },
-  { op: "web_wait", selector: "#results", timeout_ms: 8000 },
-  { op: "web_click", selector: "#results li:first-child a" },
+await tools.world.run({ settle_ms: 0, ax: "diff", steps: [
+  { op: "fill", selector: "input[name=q]", text: "pathlib", enter: true },
+  { op: "wait", selector: "#results", timeout_ms: 8000 },
+  { op: "click", selector: "#results li:first-child a" },
 ] });
 ```
 
-- `web_fill` replaces text without using the clipboard. `enter` defaults to false.
-- `web_click` scrolls to and clicks the matching element. Both input steps wait up to two seconds for focus and readiness; neither retries dispatched input.
+- `world.ax()` on a CDP-enabled Chromium tab automatically includes a unique CSS `selector` field on controls (directly usable in `web_fill`/`web_click`/`web_wait`), and `world.ax({ text: true })` extracts visible page `innerText`, URL, and title in ~5 ms with zero scrolling.
+- `web_fill` replaces text in inputs (including `number`/`date`/`time`), textareas, and `contenteditable` editors without using the clipboard (pass `text: ""` to clear). `enter` defaults to false.
+- `web_click` scrolls to center and clicks the matching element (including styled `<label>`-backed checkboxes). Both input steps wait up to two seconds for focus and readiness; neither retries dispatched input.
 - `web_wait` waits for visibility without requiring page focus. It tolerates navigation context loss; `timeout_ms` defaults to 12000 (clamped to 50–30000). Wait for a selector unique to the destination.
-- Ambiguous matches fail. If you only have a `cdp:N` ID from `world.ax`, use `{ op: "press", id: "cdp:N" }`, not a CSS selector.
+- Ambiguous matches fail. If a control has no `selector` and only a `cdp:N` ID, use `{ op: "press", id: "cdp:N" }`.
 
 ## In Pi Codemode (`tools.world.*`)
 Inspect any tool's exact signature via `await api("world__run")` or `await describeNamespace("world")`.

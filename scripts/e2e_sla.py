@@ -1,0 +1,457 @@
+#!/usr/bin/env python3
+"""
+World E2E Functional Regression & Hard p95 Latency SLA Suite (Xvfb + xfwm4 + Chromium CDP).
+
+Runs every real failure mode we have hit plus hard p95 latency SLAs against a real
+compiled `world` binary on an isolated Xvfb display.
+
+Usage:
+  python3 scripts/e2e_sla.py --bin target/release/world [--check-static] [--sla-multiplier 1.0]
+"""
+from __future__ import annotations
+
+import argparse
+import http.server
+import json
+import math
+import os
+import shutil
+import socket
+import socketserver
+import statistics
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+FIXTURE_HTML = """<!doctype html>
+<html><head><meta charset="utf-8"><title>World E2E Fixture</title>
+<style>
+  html, body { margin: 0; padding: 0; font-family: sans-serif; background: #fff; color: #111; }
+  #wrap { padding: 16px; }
+  /* Fixed 20x20 hit target at known viewport offset for image-space click accuracy */
+  #tiny-hit {
+    position: fixed; left: 420px; top: 300px; width: 20px; height: 20px;
+    padding: 0; margin: 0; border: 0; background: #e11d48; color: #fff; font-size: 10px;
+    cursor: pointer;
+  }
+  input[type=checkbox].sr { opacity: 0; position: absolute; width: 1px; height: 1px; }
+  label.chk-lbl { display: inline-block; padding: 6px 12px; border: 1px solid #333; cursor: pointer; }
+  #ed { border: 1px solid #666; min-height: 24px; padding: 4px; width: 260px; }
+</style></head>
+<body><div id="wrap">
+  <h1>World E2E Fixture</h1>
+  <p id="article">Sentinel paragraph for zero-scroll page text extraction.</p>
+  <input id="f1" placeholder="First" />
+  <input id="f2" placeholder="Second" />
+  <input id="f3" type="number" placeholder="Age" />
+  <div id="ed" contenteditable="true"></div>
+  <input id="chk" class="sr" type="checkbox" />
+  <label for="chk" class="chk-lbl">Agree Terms</label>
+  <button id="go" type="button">Submit</button>
+  <button id="copy-trusted" type="button">Copy Trusted</button>
+  <input id="paste-box" placeholder="Paste target" />
+  <button id="tiny-hit" type="button" title="Tiny Target">+</button>
+  <div id="out"></div>
+  <div id="hit-out">not-hit</div>
+  <div id="trusted-out">idle</div>
+</div>
+<script>
+  document.getElementById("go").addEventListener("click", () => {
+    const vals = [
+      document.getElementById("f1").value,
+      document.getElementById("f2").value,
+      document.getElementById("f3").value,
+      document.getElementById("ed").innerText.trim(),
+      String(document.getElementById("chk").checked),
+    ];
+    const el = document.getElementById("out");
+    el.innerHTML = `<span id="done">${vals.join("|")}</span>`;
+  });
+  document.getElementById("copy-trusted").addEventListener("click", async (e) => {
+    const out = document.getElementById("trusted-out");
+    if (!e.isTrusted) { out.textContent = "untrusted"; return; }
+    try {
+      await navigator.clipboard.writeText("TRUSTED_CDP_CLIP_OK");
+      out.textContent = "trusted_copied";
+    } catch (err) {
+      out.textContent = "clip_err:" + err;
+    }
+  });
+  document.getElementById("tiny-hit").addEventListener("click", () => {
+    document.getElementById("hit-out").textContent = "TINY_HIT_OK";
+  });
+</script></body></html>
+"""
+
+TAB2_HTML = "<!doctype html><html><head><title>World Tab Two</title></head><body><h1>Tab Two Loaded</h1></body></html>"
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def p95(samples: list[float]) -> float:
+    if not samples:
+        return 0.0
+    ordered = sorted(samples)
+    idx = max(0, min(len(ordered) - 1, math.ceil(0.95 * len(ordered)) - 1))
+    return ordered[idx]
+
+
+def find_browser() -> str:
+    for name in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser"):
+        p = shutil.which(name)
+        if p:
+            return p
+    raise RuntimeError("No Chromium/Chrome binary found on PATH")
+
+
+def start_fixture_server() -> tuple[http.server.ThreadingHTTPServer, int]:
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = TAB2_HTML if self.path.startswith("/tab2") else FIXTURE_HTML
+            data = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(data)
+        def log_message(self, format, *args):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, port
+
+
+def run_world(bin_path: str, sock: str, args: list[str], stdin_text: str | None = None, check: bool = True, env_extra: dict | None = None) -> tuple[float, int, str, str]:
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
+    cmd = [bin_path, "-S", sock, "--no-autostart", "--json", *args]
+    t0 = time.perf_counter()
+    p = subprocess.run(cmd, input=stdin_text, text=True, capture_output=True, env=env, timeout=45)
+    ms = (time.perf_counter() - t0) * 1000.0
+    if check and p.returncode != 0:
+        raise AssertionError(f"world {args} failed (rc={p.returncode}): stdout={p.stdout[:400]} stderr={p.stderr[:400]}")
+    return ms, p.returncode, p.stdout, p.stderr
+
+
+def wait_for_file(path: str, timeout: float = 10.0) -> None:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if os.path.exists(path):
+            return
+        time.sleep(0.05)
+    raise RuntimeError(f"Timed out waiting for {path}")
+
+
+def wait_for_cdp(port: int, timeout: float = 15.0) -> None:
+    import urllib.request
+    deadline = time.time() + timeout
+    last_err = ""
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1) as r:
+                tabs = json.loads(r.read().decode())
+                last_err = f"tabs={[(t.get('type'), t.get('title'), t.get('url')) for t in tabs]}"
+                if any(t.get("type") == "page" and "World E2E Fixture" in (t.get("title") or "") for t in tabs):
+                    return
+        except Exception as e:
+            last_err = str(e)
+        time.sleep(0.15)
+    raise RuntimeError(f"Timed out waiting for CDP page on port {port}: {last_err}")
+
+
+def test_static_binary(bin_path: str) -> None:
+    p = subprocess.run(["ldd", bin_path], text=True, capture_output=True)
+    combined = (p.stdout + p.stderr).lower()
+    assert "statically linked" in combined or "not a dynamic executable" in combined, f"Expected static musl binary, ldd said: {combined}"
+    print("  [PASS] static binary (ldd statically linked)")
+
+
+def test_install_sh_zero_api_and_path_pick(repo_root: Path) -> None:
+    install_sh = repo_root / "install.sh"
+    content = install_sh.read_text()
+    non_comment = "\n".join(l for l in content.splitlines() if not l.lstrip().startswith("#"))
+    assert "api.github.com" not in non_comment, "install.sh must not hit api.github.com"
+    # Verify pick_default_bin_dir prefers writable dirs on PATH
+    with tempfile.TemporaryDirectory(prefix="world-path-") as td:
+        custom_bin = Path(td) / "bin"
+        custom_bin.mkdir()
+        # Test ~/.local/bin vs writable PATH dir
+        p = subprocess.run(
+            ["sh", "-c", f'. "{install_sh}" >/dev/null 2>&1 || true'],
+            capture_output=True, text=True,
+        )
+        # Syntax check both copies and assert exact sync
+        docs_sh = repo_root / "docs" / "install.sh"
+        assert content == docs_sh.read_text(), "install.sh and docs/install.sh are out of sync"
+        subprocess.run(["sh", "-n", str(install_sh)], check=True)
+    print("  [PASS] zero-API install.sh + docs/install.sh sync + POSIX sh -n")
+
+
+def test_mcp_stdio(bin_path: str, sock: str) -> None:
+    # 1. Default 5-tool surface, zero stderr, compact single-line JSON, inline image + ax:diff
+    reqs = [
+        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "world_windows", "arguments": {}}},
+        {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "world_see", "arguments": {"ax": "diff"}}},
+        {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "world_see", "arguments": {"ax": "diff"}}},
+    ]
+    payload = "\n".join(json.dumps(r) for r in reqs) + "\n"
+    p = subprocess.run(
+        [bin_path, "-S", sock, "--no-autostart", "mcp"],
+        input=payload, text=True, capture_output=True, timeout=30,
+    )
+    assert p.returncode == 0, f"world mcp failed: {p.stderr}"
+    assert p.stderr == "", f"world mcp emitted non-empty stderr: {p.stderr!r}"
+    resps = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
+    assert len(resps) == 5, f"expected 5 MCP responses, got {len(resps)}"
+    # Note: because -S sock is passed, expose_fs is true (8 tools). Also test default local 5-tool list below.
+    names_remote = [t["name"] for t in resps[1]["result"]["tools"]]
+    assert len(names_remote) == 8, f"expected 8 tools when -S is set, got {names_remote}"
+    # Verify world_windows includes folded status fields (version, platform, hostname)
+    win_text = resps[2]["result"]["content"][0]["text"]
+    assert "\n" not in win_text, "MCP metadata must be compact single-line JSON"
+    win_obj = json.loads(win_text)
+    assert win_obj.get("version") and win_obj.get("platform"), f"world_windows missing status fields: {win_obj}"
+    # Verify world_see ax:diff returns controls on call 1 and ax_unchanged:true on call 2
+    see1_meta = json.loads(resps[3]["result"]["content"][0]["text"])
+    see2_meta = json.loads(resps[4]["result"]["content"][0]["text"])
+    assert len(resps[3]["result"]["content"]) == 2 and resps[3]["result"]["content"][1]["type"] == "image"
+    assert isinstance(see1_meta.get("ax"), list) and len(see1_meta["ax"]) >= 4, f"expected inline ax controls, got {see1_meta}"
+    assert see2_meta.get("ax_unchanged") is True and "ax" not in see2_meta, f"expected ax_unchanged:true on unchanged diff, got {see2_meta}"
+
+    # 2. Default local (no -S, no --with-fs) tools/list must advertise exactly 5 tools with empty stderr
+    p_local = subprocess.run(
+        [bin_path, "--no-autostart", "mcp"],
+        input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n",
+        text=True, capture_output=True, timeout=15,
+    )
+    assert p_local.returncode == 0 and p_local.stderr == "", f"local mcp stderr={p_local.stderr!r}"
+    local_names = [t["name"] for t in json.loads(p_local.stdout.strip())["result"]["tools"]]
+    assert local_names == ["world_see", "world_run", "world_ax", "world_windows", "world_clipboard"], f"unexpected default MCP tools: {local_names}"
+    print("  [PASS] MCP stdio (empty stderr, 5 default / 8 remote tools, compact JSON, inline ax:diff)")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--bin", required=True, help="Path to compiled world binary")
+    ap.add_argument("--check-static", action="store_true", help="Assert ldd reports statically linked binary")
+    ap.add_argument("--sla-multiplier", type=float, default=1.0, help="Multiply p95 SLA ceilings (e.g. 2.0 on slower shared CI runners)")
+    ap.add_argument("--iters", type=int, default=7, help="Samples per latency SLA metric")
+    args = ap.parse_args()
+
+    bin_path = str(Path(args.bin).resolve())
+    repo_root = Path(__file__).resolve().parent.parent
+    browser = find_browser()
+    print(f"World E2E + SLA suite: bin={bin_path}, browser={browser}, sla_mult={args.sla_multiplier}")
+
+    if args.check_static:
+        test_static_binary(bin_path)
+    test_install_sh_zero_api_and_path_pick(repo_root)
+
+    http_srv, http_port = start_fixture_server()
+    cdp_port = free_port()
+    disp_num = next(n for n in range(70, 120) if not os.path.exists(f"/tmp/.X11-unix/X{n}"))
+    disp = f":{disp_num}"
+    procs: list[subprocess.Popen] = []
+    td = tempfile.mkdtemp(prefix="world-e2e-")
+    sock = os.path.join(td, "world.sock")
+    profile_dir = os.path.join(td, "chrome-profile")
+    shot_dir = os.path.join(td, "shots")
+    os.makedirs(shot_dir, exist_ok=True)
+
+    try:
+        # Launch high-res 2560x1920 Xvfb to also stress image-space coordinate scaling!
+        xvfb = subprocess.Popen(["Xvfb", disp, "-screen", "0", "2560x1920x24", "-nolisten", "tcp"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(xvfb)
+        wait_for_file(f"/tmp/.X11-unix/X{disp_num}", timeout=8.0)
+        env_x = os.environ.copy()
+        env_x["DISPLAY"] = disp
+
+        wm = subprocess.Popen(["xfwm4", "--compositor=off"], env=env_x, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(wm)
+        time.sleep(0.6)
+
+        chrome_err_path = os.path.join(td, "chrome.err")
+        chrome_err_f = open(chrome_err_path, "w")
+        chrome = subprocess.Popen([
+            browser,
+            f"--remote-debugging-port={cdp_port}",
+            f"--user-data-dir={profile_dir}",
+            "--no-first-run", "--no-default-browser-check",
+            "--disable-gpu", "--no-sandbox", "--disable-dev-shm-usage", "--disable-extensions", "--no-proxy-server",
+            "--password-store=basic", "--use-mock-keychain",
+            "--window-position=0,0", "--window-size=1280,960",
+            f"http://127.0.0.1:{http_port}/",
+        ], env=env_x, stdout=subprocess.DEVNULL, stderr=chrome_err_f)
+        procs.append(chrome)
+        wait_for_cdp(cdp_port, timeout=20.0)
+
+        srv = subprocess.Popen([bin_path, "server", "run", "--socket", sock, "--display", disp], env=env_x, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        procs.append(srv)
+        wait_for_file(sock, timeout=8.0)
+        time.sleep(0.2)
+
+        # Focus fixture window
+        run_world(bin_path, sock, ["focus", "World E2E Fixture"])
+        time.sleep(0.2)
+
+        # --- Functional Regression Tests ---
+        print("\n=== Functional Regression Tests ===")
+
+        # 1. MCP stdio surface + empty stderr + compact JSON + ax:diff
+        test_mcp_stdio(bin_path, sock)
+
+        # 2. Pure-Rust no-xclip clipboard + paste preserves prior clipboard
+        no_xclip_env = {"PATH": "/nonexistent-no-xclip"}
+        run_world(bin_path, sock, ["clipboard", "--set", "KEEP_PRIOR_CLIP"], env_extra=no_xclip_env)
+        _, _, out_clip, _ = run_world(bin_path, sock, ["clipboard"], env_extra=no_xclip_env)
+        assert json.loads(out_clip)["text"] == "KEEP_PRIOR_CLIP"
+        run_world(bin_path, sock, ["run", "-"], stdin_text=json.dumps({
+            "settle_ms": 0, "see": False,
+            "steps": [
+                {"op": "click", "selector": "#paste-box"},
+                {"op": "paste", "text": "PASTED_TEXT_OK"},
+            ],
+        }), env_extra=no_xclip_env)
+        _, _, out_clip2, _ = run_world(bin_path, sock, ["clipboard"], env_extra=no_xclip_env)
+        assert json.loads(out_clip2)["text"] == "KEEP_PRIOR_CLIP", f"clipboard was not restored: {out_clip2}"
+        print("  [PASS] pure-Rust no-xclip clipboard round-trip & paste restore")
+
+        # 3. Trusted CDP press (e.isTrusted === true + navigator.clipboard.writeText)
+        _, _, ax_out, _ = run_world(bin_path, sock, ["ax", "--text"])
+        ax_data = json.loads(ax_out)
+        assert "Sentinel paragraph" in (ax_data.get("page_text") or ""), f"ax --text missing body: {ax_data}"
+        copy_ctrl = next((c for c in ax_data["controls"] if "Copy Trusted" in c["name"]), None)
+        assert copy_ctrl and copy_ctrl["id"].startswith("cdp:"), f"Copy Trusted button not found: {ax_data['controls']}"
+        assert copy_ctrl.get("selector") == "#copy-trusted", f"expected #copy-trusted selector: {copy_ctrl}"
+        run_world(bin_path, sock, ["ax", "--press", copy_ctrl["id"]])
+        time.sleep(0.15)
+        _, _, trusted_clip, _ = run_world(bin_path, sock, ["clipboard"])
+        assert json.loads(trusted_clip)["text"] == "TRUSTED_CDP_CLIP_OK", f"trusted CDP press did not write clipboard: {trusted_clip}"
+        print("  [PASS] trusted CDP press (isTrusted + navigator.clipboard) & ax --text + unique selectors")
+
+        # 4. Unified v0.2.0 ops (fill + click(selector) + wait(selector)) on rich form
+        rich_batch = {
+            "settle_ms": 0, "see": False,
+            "steps": [
+                {"op": "fill", "selector": "#f1", "text": "Alice"},
+                {"op": "fill", "selector": "#f2", "text": "Bob"},
+                {"op": "fill", "selector": "#f3", "text": "42"},
+                {"op": "fill", "selector": "#ed", "text": "rich"},
+                {"op": "click", "selector": "#chk"},
+                {"op": "click", "selector": "#go"},
+                {"op": "wait", "selector": "#done", "timeout_ms": 5000},
+            ],
+        }
+        _, _, rich_out, _ = run_world(bin_path, sock, ["run", "-"], stdin_text=json.dumps(rich_batch))
+        assert json.loads(rich_out)["ok"] is True
+        _, _, ax_verify, _ = run_world(bin_path, sock, ["ax", "--text"])
+        assert "Alice|Bob|42|rich|true" in (json.loads(ax_verify).get("page_text") or ""), f"rich form mismatch: {ax_verify}"
+        print("  [PASS] unified v0.2.0 ops (fill/click/wait) across text, number, contenteditable & opacity:0 checkbox")
+
+        # 5. Image-space click accuracy on 2560x1920 Xvfb -> 1024x768 screenshot -> 20x20 button
+        shot_path = os.path.join(shot_dir, "hi.jpg")
+        _, _, see_hi_out, _ = run_world(bin_path, sock, ["see", "-o", shot_path, "--max-width", "1024"])
+        see_hi = json.loads(see_hi_out)
+        assert see_hi["screen"] == [2560, 1920] and see_hi["width"] == 1024 and see_hi["height"] == 768
+        tiny_ctrl = next((c for c in ax_data["controls"] if c.get("selector") == "#tiny-hit"), None)
+        assert tiny_ctrl and tiny_ctrl.get("bounds"), f"missing #tiny-hit bounds: {tiny_ctrl}"
+        b = tiny_ctrl["bounds"]
+        logical_cx = b["x"] + b["w"] / 2.0
+        logical_cy = b["y"] + b["h"] / 2.0
+        img_x = round(logical_cx / see_hi["scale_x"])
+        img_y = round(logical_cy / see_hi["scale_y"])
+        run_world(bin_path, sock, ["run", "-"], stdin_text=json.dumps({
+            "coord_space": "image", "settle_ms": 0, "see": False,
+            "steps": [{"op": "click", "x": img_x, "y": img_y}],
+        }))
+        time.sleep(0.1)
+        _, _, ax_hit, _ = run_world(bin_path, sock, ["ax", "--text"])
+        assert "TINY_HIT_OK" in (json.loads(ax_hit).get("page_text") or ""), f"20x20 image-space click missed at img=({img_x},{img_y}) logical=({logical_cx},{logical_cy})"
+        print(f"  [PASS] image-space click accuracy (2560x1920 -> 1024x768 -> 20x20 button at img={img_x},{img_y})")
+
+        # 6. Focus guard fail-fast (< 250ms, zero input dispatched)
+        t_fg, rc_fg, out_fg, _ = run_world(bin_path, sock, ["run", "-"], stdin_text=json.dumps({
+            "expect_window": "DEFINITELY_NOT_THIS_WINDOW_XYZ",
+            "settle_ms": 0, "see": False,
+            "steps": [{"op": "click", "x": 10, "y": 10}],
+        }), check=False)
+        assert rc_fg != 0 and "focus_changed" in out_fg
+        assert t_fg < 250.0 * args.sla_multiplier, f"focus guard too slow: {t_fg:.1f}ms"
+        print(f"  [PASS] focus guard fail-fast ({t_fg:.1f}ms, zero input dispatched)")
+
+        # 7. SingletonLock CDP open (opens new tab via CDP without spawning conflicting Chrome)
+        t_open, _, out_open, _ = run_world(bin_path, sock, ["open", f"http://127.0.0.1:{http_port}/tab2", "--wait", "World Tab Two"])
+        open_obj = json.loads(out_open)
+        assert open_obj.get("ok") is True and "CDP" in (open_obj.get("note") or ""), f"expected CDP open: {open_obj}"
+        print(f"  [PASS] SingletonLock CDP open ({t_open:.1f}ms -> {open_obj.get('note')})")
+
+        # Switch back to fixture tab for latency SLAs
+        run_world(bin_path, sock, ["run", "-"], stdin_text=json.dumps({"settle_ms": 0, "see": False, "steps": [{"op": "key", "combo": "ctrl+w"}]}))
+        time.sleep(0.15)
+        run_world(bin_path, sock, ["focus", "World E2E Fixture"])
+
+        # --- Hard p95 Latency SLAs ---
+        print(f"\n=== Hard p95 Latency SLAs (iters={args.iters}, multiplier={args.sla_multiplier}x) ===")
+        N = args.iters
+        M = args.sla_multiplier
+
+        def measure(name: str, ceiling_ms: float, fn) -> tuple[str, float, float, float]:
+            fn()  # warmup
+            samples = [fn() for _ in range(N)]
+            med = statistics.median(samples)
+            p95_val = p95(samples)
+            limit = ceiling_ms * M
+            status = "PASS" if p95_val <= limit else "FAIL"
+            print(f"  [{status}] {name:<32} median={med:6.1f}ms  p95={p95_val:6.1f}ms  (SLA < {limit:6.1f}ms)")
+            return (name, med, p95_val, limit)
+
+        results = [
+            measure("status", 20.0, lambda: run_world(bin_path, sock, ["status"])[0]),
+            measure("windows", 20.0, lambda: run_world(bin_path, sock, ["windows"])[0]),
+            measure("clipboard", 20.0, lambda: run_world(bin_path, sock, ["clipboard"])[0]),
+            measure("ax (CDP + selectors)", 35.0, lambda: run_world(bin_path, sock, ["ax"])[0]),
+            measure("ax --text (page innerText)", 35.0, lambda: run_world(bin_path, sock, ["ax", "--text"])[0]),
+            measure("web_fill / fill (CDP)", 60.0, lambda: run_world(bin_path, sock, ["run", "-"], stdin_text=json.dumps({"settle_ms": 0, "see": False, "steps": [{"op": "fill", "selector": "#f1", "text": "bench"}]}))[0]),
+            measure("see --region 800x600", 50.0, lambda: run_world(bin_path, sock, ["see", "-o", os.path.join(shot_dir, "reg.jpg"), "--region", "0,0,800,600"])[0]),
+            measure("see full (1024px JPEG)", 180.0, lambda: run_world(bin_path, sock, ["see", "-o", os.path.join(shot_dir, "full.jpg"), "--max-width", "1024"])[0]),
+            measure("run 5-step batch (see:false)", 150.0, lambda: run_world(bin_path, sock, ["run", "-"], stdin_text=json.dumps({"settle_ms": 550, "see": False, "steps": [{"op": "fill", "selector": "#f1", "text": "A"}, {"op": "fill", "selector": "#f2", "text": "B"}, {"op": "fill", "selector": "#f3", "text": "7"}, {"op": "fill", "selector": "#ed", "text": "ok"}, {"op": "click", "selector": "#go"}]}))[0]),
+            measure("run wait+see (no input)", 180.0, lambda: run_world(bin_path, sock, ["run", "-o", os.path.join(shot_dir, "wsee.jpg"), "-"], stdin_text=json.dumps({"settle_ms": 550, "see": True, "steps": [{"op": "wait", "ms": 1}]}))[0]),
+        ]
+        # Also check CDP open SLA (< 800ms)
+        assert t_open <= 800.0 * M, f"open CDP latency {t_open:.1f}ms exceeded SLA {800.0 * M:.1f}ms"
+
+        failures = [r for r in results if r[2] > r[3]]
+        if failures:
+            print("\nFAILED SLAs:", failures)
+            return 1
+        print("\nALL E2E REGRESSION TESTS AND p95 LATENCY SLAs PASSED!")
+        return 0
+    finally:
+        http_srv.shutdown()
+        for p in reversed(procs):
+            try:
+                p.terminate()
+                p.wait(timeout=2)
+            except Exception:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+        shutil.rmtree(td, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

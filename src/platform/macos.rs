@@ -8,7 +8,6 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use image::RgbImage;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::process::Command;
 use std::ptr::{self, NonNull};
 use std::thread;
@@ -1603,6 +1602,10 @@ fn parse_combo(combo: &str) -> Result<(Vec<ModSpec>, Vec<CGKeyCode>)> {
     ensure!(!trimmed.is_empty(), "empty key combo");
     let parts: Vec<&str> = if trimmed == "+" {
         vec!["plus"]
+    } else if let Some(prefix) = trimmed.strip_suffix("++") {
+        let mut v: Vec<&str> = prefix.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+        v.push("plus");
+        v
     } else {
         trimmed.split('+').map(str::trim).filter(|s| !s.is_empty()).collect()
     };
@@ -1645,9 +1648,25 @@ fn is_interactive_role(role: &str) -> bool {
 }
 
 fn control_id_hash(role: &str, name: &str, bounds: Option<Rect>, idx: usize) -> String {
-    let mut h = DefaultHasher::new();
-    (role, name, bounds.map(|b| (b.x, b.y, b.w, b.h)), idx).hash(&mut h);
-    format!("{:08x}", (h.finish() & 0xFFFF_FFFF) as u32)
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut feed = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h ^= 0xff;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    };
+    feed(role.as_bytes());
+    feed(name.as_bytes());
+    if let Some(b) = bounds {
+        feed(&b.x.to_le_bytes());
+        feed(&b.y.to_le_bytes());
+        feed(&b.w.to_le_bytes());
+        feed(&b.h.to_le_bytes());
+    }
+    feed(&(idx as u64).to_le_bytes());
+    format!("ax-{:08x}", (h & 0xFFFF_FFFF) as u32)
 }
 
 struct AxScanner {
@@ -1691,6 +1710,7 @@ impl AxScanner {
                 enabled: ax_bool(elem, "AXEnabled"),
                 focused: ax_bool(elem, "AXFocused"),
                 bounds,
+                selector: None,
             });
         }
         if sensitive || depth >= MAX_AX_DEPTH || self.remaining == 0 || self.controls.len() >= MAX_AX_CONTROLS {
