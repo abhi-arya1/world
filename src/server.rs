@@ -1228,7 +1228,8 @@ fn execute_run(
 
         let outcome: Result<Option<String>> = match precheck {
             Err(e) => Err(e),
-            Ok(()) => match step {
+            Ok(()) => (|| -> Result<Option<String>> {
+                match step {
                 Step::Click { x, y, text, id, window, button, clicks, count, gap_ms, modifiers } => {
                     let plain_primary = *button == 1 && *clicks == 1 && *count == 1 && modifiers.is_empty();
                     let resolved: Result<Result<Option<String>, (i32, i32, Option<String>)>> = match (x, y) {
@@ -1261,8 +1262,11 @@ fn execute_run(
                             } else {
                                 bail!("click requires either (x, y) or 'text'/'id'");
                             };
-                            let ctrl = matched.ok_or_else(|| {
-                                anyhow!("no accessibility control matching text={text:?} id={id:?}")
+                            let ctrl = matched.ok_or_else(|| match (text.as_deref(), id.as_deref()) {
+                                (Some(t), Some(i)) => anyhow!("no accessibility control matching text {t:?} or id {i:?}"),
+                                (Some(t), None) => anyhow!("no accessibility control matching text {t:?}"),
+                                (None, Some(i)) => anyhow!("no accessibility control with id {i:?}"),
+                                (None, None) => anyhow!("click requires either (x, y) or 'text'/'id'"),
                             })?;
                             // For plain primary clicks on buttons/checkboxes/menu items/tabs/links/CDP controls,
                             // try native AX press first (which also scrolls off-screen controls into view).
@@ -1476,7 +1480,8 @@ fn execute_run(
                         Ok(Some(format!("waited {d}ms")))
                     }
                 }
-            },
+                }
+            })(),
         };
 
         match outcome {

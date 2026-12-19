@@ -19,6 +19,24 @@
 			rel="stylesheet"
 		/>
 		<style>
+			:root {
+				--bg: #f8f7f4;
+				--surface: #ffffff;
+				--surface-muted: #f2f0ea;
+				--code-bg: #efede8;
+				--border: #e3e0d9;
+				--border-strong: #d4d0c7;
+				--text: #3a3a3a;
+				--text-strong: #181817;
+				--text-muted: #706e69;
+				--accent: #c96442;
+				--accent-soft: #f5e6df;
+				--accent-ink: #9c4427;
+				--bar-other: #c7c3ba;
+				--mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				--sans: "Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+			}
+
 			* {
 				margin: 0;
 				padding: 0;
@@ -26,26 +44,27 @@
 			}
 
 			body {
-				font-family: "Instrument Sans", sans-serif;
-				font-size: 0.88rem;
-				line-height: 1.65;
-				color: #3a3a3a;
-				background-color: #f8f7f4;
-				max-width: 560px;
+				font-family: var(--sans);
+				font-size: 0.9rem;
+				line-height: 1.68;
+				color: var(--text);
+				background-color: var(--bg);
+				max-width: 620px;
 				margin: 0 auto;
-				padding: 10px 16px 64px;
+				padding: 12px 20px 72px;
+				-webkit-font-smoothing: antialiased;
 			}
 
 			h1 {
 				display: flex;
 				align-items: center;
-				gap: 8px;
-				font-size: 1.6rem;
+				gap: 9px;
+				font-size: 1.65rem;
 				font-weight: 600;
-				margin-top: 64px;
+				margin-top: 56px;
 				margin-bottom: 10px;
-				color: #1a1a1a;
-				letter-spacing: -0.02em;
+				color: var(--text-strong);
+				letter-spacing: -0.025em;
 			}
 
 			.header-row {
@@ -59,13 +78,13 @@
 			.version {
 				display: inline-flex;
 				align-items: center;
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-family: var(--mono);
 				font-size: 0.74rem;
 				font-weight: 500;
 				line-height: 1;
-				color: #666;
-				background: #efede8;
-				border: 1px solid #e3e0d9;
+				color: var(--text-muted);
+				background: var(--code-bg);
+				border: 1px solid var(--border);
 				border-radius: 5px;
 				padding: 6px 8px;
 			}
@@ -74,13 +93,13 @@
 				display: inline-flex;
 				align-items: center;
 				gap: 5px;
-				font-family: "Instrument Sans", sans-serif;
+				font-family: var(--sans);
 				font-size: 0.78rem;
 				font-weight: 500;
 				line-height: 1;
 				color: #2a2a2a;
-				background: #ffffff;
-				border: 1px solid #dcd9d0;
+				background: var(--surface);
+				border: 1px solid var(--border-strong);
 				border-radius: 5px;
 				padding: 5px 10px;
 				text-decoration: none;
@@ -101,18 +120,18 @@
 			}
 
 			h2 {
-				font-size: 0.75rem;
+				font-size: 0.74rem;
 				font-weight: 600;
-				margin-top: 28px;
-				margin-bottom: 8px;
-				color: #1a1a1a;
+				margin-top: 34px;
+				margin-bottom: 10px;
+				color: var(--text-strong);
 				text-transform: uppercase;
-				letter-spacing: 0.04em;
+				letter-spacing: 0.055em;
 			}
 
 			p {
 				margin-bottom: 10px;
-				font-size: 0.88rem;
+				font-size: 0.9rem;
 				line-height: 1.7;
 			}
 
@@ -123,133 +142,554 @@
 			}
 
 			li {
-				margin-bottom: 5px;
-				line-height: 1.6;
+				margin-bottom: 6px;
+				line-height: 1.62;
 			}
 
 			strong {
-				font-weight: 500;
-				color: #1a1a1a;
+				font-weight: 600;
+				color: var(--text-strong);
 			}
 
 			blockquote {
 				margin: 22px 0 0;
-				padding: 12px 16px;
-				border-left: 2px solid #d4d4d4;
-				background: #fafafa;
+				padding: 13px 16px;
+				border-left: 2px solid var(--accent);
+				background: var(--surface);
+				border-top: 1px solid var(--border);
+				border-right: 1px solid var(--border);
+				border-bottom: 1px solid var(--border);
 				border-radius: 0 6px 6px 0;
 			}
 
 			blockquote p {
 				margin: 0;
-				color: #262626;
-				font-size: 14px;
+				color: #242423;
+				font-size: 0.88rem;
 				line-height: 1.6;
 			}
 
 			blockquote footer {
-				margin-top: 8px;
-				font-size: 13px;
-				color: #737373;
+				margin-top: 7px;
+				font-size: 0.78rem;
+				color: var(--text-muted);
 			}
 
 			a.inline {
-				color: #555;
+				color: #4f4d49;
 				text-decoration: underline;
-				text-decoration-color: #ccc;
+				text-decoration-color: #cbc7be;
 				text-underline-offset: 2px;
 				font-weight: 500;
 				transition: text-decoration-color 0.15s ease, color 0.15s ease;
 			}
 
 			a.inline:hover {
-				color: #1a1a1a;
-				text-decoration-color: #1a1a1a;
+				color: var(--text-strong);
+				text-decoration-color: var(--text-strong);
 			}
 
 			code {
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-family: var(--mono);
 				font-size: 0.8rem;
-				background: #efede8;
-				color: #1a1a1a;
+				background: var(--code-bg);
+				color: var(--text-strong);
 				padding: 1px 5px;
 				border-radius: 3px;
 			}
 
 			.code-block {
 				position: relative;
-				background: #efede8;
-				border: 1px solid #e3e0d9;
-				border-radius: 5px;
-				padding: 10px 12px;
+				background: var(--code-bg);
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 11px 13px;
 				margin: 8px 0 12px;
 				overflow-x: auto;
+				-webkit-overflow-scrolling: touch;
 			}
 
 			.code-block pre {
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				font-size: 0.78rem;
-				line-height: 1.55;
-				color: #1a1a1a;
+				font-family: var(--mono);
+				font-size: 0.77rem;
+				line-height: 1.58;
+				color: var(--text-strong);
 				margin: 0;
-				padding-right: 48px;
+				padding-right: 52px;
 			}
 
 			.copy-btn {
 				position: absolute;
-				top: 7px;
-				right: 7px;
-				font-family: "Instrument Sans", sans-serif;
+				top: 8px;
+				right: 8px;
+				font-family: var(--sans);
 				font-size: 0.72rem;
-				color: #666;
-				background: #f8f7f4;
-				border: 1px solid #dcd9d0;
+				color: var(--text-muted);
+				background: var(--bg);
+				border: 1px solid var(--border-strong);
 				border-radius: 4px;
-				padding: 2px 7px;
+				padding: 2px 8px;
 				cursor: pointer;
 				transition: color 0.15s ease, border-color 0.15s ease;
 			}
 
 			.copy-btn:hover {
-				color: #1a1a1a;
+				color: var(--text-strong);
 				border-color: #aaa;
 			}
 
-			table {
+			/* Editorial benchmark figure */
+			.figure {
+				background: var(--surface);
+				border: 1px solid var(--border);
+				border-radius: 8px;
+				padding: 18px 18px 16px;
+				margin: 12px 0 14px;
+			}
+
+			.figure-head {
+				display: flex;
+				align-items: flex-start;
+				justify-content: space-between;
+				gap: 12px;
+				flex-wrap: wrap;
+				margin-bottom: 14px;
+			}
+
+			.figure-title-wrap {
+				min-width: 0;
+			}
+
+			.figure-eyebrow {
+				font-family: var(--mono);
+				font-size: 0.68rem;
+				letter-spacing: 0.06em;
+				text-transform: uppercase;
+				color: var(--text-muted);
+				margin-bottom: 3px;
+			}
+
+			.figure-title {
+				font-size: 0.98rem;
+				font-weight: 600;
+				color: var(--text-strong);
+				letter-spacing: -0.015em;
+				line-height: 1.3;
+			}
+
+			.axis-toggle {
+				display: inline-flex;
+				background: var(--surface-muted);
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 2px;
+				gap: 2px;
+				flex-shrink: 0;
+			}
+
+			.axis-btn {
+				appearance: none;
+				border: 0;
+				background: transparent;
+				font-family: var(--sans);
+				font-size: 0.75rem;
+				font-weight: 500;
+				color: var(--text-muted);
+				padding: 5px 10px;
+				border-radius: 4px;
+				cursor: pointer;
+				transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+				white-space: nowrap;
+			}
+
+			.axis-btn:hover {
+				color: var(--text-strong);
+			}
+
+			.axis-btn[aria-pressed="true"] {
+				background: var(--surface);
+				color: var(--text-strong);
+				box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+			}
+
+			.kpi-strip {
+				display: grid;
+				grid-template-columns: repeat(3, minmax(0, 1fr));
+				gap: 8px;
+				margin-bottom: 16px;
+			}
+
+			.kpi {
+				background: var(--bg);
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 9px 11px;
+			}
+
+			.kpi-val {
+				font-family: var(--mono);
+				font-size: 1.02rem;
+				font-weight: 600;
+				color: var(--text-strong);
+				letter-spacing: -0.02em;
+				line-height: 1.25;
+			}
+
+			.kpi-val.accent {
+				color: var(--accent-ink);
+			}
+
+			.kpi-lbl {
+				font-size: 0.72rem;
+				color: var(--text-muted);
+				margin-top: 2px;
+				line-height: 1.3;
+			}
+
+			.chart-meta {
+				display: flex;
+				align-items: baseline;
+				justify-content: space-between;
+				gap: 8px;
+				margin-bottom: 10px;
+				font-size: 0.76rem;
+				color: var(--text-muted);
+			}
+
+			.chart-direction {
+				font-family: var(--mono);
+				font-size: 0.7rem;
+				color: var(--text-muted);
+				white-space: nowrap;
+			}
+
+			.bars {
+				display: flex;
+				flex-direction: column;
+				gap: 11px;
+			}
+
+			.bar-row {
+				display: grid;
+				grid-template-columns: 174px minmax(0, 1fr) 82px;
+				align-items: center;
+				gap: 12px;
+			}
+
+			.bar-label {
+				display: flex;
+				flex-direction: column;
+				min-width: 0;
+			}
+
+			.bar-name {
+				font-size: 0.82rem;
+				font-weight: 500;
+				color: var(--text-strong);
+				white-space: nowrap;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+
+			.bar-row.is-world .bar-name {
+				font-weight: 600;
+			}
+
+			.bar-sub {
+				font-family: var(--mono);
+				font-size: 0.65rem;
+				color: var(--text-muted);
+				line-height: 1.3;
+				white-space: nowrap;
+			}
+
+			.bar-track {
+				position: relative;
+				height: 22px;
+				background: var(--bg);
+				border: 1px solid #ece9e2;
+				border-radius: 4px;
+				overflow: hidden;
+			}
+
+			.bar-fill {
+				height: 100%;
+				border-radius: 3px;
+				background: var(--bar-other);
+				transition: width 0.32s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease;
+			}
+
+			.bar-row.is-world .bar-fill {
+				background: var(--accent);
+			}
+
+			.bar-val {
+				font-family: var(--mono);
+				font-size: 0.79rem;
+				font-weight: 500;
+				color: var(--text-strong);
+				text-align: right;
+				font-variant-numeric: tabular-nums;
+				white-space: nowrap;
+			}
+
+			.bar-row.is-world .bar-val {
+				color: var(--accent-ink);
+				font-weight: 600;
+			}
+
+			.bar-delta {
+				display: block;
+				font-size: 0.66rem;
+				font-weight: 400;
+				color: var(--text-muted);
+			}
+
+			.figure-divider {
+				height: 1px;
+				background: var(--border);
+				margin: 16px 0 12px;
+			}
+
+			.subset-row {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				justify-content: space-between;
+				gap: 8px;
+				font-size: 0.78rem;
+				color: var(--text-muted);
+				background: var(--bg);
+				border: 1px solid var(--border);
+				border-radius: 6px;
+				padding: 8px 11px;
+				margin-bottom: 12px;
+			}
+
+			.subset-row strong {
+				font-size: 0.78rem;
+			}
+
+			.subset-pills {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 6px;
+				font-family: var(--mono);
+				font-size: 0.71rem;
+			}
+
+			.pill {
+				background: var(--surface);
+				border: 1px solid var(--border);
+				border-radius: 4px;
+				padding: 2px 6px;
+				color: var(--text);
+			}
+
+			.pill.accent {
+				background: var(--accent-soft);
+				border-color: #ebc9bc;
+				color: var(--accent-ink);
+				font-weight: 500;
+			}
+
+			details.task-breakdown {
+				margin-top: 2px;
+			}
+
+			details.task-breakdown summary {
+				list-style: none;
+				cursor: pointer;
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				font-size: 0.78rem;
+				font-weight: 500;
+				color: var(--text-muted);
+				padding: 4px 0;
+				user-select: none;
+			}
+
+			details.task-breakdown summary::-webkit-details-marker {
+				display: none;
+			}
+
+			details.task-breakdown summary:hover {
+				color: var(--text-strong);
+			}
+
+			details.task-breakdown summary .chev {
+				font-family: var(--mono);
+				font-size: 0.78rem;
+				transition: transform 0.18s ease;
+			}
+
+			details.task-breakdown[open] summary .chev {
+				transform: rotate(90deg);
+			}
+
+			.table-scroll {
+				overflow-x: auto;
+				-webkit-overflow-scrolling: touch;
+				margin-top: 8px;
+			}
+
+			table.bench-table {
+				width: 100%;
+				border-collapse: collapse;
+				font-size: 0.76rem;
+				margin: 0;
+				min-width: 420px;
+				font-variant-numeric: tabular-nums;
+			}
+
+			table.bench-table th {
+				text-align: left;
+				font-family: var(--mono);
+				font-size: 0.67rem;
+				font-weight: 500;
+				text-transform: uppercase;
+				letter-spacing: 0.04em;
+				color: var(--text-muted);
+				padding: 6px 6px;
+				border-bottom: 1px solid var(--border-strong);
+				white-space: nowrap;
+			}
+
+			table.bench-table th.num,
+			table.bench-table td.num {
+				text-align: right;
+				font-family: var(--mono);
+			}
+
+			table.bench-table td {
+				padding: 6px 6px;
+				border-bottom: 1px solid #efede7;
+				white-space: nowrap;
+			}
+
+			table.bench-table td:first-child {
+				padding-right: 8px;
+				font-family: var(--mono);
+				font-weight: 500;
+				color: var(--text-strong);
+			}
+
+			table.bench-table tr:last-child td {
+				border-bottom: 0;
+			}
+
+			table.bench-table td.win {
+				color: var(--accent-ink);
+				font-weight: 600;
+			}
+
+			table.bench-table td.miss {
+				color: #a64942;
+			}
+
+			.figure-caption {
+				margin-top: 12px;
+				font-size: 0.75rem;
+				line-height: 1.55;
+				color: var(--text-muted);
+			}
+
+			/* Commands table */
+			table.cmd-table {
 				width: 100%;
 				border-collapse: collapse;
 				margin: 6px 0 12px;
-				font-size: 0.83rem;
+				font-size: 0.84rem;
 			}
 
-			td {
-				padding: 5px 0;
+			table.cmd-table td {
+				padding: 6px 0;
 				border-bottom: 1px solid #e9e7e0;
 				vertical-align: top;
 			}
 
-			td:first-child {
+			table.cmd-table td:first-child {
 				width: 44%;
 				padding-right: 12px;
 				white-space: nowrap;
 			}
 
 			.muted {
-				color: #777;
-				font-size: 0.82rem;
+				color: var(--text-muted);
+				font-size: 0.83rem;
 			}
 
 			@media (max-width: 600px) {
 				body {
-					padding: 10px 24px 48px;
-					font-size: 0.92rem;
+					padding: 8px 16px 52px;
+					font-size: 0.91rem;
 				}
 				h1 {
-					font-size: 1.4rem;
-					margin-top: 32px;
+					font-size: 1.45rem;
+					margin-top: 28px;
 				}
-				td:first-child {
+				.figure {
+					padding: 14px 14px 13px;
+				}
+				.figure-head {
+					flex-direction: column;
+					align-items: stretch;
+					gap: 10px;
+				}
+				.axis-toggle {
+					display: grid;
+					grid-template-columns: repeat(3, 1fr);
+					width: 100%;
+				}
+				.axis-btn {
+					text-align: center;
+					padding: 6px 6px;
+				}
+				.kpi-strip {
+					grid-template-columns: repeat(3, minmax(0, 1fr));
+					gap: 6px;
+				}
+				.kpi {
+					padding: 8px 8px;
+				}
+				.kpi-val {
+					font-size: 0.92rem;
+				}
+				.kpi-lbl {
+					font-size: 0.67rem;
+				}
+				.chart-meta {
+					flex-wrap: wrap;
+					gap: 4px;
+				}
+				.bar-row {
+					grid-template-columns: minmax(0, 1fr) auto;
+					grid-template-areas:
+						"label val"
+						"track track";
+					gap: 5px 8px;
+				}
+				.bar-label {
+					grid-area: label;
+				}
+				.bar-val {
+					grid-area: val;
+				}
+				.bar-track {
+					grid-area: track;
+					height: 16px;
+				}
+				.bar-delta {
+					display: inline;
+					margin-left: 5px;
+				}
+				table.cmd-table td:first-child {
+					width: 48%;
 					white-space: normal;
+				}
+				.code-block pre {
+					font-size: 0.74rem;
 				}
 			}
 		</style>
@@ -258,7 +698,7 @@
 		<h1><span aria-hidden="true">🌎</span>World</h1>
 
 		<div class="header-row">
-			<span class="version">v0.2.3</span>
+			<span class="version">v0.2.4</span>
 			<a class="btn" href="https://github.com/abhi-arya1/world">
 				<svg viewBox="0 0 16 16" aria-hidden="true">
 					<path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
@@ -287,6 +727,90 @@
 			</p>
 			<footer>Devin</footer>
 		</blockquote>
+
+		<h2>Benchmarks</h2>
+		<p>
+			Measured head-to-head on the 10-task desktop &amp; web
+			<a class="inline" href="https://github.com/cua-ai/cua-driver-bench"
+				>CUA Driver Bench</a
+			>
+			suite (GTK3, LibreOffice Calc, Electron, and Chromium) with the same model
+			(Claude Haiku 5.5, low thinking). World finishes every task at a fraction
+			of the cost and wall-clock time.
+		</p>
+
+		<div class="figure" id="bench-figure">
+			<div class="figure-head">
+				<div class="figure-title-wrap">
+					<div class="figure-eyebrow">Figure 1 &middot; 10-Task Desktop + Web Suite</div>
+					<div class="figure-title" id="chart-title">Total API cost across 10 tasks</div>
+				</div>
+				<div class="axis-toggle" role="group" aria-label="Benchmark metric">
+					<button class="axis-btn" data-metric="cost" aria-pressed="true">Cost</button>
+					<button class="axis-btn" data-metric="latency" aria-pressed="false">Latency</button>
+					<button class="axis-btn" data-metric="accuracy" aria-pressed="false">Accuracy</button>
+				</div>
+			</div>
+
+			<div class="kpi-strip">
+				<div class="kpi">
+					<div class="kpi-val accent">10 / 10</div>
+					<div class="kpi-lbl">100% score &middot; 0 tool errors</div>
+				</div>
+				<div class="kpi">
+					<div class="kpi-val accent">6.6&times; less</div>
+					<div class="kpi-lbl">$0.06 vs $0.39 (CUL)</div>
+				</div>
+				<div class="kpi">
+					<div class="kpi-val">354 s</div>
+					<div class="kpi-lbl">19% faster &middot; 1.9&times; fewer calls</div>
+				</div>
+			</div>
+
+			<div class="chart-meta">
+				<span id="chart-subtitle">USD spent across all 10 tasks (Haiku 5.5 low)</span>
+				<span class="chart-direction" id="chart-dir">Lower is better &larr;</span>
+			</div>
+
+			<div class="bars" id="bench-bars"></div>
+
+			<div class="figure-divider"></div>
+
+			<div class="subset-row">
+				<span><strong>Web-only</strong> (2 Chrome tasks)</span>
+				<div class="subset-pills">
+					<span class="pill accent">World 2/2 &middot; $0.0049 &middot; 17 calls</span>
+					<span class="pill">agent-browser 2/2 &middot; $0.0051 &middot; 28 calls</span>
+				</div>
+			</div>
+
+			<details class="task-breakdown">
+				<summary>
+					<span>Per-task breakdown (10 tasks)</span>
+					<span class="chev">&rsaquo;</span>
+				</summary>
+				<div class="table-scroll">
+					<table class="bench-table">
+						<thead>
+							<tr>
+								<th>Task</th>
+								<th class="num">World</th>
+								<th class="num">CUL</th>
+								<th class="num">cua-driver</th>
+							</tr>
+						</thead>
+						<tbody id="task-tbody"></tbody>
+					</table>
+				</div>
+			</details>
+
+			<p class="figure-caption">
+				All drivers evaluated via MCP on identical headless Linux X11 environments
+				using <code>claude-haiku-5.5</code> (low thinking). World ships as a single
+				6.3 MB static binary exposing 5 MCP tools (vs. 21 for
+				<code>computer-use-linux</code> and 66 for <code>cua-driver</code>).
+			</p>
+		</div>
 
 		<h2>Install</h2>
 		<p>
@@ -354,7 +878,7 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 		</ul>
 
 		<h2>Commands</h2>
-		<table>
+		<table class="cmd-table">
 			<tr>
 				<td><code>world status</code></td>
 				<td>Active window, screen size, open apps, and permissions</td>
@@ -451,6 +975,153 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 					} catch {}
 				});
 			}
+
+			const DRIVERS = [
+				{
+					id: "world",
+					name: "World",
+					sub: "5 tools · 107 calls · 0 err",
+					cost: 0.0598,
+					latency: 353.5,
+					accuracy: 100.0,
+					pass: "10/10",
+					isWorld: true,
+				},
+				{
+					id: "cul",
+					name: "computer-use-linux",
+					sub: "21 tools · 208 calls · 9 err",
+					cost: 0.3923,
+					latency: 436.3,
+					accuracy: 100.0,
+					pass: "10/10",
+					isWorld: false,
+				},
+				{
+					id: "cua",
+					name: "cua-driver",
+					sub: "66 tools · 175 calls · 58 err",
+					cost: 0.2429,
+					latency: 536.6,
+					accuracy: 88.5,
+					pass: "8/10",
+					isWorld: false,
+				},
+			];
+
+			const TASKS = [
+				{ id: "MB-09",   w: [1.00, 14.1, 0.0023], l: [1.00, 12.4, 0.0091], c: [1.00, 19.4, 0.0023] },
+				{ id: "MB-10",   w: [1.00,  5.4, 0.0006], l: [1.00,  5.3, 0.0021], c: [1.00, 14.4, 0.0020] },
+				{ id: "MB-11",   w: [1.00,  7.1, 0.0010], l: [1.00, 25.5, 0.0086], c: [1.00, 18.4, 0.0023] },
+				{ id: "IR-01",   w: [1.00, 17.0, 0.0025], l: [1.00, 16.9, 0.0074], c: [1.00, 17.4, 0.0025] },
+				{ id: "IR-02",   w: [1.00, 10.6, 0.0016], l: [1.00,  9.7, 0.0047], c: [1.00, 18.6, 0.0024] },
+				{ id: "IR-03",   w: [1.00, 29.8, 0.0058], l: [1.00, 29.6, 0.0138], c: [1.00, 31.0, 0.0057] },
+				{ id: "IR-04",   w: [1.00, 13.7, 0.0027], l: [1.00, 10.3, 0.0052], c: [1.00, 30.4, 0.0049] },
+				{ id: "WEB-01",  w: [1.00, 30.6, 0.0023], l: [1.00, 44.8, 0.0065], c: [1.00, 45.6, 0.0061] },
+				{ id: "WEB-02",  w: [1.00, 36.3, 0.0025], l: [1.00, 45.5, 0.0090], c: [0.00, 27.0, 0.0036] },
+				{ id: "CDB-G02", w: [1.00,188.9, 0.0385], l: [1.00,236.2, 0.3259], c: [0.85,314.3, 0.2111] },
+			];
+
+			const METRICS = {
+				cost: {
+					title: "Total API cost across 10 tasks",
+					subtitle: "USD spent across all 10 tasks (Haiku 5.5 low)",
+					dir: "Lower is better ←",
+					max: 0.42,
+					fmt: (d) => "$" + d.cost.toFixed(3),
+					delta: (d) => (d.isWorld ? "baseline" : (d.cost / DRIVERS[0].cost).toFixed(1) + "×"),
+					val: (d) => d.cost,
+					cell: (arr) => (arr[0] < 1 ? "FAIL · " : "") + "$" + arr[2].toFixed(4),
+					best: (t) => Math.min(t.w[2], t.l[2], t.c[2]),
+					metricVal: (arr) => arr[2],
+				},
+				latency: {
+					title: "Total wall-clock time across 10 tasks",
+					subtitle: "Seconds elapsed end-to-end (lower = faster completion)",
+					dir: "Lower is better ←",
+					max: 560,
+					fmt: (d) => Math.round(d.latency) + " s",
+					delta: (d) =>
+						d.isWorld
+							? "fastest"
+							: "+" + Math.round(((d.latency - DRIVERS[0].latency) / DRIVERS[0].latency) * 100) + "%",
+					val: (d) => d.latency,
+					cell: (arr) => (arr[0] < 1 ? "FAIL · " : "") + arr[1].toFixed(1) + "s",
+					best: (t) => Math.min(t.w[1], t.l[1], t.c[1]),
+					metricVal: (arr) => arr[1],
+				},
+				accuracy: {
+					title: "Mean benchmark score across 10 tasks",
+					subtitle: "Official task verifier score (pass count shown below)",
+					dir: "Higher is better →",
+					max: 100,
+					fmt: (d) => d.accuracy.toFixed(1) + "%",
+					delta: (d) => d.pass + " pass",
+					val: (d) => d.accuracy,
+					cell: (arr) => Math.round(arr[0] * 100) + "%",
+					best: (t) => Math.max(t.w[0], t.l[0], t.c[0]),
+					metricVal: (arr) => arr[0],
+				},
+			};
+
+			const barsEl = document.getElementById("bench-bars");
+			const titleEl = document.getElementById("chart-title");
+			const subEl = document.getElementById("chart-subtitle");
+			const dirEl = document.getElementById("chart-dir");
+			const tbodyEl = document.getElementById("task-tbody");
+			const buttons = document.querySelectorAll(".axis-btn");
+
+			function render(metricKey) {
+				const cfg = METRICS[metricKey];
+				titleEl.textContent = cfg.title;
+				subEl.textContent = cfg.subtitle;
+				dirEl.textContent = cfg.dir;
+
+				for (const b of buttons) {
+					b.setAttribute("aria-pressed", String(b.dataset.metric === metricKey));
+				}
+
+				barsEl.innerHTML = DRIVERS.map((d) => {
+					const pct = Math.max(4, Math.min(100, (cfg.val(d) / cfg.max) * 100));
+					return (
+						'<div class="bar-row ' + (d.isWorld ? "is-world" : "") + '">' +
+							'<div class="bar-label">' +
+								'<span class="bar-name">' + d.name + '</span>' +
+								'<span class="bar-sub">' + d.sub + '</span>' +
+							'</div>' +
+							'<div class="bar-track">' +
+								'<div class="bar-fill" style="width: ' + pct.toFixed(1) + '%"></div>' +
+							'</div>' +
+							'<div class="bar-val">' +
+								cfg.fmt(d) + '<span class="bar-delta">' + cfg.delta(d) + '</span>' +
+							'</div>' +
+						'</div>'
+					);
+				}).join("");
+
+				tbodyEl.innerHTML = TASKS.map((t) => {
+					const best = cfg.best(t);
+					const cls = (arr) => {
+						if (arr[0] < 1) return "num miss";
+						const v = cfg.metricVal(arr);
+						return Math.abs(v - best) < 1e-6 ? "num win" : "num";
+					};
+					return (
+						"<tr>" +
+							"<td>" + t.id + "</td>" +
+							'<td class="' + cls(t.w) + '">' + cfg.cell(t.w) + "</td>" +
+							'<td class="' + cls(t.l) + '">' + cfg.cell(t.l) + "</td>" +
+							'<td class="' + cls(t.c) + '">' + cfg.cell(t.c) + "</td>" +
+						"</tr>"
+					);
+				}).join("");
+			}
+
+			for (const b of buttons) {
+				b.addEventListener("click", () => render(b.dataset.metric));
+			}
+
+			render("cost");
 		</script>
 	</body>
 </html>

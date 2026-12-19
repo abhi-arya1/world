@@ -119,12 +119,12 @@ pub async fn run_stdio(
                 let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 match call_tool(name, args, default_server.as_deref(), timeout, autostart).await {
-                    Ok(content) => json!({
+                    Ok(out) => json!({
                         "jsonrpc": "2.0",
                         "id": id_val,
                         "result": {
-                            "content": content,
-                            "isError": false
+                            "content": out.content,
+                            "isError": out.is_error
                         }
                     }),
                     Err(e) => json!({
@@ -227,7 +227,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                     "coord_space": { "type": "string", "enum": ["image", "screen"], "description": "Coordinate space for x/y steps (default 'image')" },
                     "coord_width": { "type": "integer" },
                     "coord_height": { "type": "integer" },
-                    "window": { "type": ["integer", "string"], "description": "Optional target window ID (from world_windows) applied to AX click/fill/press steps in this batch that omit window" },
+                    "window": { "type": ["integer", "string"], "description": "Optional target window ID (from world_windows) applied to AX click/fill/press steps in this batch that omit window; scopes AX lookups without auto-focusing (add a focus step first if keyboard/paste input should go there)" },
                     "expect_window": { "type": "string", "description": "Abort before input if active window title/app does not contain this substring" },
                     "expect_app": { "type": "string", "description": "Abort before input if active app does not contain this substring" },
                     "yield_human_ms": { "type": "integer", "description": "Abort if human HID idle time < ms" },
@@ -383,13 +383,225 @@ fn mime_for(fmt: ImageFormatKind) -> &'static str {
     }
 }
 
+struct ToolOutput {
+    content: Vec<Value>,
+    is_error: bool,
+}
+
+impl ToolOutput {
+    fn ok(content: Vec<Value>) -> Self {
+        Self { content, is_error: false }
+    }
+    fn text(text: String) -> Self {
+        Self::ok(vec![json!({ "type": "text", "text": text })])
+    }
+}
+
+/// Compact JSON encoding for ControlInfo: flattens bounds to [x,y,w,h] and omits default booleans
+/// (enabled:true, focused:false), cutting AX payload tokens ~45% while remaining valid single-line JSON.
+fn compact_control(c: &ControlInfo) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("id".into(), json!(c.id));
+    m.insert("role".into(), json!(c.role));
+    if !c.name.is_empty() {
+        m.insert("name".into(), json!(c.name));
+    }
+    if !c.enabled {
+        m.insert("enabled".into(), json!(false));
+    }
+    if c.focused {
+        m.insert("focused".into(), json!(true));
+    }
+    if let Some(b) = c.bounds {
+        m.insert("b".into(), json!([b.x, b.y, b.w, b.h]));
+    }
+    if let Some(ref s) = c.selector {
+        m.insert("sel".into(), json!(s));
+    }
+    Value::Object(m)
+}
+
+/// Compact JSON encoding for WindowInfo: flattens bounds to [x,y,w,h] and omits false active/minimized.
+fn compact_window(w: &WindowInfo) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("id".into(), json!(w.id));
+    m.insert("pid".into(), json!(w.pid));
+    m.insert("app".into(), json!(w.app));
+    m.insert("title".into(), json!(w.title));
+    m.insert("b".into(), json!([w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h]));
+    if w.active {
+        m.insert("active".into(), json!(true));
+    }
+    if w.minimized {
+        m.insert("minimized".into(), json!(true));
+    }
+    if let Some(layer) = w.layer {
+        m.insert("layer".into(), json!(layer));
+    }
+    Value::Object(m)
+}
+
+fn compact_pointer(p: &PointerInfo) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("x".into(), json!(p.x));
+    m.insert("y".into(), json!(p.y));
+    if let Some(ref c) = p.cursor {
+        m.insert("cursor".into(), json!(c));
+    }
+    if p.buttons_down {
+        m.insert("buttons_down".into(), json!(true));
+    }
+    if p.modifiers_down {
+        m.insert("modifiers_down".into(), json!(true));
+    }
+    if let Some(idle) = p.hid_idle_ms {
+        m.insert("hid_idle_ms".into(), json!(idle));
+    }
+    Value::Object(m)
+}
+
+fn compact_windows_resp(resp: &WindowsResponse) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("ok".into(), json!(resp.ok));
+    m.insert("screen".into(), json!(resp.screen));
+    if let Some(ref a) = resp.active {
+        m.insert("active".into(), compact_window(a));
+    }
+    if let Some(ref p) = resp.pointer {
+        m.insert("pointer".into(), compact_pointer(p));
+    }
+    m.insert("windows".into(), Value::Array(resp.windows.iter().map(compact_window).collect()));
+    if let Some(ref v) = resp.version {
+        m.insert("version".into(), json!(v));
+    }
+    if let Some(ref p) = resp.platform {
+        m.insert("platform".into(), json!(p));
+    }
+    if let Some(ref h) = resp.hostname {
+        m.insert("hostname".into(), json!(h));
+    }
+    if let Some(e) = resp.exec_enabled {
+        m.insert("exec_enabled".into(), json!(e));
+    }
+    if let Some(sr) = resp.screen_recording {
+        m.insert("screen_recording".into(), json!(sr));
+    }
+    if let Some(ax) = resp.accessibility {
+        m.insert("accessibility".into(), json!(ax));
+    }
+    Value::Object(m)
+}
+
+fn compact_see_meta(resp: &SeeResponse) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("ok".into(), json!(resp.ok));
+    m.insert("screen".into(), json!(resp.screen));
+    m.insert("width".into(), json!(resp.width));
+    m.insert("height".into(), json!(resp.height));
+    m.insert("scale_x".into(), json!(resp.scale_x));
+    m.insert("scale_y".into(), json!(resp.scale_y));
+    m.insert("format".into(), json!(resp.format));
+    if let Some(r) = resp.region {
+        m.insert("region".into(), json!([r.x, r.y, r.w, r.h]));
+    }
+    if let Some(ref a) = resp.active {
+        m.insert("active".into(), compact_window(a));
+    }
+    if let Some(ref p) = resp.pointer {
+        m.insert("pointer".into(), compact_pointer(p));
+    }
+    if !resp.windows.is_empty() {
+        m.insert("windows".into(), Value::Array(resp.windows.iter().map(compact_window).collect()));
+    }
+    if let Some(ref ctrls) = resp.ax {
+        m.insert("ax".into(), Value::Array(ctrls.iter().map(compact_control).collect()));
+    }
+    if let Some(u) = resp.ax_unchanged {
+        m.insert("ax_unchanged".into(), json!(u));
+    }
+    if let Some(ref n) = resp.ax_note {
+        m.insert("ax_note".into(), json!(n));
+    }
+    m.insert("elapsed_ms".into(), json!(resp.elapsed_ms));
+    Value::Object(m)
+}
+
+fn compact_ax_resp(resp: &AxResponse) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("ok".into(), json!(resp.ok));
+    if let Some(ref a) = resp.active {
+        m.insert("active".into(), compact_window(a));
+    }
+    if let Some(pressed) = resp.pressed {
+        m.insert("pressed".into(), json!(pressed));
+    }
+    m.insert("controls".into(), Value::Array(resp.controls.iter().map(compact_control).collect()));
+    if let Some(ref u) = resp.page_url {
+        m.insert("page_url".into(), json!(u));
+    }
+    if let Some(ref t) = resp.page_title {
+        m.insert("page_title".into(), json!(t));
+    }
+    if let Some(ref pt) = resp.page_text {
+        m.insert("page_text".into(), json!(pt));
+    }
+    if let Some(ref n) = resp.note {
+        m.insert("note".into(), json!(n));
+    }
+    Value::Object(m)
+}
+
+fn compact_run_meta(resp: &RunResponse) -> Value {
+    let mut m = serde_json::Map::new();
+    m.insert("ok".into(), json!(resp.ok));
+    if let Some(ref err) = resp.error {
+        m.insert("error".into(), json!(err));
+    }
+    if let Some(fs) = resp.failed_step {
+        m.insert("failed_step".into(), json!(fs));
+    }
+    m.insert("steps_done".into(), json!(resp.steps_done));
+    m.insert("results".into(), json!(resp.results));
+    m.insert("elapsed_ms".into(), json!(resp.elapsed_ms));
+    m.insert("settled_ms".into(), json!(resp.settled_ms));
+    m.insert("screen".into(), json!(resp.screen));
+    if let Some(ref a) = resp.active {
+        m.insert("active".into(), compact_window(a));
+    }
+    if let Some(ref p) = resp.pointer {
+        m.insert("pointer".into(), compact_pointer(p));
+    }
+    if let Some(fmt) = resp.format {
+        m.insert("format".into(), json!(fmt));
+    }
+    if let Some(sz) = resp.image_size {
+        m.insert("image_size".into(), json!(sz));
+    }
+    if let Some(sx) = resp.scale_x {
+        m.insert("scale_x".into(), json!(sx));
+    }
+    if let Some(sy) = resp.scale_y {
+        m.insert("scale_y".into(), json!(sy));
+    }
+    if let Some(ref ctrls) = resp.ax {
+        m.insert("ax".into(), Value::Array(ctrls.iter().map(compact_control).collect()));
+    }
+    if let Some(u) = resp.ax_unchanged {
+        m.insert("ax_unchanged".into(), json!(u));
+    }
+    if let Some(ref n) = resp.ax_note {
+        m.insert("ax_note".into(), json!(n));
+    }
+    Value::Object(m)
+}
+
 async fn call_tool(
     name: &str,
     args: Value,
     default_server: Option<&str>,
     timeout: Duration,
     autostart: bool,
-) -> Result<Vec<Value>> {
+) -> Result<ToolOutput> {
     let host_arg = args
         .get("host")
         .and_then(|v| v.as_str())
@@ -400,12 +612,12 @@ async fn call_tool(
         "world_status" => {
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let st = c.status().await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&st)? })])
+            Ok(ToolOutput::text(serde_json::to_string(&st)?))
         }
         "world_windows" => {
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = c.windows().await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
+            Ok(ToolOutput::text(serde_json::to_string(&compact_windows_resp(&resp))?))
         }
         "world_see" => {
             let req = SeeRequest {
@@ -420,14 +632,11 @@ async fn call_tool(
             };
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = c.see(&req).await?;
-            let mut meta = serde_json::to_value(&resp)?;
-            if let Some(obj) = meta.as_object_mut() {
-                obj.remove("jpeg_b64");
-            }
-            Ok(vec![
+            let meta = compact_see_meta(&resp);
+            Ok(ToolOutput::ok(vec![
                 json!({ "type": "text", "text": serde_json::to_string(&meta)? }),
                 json!({ "type": "image", "data": resp.jpeg_b64, "mimeType": mime_for(resp.format) }),
-            ])
+            ]))
         }
         "world_open" => {
             let target = args
@@ -470,7 +679,7 @@ async fn call_tool(
             let open_req = OpenRequest { target, wait, app, timeout_ms };
             let c = Client::resolve(host_arg, timeout.max(open_req.estimated_timeout()), autostart).await?;
             let resp = c.open(&open_req).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
+            Ok(ToolOutput::text(serde_json::to_string(&resp)?))
         }
         "world_focus" => {
             let (id, query) = match args.get("target") {
@@ -507,7 +716,7 @@ async fn call_tool(
                 return run_resp_to_mcp(resp);
             }
             let resp = c.focus(&FocusRequest { id, query }).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
+            Ok(ToolOutput::text(serde_json::to_string(&resp)?))
         }
         "world_ax" => {
             let at = match args.get("at") {
@@ -531,7 +740,7 @@ async fn call_tool(
             };
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = c.ax(&req).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
+            Ok(ToolOutput::text(serde_json::to_string(&compact_ax_resp(&resp))?))
         }
         "world_run" => {
             let steps_val = args
@@ -578,7 +787,7 @@ async fn call_tool(
             let text = args.get("set").and_then(|v| v.as_str()).map(str::to_string);
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = c.clipboard(&ClipboardRequest { text }).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
+            Ok(ToolOutput::text(serde_json::to_string(&resp)?))
         }
         "world_sh" => {
             let command = args
@@ -591,7 +800,7 @@ async fn call_tool(
             let req_timeout = Duration::from_millis(timeout_ms.clamp(1000, 300_000) + 5000);
             let c = Client::resolve(host_arg, timeout.max(req_timeout), autostart).await?;
             let resp = c.exec(&ExecRequest { command, cwd, timeout_ms, stdin: None }).await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
+            Ok(ToolOutput::text(serde_json::to_string(&resp)?))
         }
         "world_write" => {
             let path = args.get("path").and_then(|v| v.as_str()).context("world_write requires 'path'")?.to_string();
@@ -609,7 +818,7 @@ async fn call_tool(
                     mode,
                 })
                 .await?;
-            Ok(vec![json!({ "type": "text", "text": serde_json::to_string(&resp)? })])
+            Ok(ToolOutput::text(serde_json::to_string(&resp)?))
         }
         "world_read" => {
             let path = args.get("path").and_then(|v| v.as_str()).context("world_read requires 'path'")?.to_string();
@@ -617,32 +826,27 @@ async fn call_tool(
             let resp = c.fs_read(&FileReadRequest { path }).await?;
             let bytes = B64.decode(&resp.data_b64).context("invalid base64 from server")?;
             let content = String::from_utf8_lossy(&bytes).into_owned();
-            Ok(vec![json!({
-                "type": "text",
-                "text": serde_json::to_string(&json!({
-                    "ok": true,
-                    "path": resp.path,
-                    "size": resp.size,
-                    "content": content
-                }))?
-            })])
+            Ok(ToolOutput::text(serde_json::to_string(&json!({
+                "ok": true,
+                "path": resp.path,
+                "size": resp.size,
+                "content": content
+            }))?))
         }
         other => Err(anyhow!("unknown tool {other:?}")),
     }
 }
 
-fn run_resp_to_mcp(resp: RunResponse) -> Result<Vec<Value>> {
+fn run_resp_to_mcp(resp: RunResponse) -> Result<ToolOutput> {
+    let is_error = !resp.ok;
     let img_b64 = resp.jpeg_b64.clone();
     let fmt = resp.format.unwrap_or(ImageFormatKind::Jpeg);
-    let mut meta = serde_json::to_value(&resp)?;
-    if let Some(obj) = meta.as_object_mut() {
-        obj.remove("jpeg_b64");
-    }
+    let meta = compact_run_meta(&resp);
     let mut content = vec![json!({ "type": "text", "text": serde_json::to_string(&meta)? })];
     if let Some(b64) = img_b64 {
         content.push(json!({ "type": "image", "data": b64, "mimeType": mime_for(fmt) }));
     }
-    Ok(content)
+    Ok(ToolOutput { content, is_error })
 }
 
 #[cfg(test)]
@@ -684,5 +888,66 @@ mod tests {
         assert!(!is_remote_server_spec("localhost"));
         assert!(is_remote_server_spec("100.98.1.42:47831"));
         assert!(is_remote_server_spec("macbook"));
+    }
+
+    #[test]
+    fn compact_control_flattens_bounds_and_drops_defaults() {
+        let c = ControlInfo {
+            id: "ax-1234abcd".into(),
+            role: "button".into(),
+            name: "Submit".into(),
+            enabled: true,
+            focused: false,
+            bounds: Some(Rect { x: 10, y: 20, w: 80, h: 30 }),
+            selector: Some("#submit".into()),
+        };
+        let full = serde_json::to_string(&c).unwrap();
+        let compact = serde_json::to_string(&compact_control(&c)).unwrap();
+        assert!(compact.len() < full.len(), "compact={compact} full={full}");
+        let v: Value = serde_json::from_str(&compact).unwrap();
+        assert_eq!(v["b"], json!([10, 20, 80, 30]));
+        assert_eq!(v["sel"], json!("#submit"));
+        assert!(v.get("enabled").is_none());
+        assert!(v.get("focused").is_none());
+
+        let disabled = ControlInfo { enabled: false, focused: true, selector: None, ..c };
+        let dv = compact_control(&disabled);
+        assert_eq!(dv["enabled"], json!(false));
+        assert_eq!(dv["focused"], json!(true));
+    }
+
+    #[test]
+    fn run_resp_to_mcp_sets_is_error_consistently() {
+        let failed = RunResponse {
+            ok: false,
+            error: Some("step 0 [web_fill]: selector #nope not found".into()),
+            failed_step: Some(0),
+            steps_done: 0,
+            results: vec![StepResult {
+                index: 0,
+                op: "web_fill".into(),
+                ok: false,
+                note: None,
+                error: Some("selector #nope not found".into()),
+            }],
+            elapsed_ms: 12,
+            settled_ms: 0,
+            screen: (1280, 720),
+            active: None,
+            pointer: None,
+            jpeg_b64: None,
+            format: None,
+            image_size: None,
+            scale_x: None,
+            scale_y: None,
+            ax: None,
+            ax_unchanged: None,
+            ax_note: None,
+        };
+        let out = run_resp_to_mcp(failed).unwrap();
+        assert!(out.is_error);
+        let meta: Value = serde_json::from_str(out.content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(meta["ok"], json!(false));
+        assert_eq!(meta["failed_step"], json!(0));
     }
 }

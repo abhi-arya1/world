@@ -215,12 +215,28 @@ def test_mcp_stdio(bin_path: str, sock: str) -> None:
     assert "\n" not in win_text, "MCP metadata must be compact single-line JSON"
     win_obj = json.loads(win_text)
     assert win_obj.get("version") and win_obj.get("platform"), f"world_windows missing status fields: {win_obj}"
-    # Verify world_see ax:diff returns controls on call 1 and ax_unchanged:true on call 2
+    # Verify world_see ax:diff returns compact controls on call 1 and ax_unchanged:true on call 2
     see1_meta = json.loads(resps[3]["result"]["content"][0]["text"])
     see2_meta = json.loads(resps[4]["result"]["content"][0]["text"])
     assert len(resps[3]["result"]["content"]) == 2 and resps[3]["result"]["content"][1]["type"] == "image"
     assert isinstance(see1_meta.get("ax"), list) and len(see1_meta["ax"]) >= 4, f"expected inline ax controls, got {see1_meta}"
+    first_ctrl = see1_meta["ax"][0]
+    assert "bounds" not in first_ctrl and ("b" not in first_ctrl or isinstance(first_ctrl["b"], list)), f"expected compact bounds array [x,y,w,h], got {first_ctrl}"
     assert see2_meta.get("ax_unchanged") is True and "ax" not in see2_meta, f"expected ax_unchanged:true on unchanged diff, got {see2_meta}"
+    # Verify failed world_run consistently sets isError=true while returning structured JSON + clean error message
+    p_err = subprocess.run(
+        [bin_path, "-S", sock, "--no-autostart", "mcp"],
+        input=json.dumps({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": {"name": "world_run", "arguments": {"see": False, "steps": [{"op": "click", "text": "__nonexistent_control_xyz__"}]}},
+        }) + "\n",
+        text=True, capture_output=True, timeout=15,
+    )
+    assert p_err.returncode == 0 and p_err.stderr == ""
+    err_resp = json.loads(p_err.stdout.strip())["result"]
+    assert err_resp["isError"] is True, f"expected isError=True on failed world_run, got {err_resp}"
+    err_meta = json.loads(err_resp["content"][0]["text"])
+    assert err_meta["ok"] is False and "Some(" not in err_meta.get("error", ""), f"dirty or non-JSON error: {err_meta}"
 
     # 2. Explicit --with-fs (or remote -S <host>) must expose all 8 tools with empty stderr
     p_fs = subprocess.run(
