@@ -24,14 +24,14 @@ Usage:
   install.sh [--version <tag|latest>] [--bin-dir <dir>] [--source]
 
 Options:
-  --version <tag>   Install a specific GitHub release tag (e.g. v0.1.4). Default: latest
+  --version <tag>   Install a specific GitHub release tag (e.g. v0.2.0). Default: latest
   --bin-dir <dir>   Destination directory for the world binary.
                     Default: first writable PATH dir (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin)
   --source          Build from source via cargo instead of downloading a release binary
   -h, --help        Show this help message
 
 Environment:
-  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.1.4)
+  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.2.0)
   WORLD_BIN_DIR     Same as --bin-dir
 EOF
 }

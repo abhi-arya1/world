@@ -301,11 +301,16 @@ def main() -> int:
         srv = subprocess.Popen([bin_path, "server", "run", "--socket", sock, "--display", disp], env=env_x, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         procs.append(srv)
         wait_for_file(sock, timeout=8.0)
-        time.sleep(0.2)
 
-        # Focus fixture window
-        run_world(bin_path, sock, ["focus", "World E2E Fixture"])
-        time.sleep(0.2)
+        # Wait for xfwm4 to map the Chrome X11 window (CDP can become ready slightly before _NET_CLIENT_LIST updates)
+        run_world(bin_path, sock, ["run", "-"], stdin_text=json.dumps({
+            "settle_ms": 0, "see": False,
+            "steps": [
+                {"op": "wait", "window": "World E2E Fixture", "timeout_ms": 10000},
+                {"op": "focus", "window": "World E2E Fixture"},
+            ],
+        }))
+        time.sleep(0.15)
 
         # --- Functional Regression Tests ---
         print("\n=== Functional Regression Tests ===")
