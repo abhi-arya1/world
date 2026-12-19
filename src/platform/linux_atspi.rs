@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use zbus::blocking::Connection as DbusConnection;
 use zbus::zvariant::OwnedObjectPath;
 
-const MAX_NODES: usize = 900;
+const MAX_NODES: usize = 1200;
 const MAX_CONTROLS: usize = 160;
-const MAX_DEPTH: usize = 18;
+const MAX_TEXT_ONLY_CONTROLS: usize = 24;
+const MAX_DEPTH: usize = 24;
 const WALK_BUDGET: Duration = Duration::from_millis(900);
 
 // AT-SPI2 state bit positions (from atspi-constants.h):
@@ -55,58 +56,49 @@ fn control_id_hash(role: &str, name: &str, bounds: Option<Rect>, idx: usize) -> 
 }
 
 fn is_interactive_role(role: &str) -> bool {
-    matches!(
-        role,
-        "push button"
-            | "toggle button"
-            | "radio button"
-            | "check box"
-            | "menu item"
-            | "check menu item"
-            | "radio menu item"
-            | "menu"
-            | "page tab"
-            | "link"
-            | "entry"
-            | "password text"
-            | "text"
-            | "combo box"
-            | "spin button"
-            | "slider"
-            | "list item"
-            | "tree item"
-            | "table cell"
-            | "column header"
-            | "row header"
-            | "heading"
-            | "icon"
-            | "tool bar"
-            | "document web"
-            | "paragraph"
-            | "static"
-            | "label"
-    )
+    is_clickable_priority_role(role)
+        || matches!(
+            role,
+            "heading"
+                | "tool bar"
+                | "document web"
+                | "paragraph"
+                | "static"
+                | "label"
+        )
 }
 
 fn is_clickable_priority_role(role: &str) -> bool {
     matches!(
         role,
-        "push button"
+        "button"
+            | "push button"
             | "toggle button"
             | "radio button"
+            | "radiobutton"
             | "check box"
+            | "checkbox"
+            | "checkbutton"
+            | "menu button"
+            | "split button"
             | "menu item"
             | "check menu item"
             | "radio menu item"
             | "menu"
             | "page tab"
+            | "tab"
             | "link"
             | "entry"
             | "password text"
             | "text"
+            | "textbox"
             | "combo box"
+            | "combobox"
             | "spin button"
+            | "spinbutton"
+            | "date editor"
             | "slider"
+            | "switch"
             | "list item"
             | "tree item"
             | "table cell"
@@ -114,6 +106,10 @@ fn is_clickable_priority_role(role: &str) -> bool {
             | "row header"
             | "icon"
     )
+}
+
+fn is_text_only_role(role: &str) -> bool {
+    matches!(role, "label" | "static" | "paragraph" | "document web" | "heading" | "tool bar")
 }
 
 fn is_sensitive_role(role: &str) -> bool {
@@ -370,10 +366,14 @@ fn walk_window(
     let mut visited = 0usize;
     let mut seen_counts: HashMap<(String, String, Option<(i32, i32, i32, i32)>), usize> =
         HashMap::new();
-    let mut out: Vec<WalkedControl> = Vec::new();
+    let mut interactive_out: Vec<WalkedControl> = Vec::new();
+    let mut text_out: Vec<WalkedControl> = Vec::new();
 
     while let Some((dest, path, depth)) = queue.pop_front() {
-        if visited >= MAX_NODES || out.len() >= MAX_CONTROLS || start.elapsed() > WALK_BUDGET {
+        if visited >= MAX_NODES
+            || interactive_out.len() >= MAX_CONTROLS
+            || start.elapsed() > WALK_BUDGET
+        {
             break;
         }
         visited += 1;
@@ -418,8 +418,9 @@ fn walk_window(
             };
             let bounds = get_extents(conn, &dest, &path);
             let is_meaningful = !raw_name.is_empty() || (is_clickable_priority_role(&role) && bounds.is_some());
-            // Keep label/static/paragraph only if it has text and valid bounds (avoids noise)
-            let is_text_only = matches!(role.as_str(), "label" | "static" | "paragraph" | "document web");
+            // Keep static/label/paragraph/heading/toolbar only if it has text and valid bounds,
+            // and never let passive text nodes crowd out real interactive controls (buttons/inputs).
+            let is_text_only = is_text_only_role(&role);
             if is_meaningful && (!is_text_only || (!raw_name.is_empty() && bounds.is_some())) {
                 let key = (
                     role.clone(),
@@ -434,7 +435,7 @@ fn walk_window(
 
                 if let Some(target_id) = find_id {
                     if id == target_id {
-                        out.push(WalkedControl {
+                        return vec![WalkedControl {
                             info: ControlInfo {
                                 id,
                                 role,
@@ -446,8 +447,7 @@ fn walk_window(
                             },
                             dest,
                             path,
-                        });
-                        return out;
+                        }];
                     }
                 } else {
                     let matches_q = match query_lc {
@@ -458,7 +458,7 @@ fn walk_window(
                         None => true,
                     };
                     if matches_q {
-                        out.push(WalkedControl {
+                        let wc = WalkedControl {
                             info: ControlInfo {
                                 id,
                                 role: role.clone(),
@@ -470,7 +470,14 @@ fn walk_window(
                             },
                             dest: dest.clone(),
                             path: path.clone(),
-                        });
+                        };
+                        if is_text_only {
+                            if query_lc.is_some() || text_out.len() < MAX_TEXT_ONLY_CONTROLS {
+                                text_out.push(wc);
+                            }
+                        } else {
+                            interactive_out.push(wc);
+                        }
                     }
                 }
             }
@@ -484,7 +491,9 @@ fn walk_window(
         }
     }
 
-    out
+    let remaining = MAX_CONTROLS.saturating_sub(interactive_out.len());
+    interactive_out.extend(text_out.into_iter().take(remaining));
+    interactive_out
 }
 
 pub fn list_controls(
@@ -565,4 +574,33 @@ fn run_off_tokio<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T
 
 pub fn check_available(x11_root_prop: Option<String>) -> bool {
     run_off_tokio(move || connect_a11y(x11_root_prop).is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_gtk_and_electron_atspi_interactive_roles() {
+        for role in [
+            "button",
+            "push button",
+            "entry",
+            "textbox",
+            "check box",
+            "checkbox",
+            "combo box",
+            "spin button",
+            "date editor",
+            "switch",
+        ] {
+            assert!(is_interactive_role(role), "expected interactive: {role}");
+            assert!(is_clickable_priority_role(role), "expected clickable priority: {role}");
+            assert!(!is_text_only_role(role), "expected non-text-only: {role}");
+        }
+        for role in ["static", "label", "paragraph", "document web", "heading", "tool bar"] {
+            assert!(is_interactive_role(role), "expected interactive: {role}");
+            assert!(is_text_only_role(role), "expected text-only: {role}");
+        }
+    }
 }

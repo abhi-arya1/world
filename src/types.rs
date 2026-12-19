@@ -15,8 +15,18 @@ pub struct Rect {
 }
 
 impl Rect {
+    /// True when the rectangle has positive area and plausible screen coordinates
+    /// (filters out AT-SPI2 / GTK unmapped sentinel coordinates like `i32::MIN`).
     pub fn is_valid(&self) -> bool {
-        self.w > 0 && self.h > 0
+        const COORD_LIMIT: i32 = 100_000;
+        self.w > 0
+            && self.h > 0
+            && self.w < COORD_LIMIT
+            && self.h < COORD_LIMIT
+            && self.x > -COORD_LIMIT
+            && self.x < COORD_LIMIT
+            && self.y > -COORD_LIMIT
+            && self.y < COORD_LIMIT
     }
 }
 
@@ -603,6 +613,47 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
                 map.insert("op".into(), serde_json::Value::String("web_wait".into()));
             }
         }
+        Some("open") => {
+            // Forgive common LLM forms: {"op":"open","target":"...","wait":3000} or {"wait":true}
+            match map.get("wait").cloned() {
+                Some(serde_json::Value::Number(n)) => {
+                    map.remove("wait");
+                    if let Some(ms) = n.as_u64() {
+                        if !map.contains_key("timeout_ms") {
+                            map.insert("timeout_ms".into(), serde_json::Value::Number(ms.into()));
+                        }
+                    }
+                    let is_http = map
+                        .get("target")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|t| {
+                            let tl = t.trim().to_ascii_lowercase();
+                            tl.starts_with("http://") || tl.starts_with("https://")
+                        });
+                    if is_http {
+                        map.insert("wait".into(), serde_json::Value::String("__url__".into()));
+                    }
+                }
+                Some(serde_json::Value::Bool(true)) => {
+                    let is_http = map
+                        .get("target")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|t| {
+                            let tl = t.trim().to_ascii_lowercase();
+                            tl.starts_with("http://") || tl.starts_with("https://")
+                        });
+                    if is_http {
+                        map.insert("wait".into(), serde_json::Value::String("__url__".into()));
+                    } else {
+                        map.remove("wait");
+                    }
+                }
+                Some(serde_json::Value::Bool(false)) => {
+                    map.remove("wait");
+                }
+                _ => {}
+            }
+        }
         _ => {}
     }
 
@@ -1090,5 +1141,37 @@ mod tests {
         assert!(matches!(&steps[2], Step::Paste { text, enter: false } if text == "focused-value"));
         assert!(matches!(&steps[3], Step::Paste { text, enter: false } if text == "pasted-value"));
         assert!(matches!(&steps[4], Step::Type { text, enter: false } if text == "typed-value"));
+    }
+
+    #[test]
+    fn open_step_tolerates_numeric_and_bool_wait_and_rect_rejects_sentinels() {
+        let steps = parse_steps_json(
+            r##"[
+                {"op": "open", "target": "http://127.0.0.1:4192/?r=2", "wait": 3000},
+                {"op": "open", "target": "https://example.com", "wait": true},
+                {"op": "open", "target": "https://example.com", "wait": false},
+                {"op": "open", "target": "/tmp/doc.txt", "wait": 1500}
+            ]"##,
+        )
+        .unwrap();
+        assert_eq!(steps.len(), 4);
+        assert!(matches!(
+            &steps[0],
+            Step::Open { target, wait: Some(w), timeout_ms: 3000, .. }
+                if target == "http://127.0.0.1:4192/?r=2" && w == "__url__"
+        ));
+        assert!(matches!(
+            &steps[1],
+            Step::Open { wait: Some(w), .. } if w == "__url__"
+        ));
+        assert!(matches!(&steps[2], Step::Open { wait: None, .. }));
+        assert!(matches!(
+            &steps[3],
+            Step::Open { wait: None, timeout_ms: 1500, .. }
+        ));
+
+        assert!(Rect { x: 10, y: 20, w: 100, h: 40 }.is_valid());
+        assert!(!Rect { x: i32::MIN, y: i32::MIN, w: 100, h: 40 }.is_valid());
+        assert!(!Rect { x: 0, y: 0, w: 0, h: 40 }.is_valid());
     }
 }

@@ -16,7 +16,7 @@ Installs `world` straight onto your `PATH` (first writable directory on `PATH`, 
 
 Options:
 ```bash
-curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.2.1 sh
+curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.2.2 sh
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 ```

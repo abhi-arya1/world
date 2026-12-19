@@ -266,9 +266,93 @@ fn percent_encode_url_query(s: &str) -> String {
     out
 }
 
-/// Open a URL in a new tab via CDP (`PUT /json/new?<url>` on modern Chrome, `GET` fallback).
+fn normalize_url_cmp(u: &str) -> String {
+    u.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn is_blank_tab_url(u: &str) -> bool {
+    let s = u.trim().to_ascii_lowercase();
+    s.is_empty()
+        || s == "about:blank"
+        || s == "chrome://newtab/"
+        || s == "chrome://newtab"
+        || s == "chrome://new-tab-page/"
+        || s == "chrome://new-tab-page"
+}
+
+fn ws_path_from_target(t: &Value) -> Option<String> {
+    let ws_url = t.get("webSocketDebuggerUrl").and_then(Value::as_str)?;
+    let after_scheme = ws_url.strip_prefix("ws://").unwrap_or(ws_url);
+    let idx = after_scheme.find('/')?;
+    Some(after_scheme[idx..].to_string())
+}
+
+fn list_page_targets(port: u16) -> Result<Vec<Value>> {
+    let (status, body) = http_request(port, "GET", "/json/list")?;
+    if !(200..300).contains(&status) {
+        bail!("CDP /json/list returned HTTP {status}");
+    }
+    let targets: Vec<Value> = serde_json::from_str(&body).context("invalid CDP /json/list JSON")?;
+    Ok(targets
+        .into_iter()
+        .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+        .filter(|t| t.get("webSocketDebuggerUrl").and_then(Value::as_str).is_some())
+        .filter(|t| {
+            let u = t.get("url").and_then(Value::as_str).unwrap_or("");
+            !u.starts_with("devtools://") && !u.starts_with("chrome-extension://")
+        })
+        .collect())
+}
+
+/// Navigate an existing page target via `Page.navigate` and activate it.
+fn navigate_target_ws(port: u16, target: &Value, url: &str) -> Result<()> {
+    if let Some(id) = target.get("id").and_then(Value::as_str) {
+        let _ = http_request(port, "GET", &format!("/json/activate/{id}"));
+    }
+    let ws_path = ws_path_from_target(target)
+        .ok_or_else(|| anyhow!("target missing webSocketDebuggerUrl"))?;
+    let mut ws = CdpWs::connect(port, &ws_path)?;
+    ws.call("Page.navigate", serde_json::json!({ "url": url }))?;
+    Ok(())
+}
+
+/// Open a URL via CDP.
+///
+/// Reuses an existing tab if one is already on `about:blank` / new-tab or already showing
+/// the same URL (avoiding duplicate `Untitled` tabs that stall Chrome 159+ under Xvfb),
+/// navigating it via `Page.navigate`; otherwise falls back to `PUT /json/new?<url>`.
 #[allow(dead_code)]
 pub fn open_url(port: u16, url: &str) -> Result<String> {
+    let want = normalize_url_cmp(url);
+    if let Ok(pages) = list_page_targets(port) {
+        // 1. Prefer an existing tab already on this exact URL (activate + navigate/reload if blank title)
+        if let Some(existing) = pages.iter().find(|t| {
+            let u = t.get("url").and_then(Value::as_str).unwrap_or("");
+            normalize_url_cmp(u) == want
+        }) {
+            if let Some(id) = existing.get("id").and_then(Value::as_str) {
+                let _ = http_request(port, "GET", &format!("/json/activate/{id}"));
+            }
+            let title = existing.get("title").and_then(Value::as_str).unwrap_or("").trim();
+            if title.is_empty() {
+                // Tab may have stalled before committing first paint — kick it with Page.navigate
+                let _ = navigate_target_ws(port, existing, url);
+            }
+            let _ = wait_page_ready(port, None, 1_500);
+            return Ok(format!("focused/navigated {url} via CDP (127.0.0.1:{port})"));
+        }
+        // 2. Reuse an empty about:blank / newtab tab instead of spawning a second tab
+        if let Some(blank) = pages.iter().find(|t| {
+            let u = t.get("url").and_then(Value::as_str).unwrap_or("");
+            is_blank_tab_url(u)
+        }) {
+            if navigate_target_ws(port, blank, url).is_ok() {
+                let _ = wait_page_ready(port, None, 1_500);
+                return Ok(format!("navigated {url} via CDP (127.0.0.1:{port})"));
+            }
+        }
+    }
+
     let encoded = percent_encode_url_query(url);
     let path = format!("/json/new?{encoded}");
     let (status, body) = match http_request(port, "PUT", &path) {
@@ -284,6 +368,7 @@ pub fn open_url(port: u16, url: &str) -> Result<String> {
             let _ = http_request(port, "GET", &format!("/json/activate/{id}"));
         }
     }
+    let _ = wait_page_ready(port, None, 1_500);
     Ok(format!("opened {url} via CDP (127.0.0.1:{port})"))
 }
 
@@ -337,22 +422,35 @@ fn pick_page_ws_path_inner(port: u16, active_title: Option<&str>, strict_multi_t
         .rsplit_once(" - ")
         .map(|(head, _)| head.trim())
         .unwrap_or(title_lc.as_str());
-    let matched = pages.iter().find(|t| {
-        let pt = t.get("title").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-        !pt.is_empty()
-            && !stripped_title.is_empty()
-            && (title_lc.contains(&pt) || pt.contains(stripped_title) || stripped_title.contains(&pt))
-    });
+    let generic_title = stripped_title.is_empty()
+        || stripped_title == "untitled"
+        || stripped_title == "new tab"
+        || stripped_title == "about:blank";
+    let matched = if generic_title {
+        None
+    } else {
+        pages.iter().find(|t| {
+            let pt = t.get("title").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+            !pt.is_empty()
+                && (title_lc.contains(&pt) || pt.contains(stripped_title) || stripped_title.contains(&pt))
+        })
+    };
     let chosen = match matched {
         Some(t) => t,
-        None if strict_multi_tab && pages.len() > 1 && !stripped_title.is_empty() => {
+        None if strict_multi_tab && pages.len() > 1 && !generic_title => {
             bail!(
                 "ambiguous CDP targets ({} open pages) and none matched active window title {:?}",
                 pages.len(),
                 active_title.unwrap_or("")
             );
         }
-        None => &pages[0],
+        None => pages
+            .iter()
+            .find(|t| {
+                let u = t.get("url").and_then(Value::as_str).unwrap_or("");
+                !is_blank_tab_url(u)
+            })
+            .unwrap_or(&pages[0]),
     };
 
     let ws_url = chosen
@@ -787,15 +885,26 @@ pub fn read_page_meta(port: u16, window: Option<&WindowInfo>) -> Result<(String,
         .rsplit_once(" - ")
         .map(|(head, _)| head.trim())
         .unwrap_or(title_lc.as_str());
-    let chosen = pages
-        .iter()
-        .find(|t| {
+    let generic_title = stripped_title.is_empty()
+        || stripped_title == "untitled"
+        || stripped_title == "new tab"
+        || stripped_title == "about:blank";
+    let chosen = if generic_title {
+        None
+    } else {
+        pages.iter().find(|t| {
             let pt = t.get("title").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
             !pt.is_empty()
-                && !stripped_title.is_empty()
                 && (title_lc.contains(&pt) || pt.contains(stripped_title) || stripped_title.contains(&pt))
         })
-        .unwrap_or(&pages[0]);
+    }
+    .or_else(|| {
+        pages.iter().find(|t| {
+            let u = t.get("url").and_then(Value::as_str).unwrap_or("");
+            !is_blank_tab_url(u)
+        })
+    })
+    .unwrap_or(&pages[0]);
     let url = chosen.get("url").and_then(Value::as_str).unwrap_or("").to_string();
     let title = chosen.get("title").and_then(Value::as_str).unwrap_or("").to_string();
     Ok((url, title))
@@ -967,9 +1076,17 @@ mod tests {
         use std::net::TcpListener;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        listener.set_nonblocking(true).unwrap();
         let handle = std::thread::spawn(move || {
-            for _ in 0..5 {
-                let Ok((mut s, _)) = listener.accept() else { break };
+            let mut has_tab = false;
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline && stop_rx.try_recv().is_err() {
+                let Ok((mut s, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = s.set_nonblocking(false);
                 let mut reader = BufReader::new(s.try_clone().unwrap());
                 let mut req_line = String::new();
                 if reader.read_line(&mut req_line).is_err() {
@@ -982,14 +1099,19 @@ mod tests {
                     }
                 }
                 if req_line.starts_with("PUT /json/new?") {
+                    has_tab = true;
                     let body = r#"{"id":"tab1","url":"https://example.com"}"#;
                     let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
                 } else if req_line.starts_with("GET /json/activate/tab1") {
                     let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
                 } else if req_line.starts_with("GET /json/list") {
-                    let body = format!(
-                        r#"[{{"id":"tab1","type":"page","title":"Demo","url":"https://example.com","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/page/tab1"}}]"#
-                    );
+                    let body = if has_tab {
+                        format!(
+                            r#"[{{"id":"tab1","type":"page","title":"Demo","url":"https://example.com","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/page/tab1"}}]"#
+                        )
+                    } else {
+                        "[]".to_string()
+                    };
                     let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
                 } else if req_line.starts_with("GET /devtools/page/tab1") {
                     let _ = write!(
@@ -997,8 +1119,12 @@ mod tests {
                         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
                     );
                     let _ = s.flush();
-                    let _ = ws_read_text_frame(&mut reader);
-                    let reply = r#"{"id":1,"result":{"result":{"type":"object","value":[{"id":"cdp:0","role":"button","name":"Submit","enabled":true,"focused":false,"x":120,"y":240,"w":80,"h":32}]}}}"#;
+                    let req_msg = ws_read_text_frame(&mut reader).unwrap_or_default();
+                    let reply = if req_msg.contains("readyState") {
+                        r#"{"id":1,"result":{"result":{"type":"object","value":{"state":"complete","href":"https://example.com","len":12,"kids":2}}}}"#
+                    } else {
+                        r#"{"id":1,"result":{"result":{"type":"object","value":[{"id":"cdp:0","role":"button","name":"Submit","enabled":true,"focused":false,"x":120,"y":240,"w":80,"h":32}]}}}"#
+                    };
                     let bytes = reply.as_bytes();
                     let mut frame = vec![0x81u8];
                     if bytes.len() < 126 {
@@ -1025,6 +1151,91 @@ mod tests {
         let (url, title) = read_page_meta(port, None).unwrap();
         assert_eq!(url, "https://example.com");
         assert_eq!(title, "Demo");
+        let _ = stop_tx.send(());
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn cdp_open_url_reuses_about_blank_via_page_navigate() {
+        use std::net::TcpListener;
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let saw_navigate = Arc::new(AtomicBool::new(false));
+        let saw_new = Arc::new(AtomicBool::new(false));
+        let saw_nav_srv = saw_navigate.clone();
+        let saw_new_srv = saw_new.clone();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+
+        let handle = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline && stop_rx.try_recv().is_err() {
+                let Ok((mut s, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                };
+                let _ = s.set_nonblocking(false);
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                        break;
+                    }
+                }
+                if req_line.starts_with("PUT /json/new") || req_line.starts_with("GET /json/new") {
+                    saw_new_srv.store(true, Ordering::SeqCst);
+                    let _ = write!(s, "HTTP/1.1 500 Err\r\nContent-Length: 3\r\n\r\nERR");
+                } else if req_line.starts_with("GET /json/activate/blank1") {
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+                } else if req_line.starts_with("GET /json/list") {
+                    let navigated = saw_nav_srv.load(Ordering::SeqCst);
+                    let (url, title) = if navigated {
+                        ("http://127.0.0.1:4191/", "Fern Signup")
+                    } else {
+                        ("about:blank", "")
+                    };
+                    let body = format!(
+                        r#"[{{"id":"blank1","type":"page","title":"{title}","url":"{url}","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/page/blank1"}}]"#
+                    );
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+                } else if req_line.starts_with("GET /devtools/page/blank1") {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+                    );
+                    let _ = s.flush();
+                    let req_msg = ws_read_text_frame(&mut reader).unwrap_or_default();
+                    let reply = if req_msg.contains("Page.navigate") {
+                        saw_nav_srv.store(true, Ordering::SeqCst);
+                        r#"{"id":1,"result":{"frameId":"f1"}}"#
+                    } else {
+                        r#"{"id":1,"result":{"result":{"type":"object","value":{"state":"complete","href":"http://127.0.0.1:4191/","len":25,"kids":3}}}}"#
+                    };
+                    let bytes = reply.as_bytes();
+                    let mut frame = vec![0x81u8];
+                    if bytes.len() < 126 {
+                        frame.push(bytes.len() as u8);
+                    } else {
+                        frame.push(126);
+                        frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+                    }
+                    frame.extend_from_slice(bytes);
+                    let _ = s.write_all(&frame);
+                    let _ = s.flush();
+                }
+            }
+        });
+
+        let msg = open_url(port, "http://127.0.0.1:4191").unwrap();
+        assert!(msg.contains("navigated"), "got: {msg}");
+        assert!(saw_navigate.load(Ordering::SeqCst));
+        assert!(!saw_new.load(Ordering::SeqCst), "should reuse about:blank instead of calling /json/new");
+        let _ = stop_tx.send(());
         let _ = handle.join();
     }
 

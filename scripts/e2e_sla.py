@@ -182,19 +182,10 @@ def test_install_sh_zero_api_and_path_pick(repo_root: Path) -> None:
     content = install_sh.read_text()
     non_comment = "\n".join(l for l in content.splitlines() if not l.lstrip().startswith("#"))
     assert "api.github.com" not in non_comment, "install.sh must not hit api.github.com"
-    # Verify pick_default_bin_dir prefers writable dirs on PATH
-    with tempfile.TemporaryDirectory(prefix="world-path-") as td:
-        custom_bin = Path(td) / "bin"
-        custom_bin.mkdir()
-        # Test ~/.local/bin vs writable PATH dir
-        p = subprocess.run(
-            ["sh", "-c", f'. "{install_sh}" >/dev/null 2>&1 || true'],
-            capture_output=True, text=True,
-        )
-        # Syntax check both copies and assert exact sync
-        docs_sh = repo_root / "docs" / "install.sh"
-        assert content == docs_sh.read_text(), "install.sh and docs/install.sh are out of sync"
-        subprocess.run(["sh", "-n", str(install_sh)], check=True)
+    # Verify install.sh and docs/install.sh are byte-identical and valid POSIX sh (without executing installer!)
+    docs_sh = repo_root / "docs" / "install.sh"
+    assert content == docs_sh.read_text(), "install.sh and docs/install.sh are out of sync"
+    subprocess.run(["sh", "-n", str(install_sh)], check=True)
     print("  [PASS] zero-API install.sh + docs/install.sh sync + POSIX sh -n")
 
 
@@ -216,9 +207,9 @@ def test_mcp_stdio(bin_path: str, sock: str) -> None:
     assert p.stderr == "", f"world mcp emitted non-empty stderr: {p.stderr!r}"
     resps = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
     assert len(resps) == 5, f"expected 5 MCP responses, got {len(resps)}"
-    # Note: because -S sock is passed, expose_fs is true (8 tools). Also test default local 5-tool list below.
-    names_remote = [t["name"] for t in resps[1]["result"]["tools"]]
-    assert len(names_remote) == 8, f"expected 8 tools when -S is set, got {names_remote}"
+    # Local unix socket (-S /path/to/world.sock) must stay on the tight 5-tool GUI surface unless --with-fs is passed.
+    names_local_sock = [t["name"] for t in resps[1]["result"]["tools"]]
+    assert names_local_sock == ["world_see", "world_run", "world_ax", "world_windows", "world_clipboard"], f"expected 5 tools for local unix socket, got {names_local_sock}"
     # Verify world_windows includes folded status fields (version, platform, hostname)
     win_text = resps[2]["result"]["content"][0]["text"]
     assert "\n" not in win_text, "MCP metadata must be compact single-line JSON"
@@ -231,16 +222,16 @@ def test_mcp_stdio(bin_path: str, sock: str) -> None:
     assert isinstance(see1_meta.get("ax"), list) and len(see1_meta["ax"]) >= 4, f"expected inline ax controls, got {see1_meta}"
     assert see2_meta.get("ax_unchanged") is True and "ax" not in see2_meta, f"expected ax_unchanged:true on unchanged diff, got {see2_meta}"
 
-    # 2. Default local (no -S, no --with-fs) tools/list must advertise exactly 5 tools with empty stderr
-    p_local = subprocess.run(
-        [bin_path, "--no-autostart", "mcp"],
+    # 2. Explicit --with-fs (or remote -S <host>) must expose all 8 tools with empty stderr
+    p_fs = subprocess.run(
+        [bin_path, "-S", sock, "--no-autostart", "mcp", "--with-fs"],
         input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n",
         text=True, capture_output=True, timeout=15,
     )
-    assert p_local.returncode == 0 and p_local.stderr == "", f"local mcp stderr={p_local.stderr!r}"
-    local_names = [t["name"] for t in json.loads(p_local.stdout.strip())["result"]["tools"]]
-    assert local_names == ["world_see", "world_run", "world_ax", "world_windows", "world_clipboard"], f"unexpected default MCP tools: {local_names}"
-    print("  [PASS] MCP stdio (empty stderr, 5 default / 8 remote tools, compact JSON, inline ax:diff)")
+    assert p_fs.returncode == 0 and p_fs.stderr == "", f"with-fs mcp stderr={p_fs.stderr!r}"
+    fs_names = [t["name"] for t in json.loads(p_fs.stdout.strip())["result"]["tools"]]
+    assert len(fs_names) == 8 and "world_sh" in fs_names, f"unexpected --with-fs MCP tools: {fs_names}"
+    print("  [PASS] MCP stdio (empty stderr, 5 local / 8 --with-fs tools, compact JSON, inline ax:diff)")
 
 
 def main() -> int:

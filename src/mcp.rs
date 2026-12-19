@@ -24,13 +24,29 @@ use std::time::Duration;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
+fn is_remote_server_spec(spec: &str) -> bool {
+    let s = spec.trim();
+    if s.is_empty()
+        || s.eq_ignore_ascii_case("local")
+        || s.eq_ignore_ascii_case("localhost")
+        || s.starts_with("unix://")
+        || s.starts_with('/')
+    {
+        return false;
+    }
+    true
+}
+
 pub async fn run_stdio(
     default_server: Option<String>,
     timeout: Duration,
     autostart: bool,
     with_fs: bool,
 ) -> Result<()> {
-    let expose_fs = with_fs || default_server.is_some();
+    let expose_fs = with_fs
+        || default_server
+            .as_deref()
+            .is_some_and(is_remote_server_spec);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = io::BufWriter::new(stdout.lock());
@@ -637,5 +653,15 @@ mod tests {
         assert!(full_names.contains(&"world_sh"));
         assert!(full_names.contains(&"world_write"));
         assert!(full_names.contains(&"world_read"));
+    }
+
+    #[test]
+    fn unix_socket_world_server_is_local_not_remote() {
+        assert!(!is_remote_server_spec("/tmp/world.sock"));
+        assert!(!is_remote_server_spec("unix:///run/user/1000/world.sock"));
+        assert!(!is_remote_server_spec("local"));
+        assert!(!is_remote_server_spec("localhost"));
+        assert!(is_remote_server_spec("100.98.1.42:47831"));
+        assert!(is_remote_server_spec("macbook"));
     }
 }
