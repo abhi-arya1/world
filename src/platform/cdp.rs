@@ -764,6 +764,43 @@ fn dispatch_click(ws: &mut CdpWs, x: f64, y: f64) -> Result<()> {
     Ok(())
 }
 
+/// Fast URL + title lookup for the active Chromium tab via CDP `/json/list` (no WebSocket handshake).
+pub fn read_page_meta(port: u16, window: Option<&WindowInfo>) -> Result<(String, String)> {
+    let (status, body) = http_request(port, "GET", "/json/list")?;
+    if !(200..300).contains(&status) {
+        bail!("CDP /json/list returned HTTP {status}");
+    }
+    let targets: Vec<Value> = serde_json::from_str(&body).context("invalid CDP /json/list JSON")?;
+    let pages: Vec<&Value> = targets
+        .iter()
+        .filter(|t| t.get("type").and_then(Value::as_str) == Some("page"))
+        .filter(|t| {
+            let u = t.get("url").and_then(Value::as_str).unwrap_or("");
+            !u.starts_with("devtools://") && !u.starts_with("chrome-extension://")
+        })
+        .collect();
+    if pages.is_empty() {
+        bail!("no inspectable CDP page targets on port {port}");
+    }
+    let title_lc = window.map(|w| w.title.trim().to_ascii_lowercase()).unwrap_or_default();
+    let stripped_title = title_lc
+        .rsplit_once(" - ")
+        .map(|(head, _)| head.trim())
+        .unwrap_or(title_lc.as_str());
+    let chosen = pages
+        .iter()
+        .find(|t| {
+            let pt = t.get("title").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
+            !pt.is_empty()
+                && !stripped_title.is_empty()
+                && (title_lc.contains(&pt) || pt.contains(stripped_title) || stripped_title.contains(&pt))
+        })
+        .unwrap_or(&pages[0]);
+    let url = chosen.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+    let title = chosen.get("title").and_then(Value::as_str).unwrap_or("").to_string();
+    Ok((url, title))
+}
+
 /// Extract visible page text, URL, and title from the active Chromium tab via CDP.
 pub fn read_page_text(port: u16, window: Option<&WindowInfo>, max_chars: usize) -> Result<(String, String, String)> {
     let ws_path = pick_page_ws_path(port, window.map(|w| w.title.as_str()))?;
@@ -931,7 +968,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = std::thread::spawn(move || {
-            for _ in 0..4 {
+            for _ in 0..5 {
                 let Ok((mut s, _)) = listener.accept() else { break };
                 let mut reader = BufReader::new(s.try_clone().unwrap());
                 let mut req_line = String::new();
@@ -985,6 +1022,9 @@ mod tests {
         assert_eq!(controls[0].name, "Submit");
         assert_eq!(controls[0].bounds, Some(Rect { x: 120, y: 240, w: 80, h: 32 }));
         assert!(note.contains("Chrome CDP"));
+        let (url, title) = read_page_meta(port, None).unwrap();
+        assert_eq!(url, "https://example.com");
+        assert_eq!(title, "Demo");
         let _ = handle.join();
     }
 

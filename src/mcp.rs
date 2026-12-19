@@ -183,7 +183,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                     "host": { "type": "string" },
                     "steps": {
                         "type": "array",
-                        "description": "Ordered step objects: click({x,y}|{id}|{selector}|{text}), fill({selector,text,enter?}), paste({text: string|string[], enter?}), type({text,enter?}), key({combo,count?,ms?}), move({x,y}), drag({x1,y1,x2,y2,ms?}), scroll({x?,y?,dy,dx?}), open({target,wait?}), focus({target}), wait({window?|ax?|selector?|ms?,timeout_ms?}), expect({window?,app?}), sleep({ms}), settle({max_ms?}). Legacy ops (press, web_click, web_fill, web_wait, paste_lines, key_hold, double_click, right_click) also accepted.",
+                        "description": "Ordered step objects: click({x,y}|{id}|{selector}|{text}), fill({selector,text,enter?}) (alias: value), paste({text: string|string[], enter?}), type({text,enter?}), key({combo,count?,ms?}), move({x,y}), drag({x1,y1,x2,y2,ms?}), scroll({x?,y?,dy,dx?}), open({target,wait?}), focus({target}), wait({window?|ax?|selector?|ms?,timeout_ms?}), expect({window?,app?}), sleep({ms}), settle({max_ms?}). Legacy ops (press, web_click, web_fill, web_wait, paste_lines, key_hold, double_click, right_click) also accepted.",
                         "items": {
                             "type": "object",
                             "properties": { "op": { "type": "string" } },
@@ -240,7 +240,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                     "coord_width": { "type": "integer" },
                     "coord_height": { "type": "integer" },
                     "limit": { "type": "integer", "description": "Maximum number of controls to return" },
-                    "text": { "type": "boolean", "description": "Also return visible page text (page_url, page_title, page_text) on CDP-enabled Chromium windows" }
+                    "text": { "type": "boolean", "description": "Also return visible page innerText (page_text) on CDP-enabled Chromium windows (page_url and page_title are always returned on CDP windows)" }
                 }
             }
         }),

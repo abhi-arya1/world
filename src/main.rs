@@ -1386,6 +1386,12 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
                 println!("active: {}", fmt_active(&resp.active));
+                if let Some(u) = &resp.page_url {
+                    println!("url:    {u}");
+                }
+                if let Some(t) = &resp.page_title {
+                    println!("title:  {t}");
+                }
                 if let Some(note) = &resp.note {
                     println!("note:   {note}");
                 }
@@ -1420,12 +1426,6 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                         );
                     }
                     if let Some(pt) = &resp.page_text {
-                        if let Some(u) = &resp.page_url {
-                            println!("url:    {u}");
-                        }
-                        if let Some(t) = &resp.page_title {
-                            println!("title:  {t}");
-                        }
                         println!("--- page_text ---\n{pt}");
                     }
                 }

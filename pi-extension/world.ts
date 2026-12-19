@@ -257,6 +257,17 @@ const WindowsOutputSchema = Type.Object({
   windows: Type.Array(WindowInfoSchema),
 });
 
+const AxControlSchema = Type.Object({
+  id: Type.String(),
+  role: Type.String(),
+  name: Type.String(),
+  value: Type.Optional(Type.String()),
+  bounds: Type.Optional(RectSchema),
+  selector: Type.Optional(Type.String()),
+  enabled: Type.Boolean(),
+  focused: Type.Boolean(),
+});
+
 const SeeOutputSchema = Type.Object({
   ok: Type.Boolean(),
   screen: Type.Array(Type.Integer()),
@@ -299,17 +310,6 @@ const ClipboardOutputSchema = Type.Object({
   ok: Type.Boolean(),
   text: Type.String(),
   size: Type.Integer(),
-});
-
-const AxControlSchema = Type.Object({
-  id: Type.String(),
-  role: Type.String(),
-  name: Type.String(),
-  value: Type.Optional(Type.String()),
-  bounds: Type.Optional(RectSchema),
-  selector: Type.Optional(Type.String()),
-  enabled: Type.Boolean(),
-  focused: Type.Boolean(),
 });
 
 const AxOutputSchema = Type.Object({
@@ -474,7 +474,7 @@ function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.2.0).
+const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.2.1).
 
 ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
 - status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
@@ -486,7 +486,7 @@ ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); ins
 - see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, cursor?, windows?, host? }) — screenshot (default 1024px) + scale_x/scale_y + active + pointer + res.image (pass cursor:true to draw a crosshair at the pointer; save_as writes on the local caller machine; use world.push for remote hosts).
 - open({ target, wait?: string|boolean, app?, timeout_ms?, see?, cursor?, save_as?, format?, max_width?, host? }) — open URL/file/app (URL wait:true waits smartly for browser; fast-fails if launcher errors).
 - focus({ target|id, see?, cursor?, max_width?, host? }) — raise & verify frontmost window.
-- ax({ query?, press?, window?, at?: [x,y], coord_space?: "image"|"screen", limit?, text?, host? }) — macOS AX, Linux AT-SPI2, & Chromium CDP DOM/ARIA controls (with unique CSS `selector` hints), `text: true` for instant page innerText, hit-test via at:[x,y], or press by ID (`ax-...` or `cdp:N`).
+- ax({ query?, press?, window?, at?: [x,y], coord_space?: "image"|"screen", limit?, text?, host? }) — macOS AX, Linux AT-SPI2, & Chromium CDP DOM/ARIA controls (with unique CSS 'selector' hints), text: true for instant page innerText, hit-test via at:[x,y], or press by ID ('ax-...' or 'cdp:N').
 - run({ steps, coord_space?: "image"|"screen", coord_width?, coord_height?, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, cursor?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (pass coord_space:"image" to use coordinates directly from the last screenshot; click/double_click/right_click; on CDP Chromium: web_fill, web_click, web_wait using unique CSS selectors from world.ax()).
 
 OPERATING RULES (SPEED & RELIABILITY):

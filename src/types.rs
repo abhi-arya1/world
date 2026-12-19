@@ -566,6 +566,12 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
             }
         }
         Some("fill") => {
+            // Forgive common LLM alias `value` alongside canonical `text`
+            if !map.contains_key("text") {
+                if let Some(v) = map.remove("value") {
+                    map.insert("text".into(), v);
+                }
+            }
             if map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
                 map.insert("op".into(), serde_json::Value::String("web_fill".into()));
             } else {
@@ -706,12 +712,14 @@ pub enum Step {
     },
     #[serde(alias = "type_text")]
     Type {
+        #[serde(alias = "value")]
         text: String,
         #[serde(default)]
         enter: bool,
     },
     #[serde(alias = "paste_text")]
     Paste {
+        #[serde(alias = "value")]
         text: String,
         #[serde(default)]
         enter: bool,
@@ -741,6 +749,7 @@ pub enum Step {
     /// Chromium only: require exactly one matching, actionable element.
     WebFill {
         selector: String,
+        #[serde(alias = "value")]
         text: String,
         #[serde(default)]
         enter: bool,
@@ -1061,5 +1070,25 @@ mod tests {
         assert_eq!(serde_json::from_str::<AxMode>("false").unwrap(), AxMode::None);
         assert_eq!(serde_json::from_str::<AxMode>("true").unwrap(), AxMode::Full);
         assert_eq!(serde_json::from_str::<AxMode>(r#""diff""#).unwrap(), AxMode::Diff);
+    }
+
+    #[test]
+    fn fill_and_web_fill_accept_value_alias() {
+        let steps = parse_steps_json(
+            r##"[
+                {"op": "fill", "selector": "#email", "value": "devin@example.com", "enter": true},
+                {"op": "web_fill", "selector": "#name", "value": "Alice"},
+                {"op": "fill", "value": "focused-value"},
+                {"op": "paste", "value": "pasted-value"},
+                {"op": "type", "value": "typed-value"}
+            ]"##,
+        )
+        .unwrap();
+        assert_eq!(steps.len(), 5);
+        assert!(matches!(&steps[0], Step::WebFill { selector, text, enter: true } if selector == "#email" && text == "devin@example.com"));
+        assert!(matches!(&steps[1], Step::WebFill { selector, text, enter: false } if selector == "#name" && text == "Alice"));
+        assert!(matches!(&steps[2], Step::Paste { text, enter: false } if text == "focused-value"));
+        assert!(matches!(&steps[3], Step::Paste { text, enter: false } if text == "pasted-value"));
+        assert!(matches!(&steps[4], Step::Type { text, enter: false } if text == "typed-value"));
     }
 }

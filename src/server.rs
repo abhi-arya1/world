@@ -618,7 +618,8 @@ async fn dispatch(
                     controls.truncate(lim.clamp(1, 500));
                 }
                 let (mut page_url, mut page_title, mut page_text) = (None, None, None);
-                if req.text {
+                let is_cdp_note = note.as_deref().is_some_and(|n| n.contains("CDP"));
+                if req.text || is_cdp_note || active.as_ref().is_some_and(|w| crate::platform::cdp::is_chromium_app(&w.app)) {
                     if let Ok((act, wins)) = driver.windows() {
                         let target = match req.window {
                             Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(act),
@@ -627,10 +628,15 @@ async fn dispatch(
                         if let Some(ref tw) = target {
                             if crate::platform::cdp::is_chromium_app(&tw.app) {
                                 if let Some(port) = crate::platform::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
-                                    if let Ok((u, t, txt)) = crate::platform::cdp::read_page_text(port, Some(tw), 12_000) {
-                                        page_url = Some(u);
-                                        page_title = Some(t);
-                                        page_text = Some(txt);
+                                    if req.text {
+                                        if let Ok((u, t, txt)) = crate::platform::cdp::read_page_text(port, Some(tw), 12_000) {
+                                            page_url = (!u.is_empty()).then_some(u);
+                                            page_title = (!t.is_empty()).then_some(t);
+                                            page_text = Some(txt);
+                                        }
+                                    } else if let Ok((u, t)) = crate::platform::cdp::read_page_meta(port, Some(tw)) {
+                                        page_url = (!u.is_empty()).then_some(u);
+                                        page_title = (!t.is_empty()).then_some(t);
                                     }
                                 }
                             }

@@ -334,7 +334,12 @@ def main() -> int:
         assert json.loads(out_clip2)["text"] == "KEEP_PRIOR_CLIP", f"clipboard was not restored: {out_clip2}"
         print("  [PASS] pure-Rust no-xclip clipboard round-trip & paste restore")
 
-        # 3. Trusted CDP press (e.isTrusted === true + navigator.clipboard.writeText)
+        # 3. Trusted CDP press (e.isTrusted === true + navigator.clipboard.writeText) + page_url/page_title without --text
+        _, _, ax_meta_out, _ = run_world(bin_path, sock, ["ax"])
+        ax_meta = json.loads(ax_meta_out)
+        assert f"127.0.0.1:{http_port}" in (ax_meta.get("page_url") or ""), f"ax without --text missing page_url: {ax_meta}"
+        assert "World E2E Fixture" in (ax_meta.get("page_title") or ""), f"ax without --text missing page_title: {ax_meta}"
+        assert ax_meta.get("page_text") is None, f"ax without --text should not include page_text: {ax_meta}"
         _, _, ax_out, _ = run_world(bin_path, sock, ["ax", "--text"])
         ax_data = json.loads(ax_out)
         assert "Sentinel paragraph" in (ax_data.get("page_text") or ""), f"ax --text missing body: {ax_data}"
@@ -352,7 +357,7 @@ def main() -> int:
             "settle_ms": 0, "see": False,
             "steps": [
                 {"op": "fill", "selector": "#f1", "text": "Alice"},
-                {"op": "fill", "selector": "#f2", "text": "Bob"},
+                {"op": "fill", "selector": "#f2", "value": "Bob"},
                 {"op": "fill", "selector": "#f3", "text": "42"},
                 {"op": "fill", "selector": "#ed", "text": "rich"},
                 {"op": "click", "selector": "#chk"},
