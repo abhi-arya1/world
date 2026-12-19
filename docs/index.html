@@ -14,20 +14,16 @@
 			:root {
 				--bg: #f8f7f4;
 				--surface: #fbfaf7;
-				--surface-alt: #f2f0ea;
 				--ink: #1a1a1a;
 				--ink-2: #3a3a3a;
 				--muted: #6e6c66;
 				--line: #e4e1d8;
-				--line-soft: #eceae2;
 				/* Earth palette (🌎 ocean blue + landmass green) */
 				--earth: #1d6fa5;
 				--earth-deep: #14537d;
 				--earth-soft: rgba(29, 111, 165, 0.08);
 				--earth-border: rgba(29, 111, 165, 0.22);
 				--land: #2d8a68;
-				--peer-a: #68737d;
-				--peer-b: #9a8f80;
 			}
 
 			* {
@@ -151,54 +147,67 @@
 				color: var(--muted);
 			}
 
-			/* ── Interactive Linear Frontier Plot ─────────────────────── */
+			/* ── Benchmarks Plot ──────────────────────────────────────── */
 			.plot-section {
-				margin: 26px 0 10px;
+				margin: 28px 0 12px;
 			}
 
-			.plot-head {
+			.plot-bar {
 				display: flex;
-				align-items: center;
+				align-items: baseline;
 				justify-content: space-between;
-				gap: 12px;
-				flex-wrap: wrap;
-				margin-bottom: 10px;
+				gap: 16px;
+				border-bottom: 1px solid var(--line);
+				margin-bottom: 14px;
 			}
 
-			.plot-head h2 {
+			.plot-bar h2 {
 				margin: 0;
+				padding-bottom: 9px;
 			}
 
-			.seg-group {
-				display: inline-flex;
-				background: #eeece5;
-				border: 1px solid #e1ded5;
-				border-radius: 6px;
-				padding: 2px;
-				gap: 2px;
+			.tabs {
+				display: flex;
+				gap: 18px;
 			}
 
-			.seg-btn {
+			.tab-btn {
+				position: relative;
 				font-family: inherit;
-				font-size: 0.76rem;
+				font-size: 0.82rem;
 				font-weight: 500;
-				color: #5e5c56;
-				background: transparent;
+				color: var(--muted);
+				background: none;
 				border: none;
-				border-radius: 4px;
-				padding: 4px 10px;
+				padding: 4px 0 10px;
 				cursor: pointer;
-				transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+				transition: color 0.15s ease;
 			}
 
-			.seg-btn:hover {
+			.tab-btn:hover {
 				color: var(--ink);
 			}
 
-			.seg-btn[aria-pressed="true"] {
-				background: #fff;
+			.tab-btn[aria-selected="true"] {
 				color: var(--earth-deep);
-				box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+			}
+
+			.tab-btn::after {
+				content: "";
+				position: absolute;
+				left: 0;
+				right: 0;
+				bottom: -1px;
+				height: 2px;
+				background: var(--earth);
+				border-radius: 1px;
+				transform: scaleX(0);
+				transform-origin: center;
+				transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+			}
+
+			.tab-btn[aria-selected="true"]::after {
+				transform: scaleX(1);
 			}
 
 			.plot-card {
@@ -206,19 +215,7 @@
 				background: var(--surface);
 				border: 1px solid var(--line);
 				border-radius: 8px;
-				padding: 15px 16px 12px;
-			}
-
-			.plot-sub {
-				font-size: 0.83rem;
-				color: var(--muted);
-				margin-bottom: 8px;
-				line-height: 1.45;
-			}
-
-			.plot-sub strong {
-				color: var(--ink);
-				font-weight: 600;
+				padding: 14px 14px 10px;
 			}
 
 			.plot-stage {
@@ -233,7 +230,6 @@
 				overflow: visible;
 				user-select: none;
 				-webkit-tap-highlight-color: transparent;
-				cursor: crosshair;
 			}
 
 			.grid-line {
@@ -257,7 +253,7 @@
 				font-family: "Instrument Sans", sans-serif;
 				font-size: 11px;
 				font-weight: 500;
-				fill: #55534e;
+				fill: #5a5852;
 			}
 
 			.ideal-zone {
@@ -269,28 +265,19 @@
 				font-size: 10px;
 				font-weight: 500;
 				fill: var(--earth);
-				opacity: 0.85;
+				opacity: 0.8;
 			}
 
 			.crosshair {
-				stroke: var(--earth);
 				stroke-width: 1;
 				stroke-dasharray: 2 3;
-				opacity: 0.36;
+				opacity: 0;
 				pointer-events: none;
+				transition: opacity 0.14s ease;
 			}
 
-			.axis-pill-bg {
-				fill: var(--earth-deep);
-				rx: 3;
-			}
-
-			.axis-pill-txt {
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				font-size: 9.5px;
-				font-weight: 500;
-				fill: #fbfaf7;
-				pointer-events: none;
+			.crosshair.show {
+				opacity: 0.35;
 			}
 
 			.pt-group {
@@ -299,11 +286,11 @@
 			}
 
 			.pt-halo {
-				transition: r 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+				transition: r 0.18s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
 			}
 
 			.pt-dot {
-				transition: r 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+				transition: r 0.16s cubic-bezier(0.22, 1, 0.36, 1);
 			}
 
 			.pt-name {
@@ -330,124 +317,74 @@
 				fill: var(--earth);
 			}
 
-			.inspector {
-				margin-top: 8px;
-				padding: 9px 12px;
-				background: var(--surface-alt);
-				border: 1px solid var(--line-soft);
+			.tooltip {
+				position: absolute;
+				z-index: 5;
+				pointer-events: none;
+				opacity: 0;
+				transform: translate(-50%, calc(-100% - 12px));
+				transition: opacity 0.13s ease, transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+				background: rgba(26, 26, 26, 0.94);
+				color: #f8f7f4;
 				border-radius: 6px;
-				display: flex;
-				align-items: center;
-				justify-content: space-between;
-				gap: 10px;
-				flex-wrap: wrap;
-				transition: border-color 0.15s ease, background 0.15s ease;
+				padding: 8px 10px;
+				font-size: 0.74rem;
+				line-height: 1.4;
+				white-space: nowrap;
+				box-shadow: 0 6px 18px rgba(0, 0, 0, 0.14);
 			}
 
-			.inspector.is-world {
-				border-color: var(--earth-border);
-				background: rgba(29, 111, 165, 0.05);
+			.tooltip.show {
+				opacity: 1;
+				transform: translate(-50%, calc(-100% - 14px));
 			}
 
-			.insp-left {
-				display: flex;
-				align-items: center;
-				gap: 8px;
-				min-width: 0;
+			.tooltip.below {
+				transform: translate(-50%, 14px);
 			}
 
-			.insp-swatch {
-				width: 9px;
-				height: 9px;
-				border-radius: 99px;
-				flex: none;
+			.tooltip.below.show {
+				transform: translate(-50%, 16px);
 			}
 
-			.insp-title {
-				font-size: 0.84rem;
-				font-weight: 600;
-				color: var(--ink);
-				line-height: 1.25;
-			}
-
-			.insp-tag {
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				font-size: 0.7rem;
-				color: var(--muted);
-				line-height: 1.3;
-			}
-
-			.insp-stats {
-				display: flex;
-				gap: 13px;
-				flex-wrap: wrap;
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				font-size: 0.75rem;
-				font-variant-numeric: tabular-nums;
-			}
-
-			.insp-stat span {
-				color: var(--muted);
-				margin-right: 4px;
-				font-family: "Instrument Sans", sans-serif;
-				font-size: 0.72rem;
-			}
-
-			.insp-stat strong {
-				color: var(--ink);
-				font-weight: 600;
-			}
-
-			.plot-foot {
-				margin-top: 8px;
-				display: flex;
-				justify-content: space-between;
-				align-items: center;
-				gap: 8px;
-				flex-wrap: wrap;
-				font-size: 0.73rem;
-				color: var(--muted);
-			}
-
-			.legend-pills {
+			.tt-head {
 				display: flex;
 				align-items: center;
 				gap: 6px;
-				flex-wrap: wrap;
+				font-weight: 600;
+				margin-bottom: 3px;
 			}
 
-			.legend-btn {
-				display: inline-flex;
-				align-items: center;
-				gap: 5px;
-				font-family: inherit;
-				font-size: 0.73rem;
-				color: #4a4944;
-				background: transparent;
-				border: 1px solid transparent;
-				border-radius: 4px;
-				padding: 2px 6px;
-				cursor: pointer;
-				transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
-			}
-
-			.legend-btn:hover {
-				background: #efede7;
-				color: var(--ink);
-			}
-
-			.legend-btn.active {
-				background: #fff;
-				border-color: var(--line);
-				color: var(--ink);
-				font-weight: 500;
-			}
-
-			.legend-dot {
+			.tt-dot {
 				width: 7px;
 				height: 7px;
 				border-radius: 99px;
 				flex: none;
+			}
+
+			.tt-meta {
+				color: #b7b4ac;
+				font-size: 0.69rem;
+				margin-bottom: 5px;
+			}
+
+			.tt-grid {
+				display: grid;
+				grid-template-columns: auto auto;
+				gap: 1px 12px;
+				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+				font-size: 0.7rem;
+				font-variant-numeric: tabular-nums;
+			}
+
+			.tt-k {
+				color: #a4a199;
+				font-family: "Instrument Sans", sans-serif;
+			}
+
+			.tt-v {
+				text-align: right;
+				color: #fff;
 			}
 
 			.plot-note {
@@ -552,24 +489,19 @@
 					font-size: 1.4rem;
 					margin-top: 32px;
 				}
+				.plot-bar {
+					flex-direction: column;
+					align-items: stretch;
+					gap: 4px;
+				}
+				.plot-bar h2 {
+					padding-bottom: 2px;
+				}
+				.tabs {
+					gap: 20px;
+				}
 				.plot-card {
-					padding: 12px 10px 10px;
-				}
-				.seg-group {
-					width: 100%;
-				}
-				.seg-btn {
-					flex: 1;
-					text-align: center;
-					padding: 6px 6px;
-				}
-				.inspector {
-					padding: 9px 10px;
-					gap: 8px;
-				}
-				.insp-stats {
-					gap: 10px;
-					width: 100%;
+					padding: 10px 8px 8px;
 				}
 				td:first-child {
 					white-space: normal;
@@ -612,42 +544,33 @@
 		</blockquote>
 
 		<section class="plot-section" aria-labelledby="bench-heading">
-			<div class="plot-head">
+			<div class="plot-bar">
 				<h2 id="bench-heading">Benchmarks</h2>
-				<div class="seg-group" role="group" aria-label="X-axis metric">
-					<button class="seg-btn" data-axis="cost" aria-pressed="true">Cost</button>
-					<button class="seg-btn" data-axis="latency" aria-pressed="false">Latency</button>
-					<button class="seg-btn" data-axis="calls" aria-pressed="false">Tool calls</button>
+				<div class="tabs" role="tablist" aria-label="X-axis metric">
+					<button class="tab-btn" role="tab" data-axis="cost" aria-selected="true">Cost</button>
+					<button class="tab-btn" role="tab" data-axis="latency" aria-selected="false">Latency</button>
+					<button class="tab-btn" role="tab" data-axis="calls" aria-selected="false">Tool calls</button>
 				</div>
 			</div>
 
 			<div class="plot-card">
-				<p class="plot-sub" id="plot-summary"></p>
-
-				<div class="plot-stage">
+				<div class="plot-stage" id="plot-stage">
 					<svg
 						id="bench-svg"
 						class="plot-svg"
-						viewBox="0 0 600 280"
+						viewBox="0 0 600 264"
 						role="img"
 						aria-label="Accuracy vs Cost, Latency, and Tool calls on CUA Driver Bench (linear scale)"
 					></svg>
-				</div>
-
-				<div class="inspector is-world" id="inspector" aria-live="polite"></div>
-
-				<div class="plot-foot">
-					<div class="legend-pills" id="legend-pills"></div>
-					<span>Hover or click a point</span>
+					<div class="tooltip" id="tooltip" role="tooltip"></div>
 				</div>
 			</div>
 
 			<p class="plot-note">
 				10 public <a class="inline" href="https://github.com/trycua/cua/tree/main/libs/cua-driver-bench">CUA Driver Bench</a>
-				tasks on Linux X11 (precision UI, interruptions, web forms, multi-app Calc/Electron) with identical prompts and model
-				(<code>claude-haiku-5.5</code>, low thinking). Linear axes; top-left is better.
-				On the 2 web-form tasks alone, World matches <code>agent-browser</code> (both 2/2; $0.0049 vs $0.0051).
-				On our invoice-form head-to-head against <code>agent-desktop</code>, World passes at 4.7&times; lower cost on Haiku 5.5 ($0.0029 vs $0.0135) and 3.4&times; lower cost on Opus 5.5 ($0.095 vs $0.325).
+				tasks on Linux X11 with identical prompts and model (<code>claude-haiku-5.5</code>, low thinking).
+				Linear axes; hover or tap any point for details.
+				On the 2 web-form tasks, World matches <code>agent-browser</code> (2/2; $0.0049 vs $0.0051).
 			</p>
 		</section>
 
@@ -815,13 +738,11 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 				});
 			}
 
-			// ── Linear-scale interactive frontier plot (Earth ocean-blue + landmass green) ──
 			const POINTS = [
 				{
 					id: "world",
 					name: "World",
-					sub: "v0.2.3+ · 5 MCP tools · Haiku 5.5",
-					scope: "10/10 passed",
+					meta: "5 MCP tools · 10/10 passed",
 					accuracy: 100.0,
 					cost: 0.0598,
 					latency: 353.5,
@@ -829,28 +750,12 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 					errors: 0,
 					color: "#1d6fa5",
 					isWorld: true,
-					labelPos: { cost: [14, -4], latency: [-14, -12], calls: [14, -4] },
-				},
-				{
-					id: "world-v021",
-					name: "World v0.2.1",
-					sub: "baseline · 5 MCP tools · Haiku 5.5",
-					scope: "9/10 passed",
-					accuracy: 97.5,
-					cost: 0.0462,
-					latency: 311.8,
-					calls: 112,
-					errors: 1,
-					color: "#2d8a68",
-					isWorld: false,
-					muted: true,
-					labelPos: { cost: [14, 15], latency: [-14, 15], calls: [14, 15] },
+					labelPos: { cost: [14, -3], latency: [-14, -3], calls: [14, -3] },
 				},
 				{
 					id: "cul",
 					name: "computer-use-linux",
-					sub: "21 MCP tools · Haiku 5.5",
-					scope: "10/10 passed",
+					meta: "21 MCP tools · 10/10 passed",
 					accuracy: 100.0,
 					cost: 0.3923,
 					latency: 436.3,
@@ -858,13 +763,12 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 					errors: 9,
 					color: "#68737d",
 					isWorld: false,
-					labelPos: { cost: [-12, -12], latency: [12, -12], calls: [-12, -12] },
+					labelPos: { cost: [-12, -3], latency: [12, -3], calls: [-12, -3] },
 				},
 				{
 					id: "cua",
 					name: "cua-driver",
-					sub: "66 MCP tools · Haiku 5.5",
-					scope: "8/10 passed",
+					meta: "66 MCP tools · 8/10 passed",
 					accuracy: 88.5,
 					cost: 0.2429,
 					latency: 536.6,
@@ -872,69 +776,59 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 					errors: 58,
 					color: "#9a8f80",
 					isWorld: false,
-					labelPos: { cost: [12, 3], latency: [-12, 3], calls: [-12, 3] },
+					labelPos: { cost: [12, -2], latency: [-12, -2], calls: [-12, -2] },
 				},
 			];
 
 			const AXES = {
 				cost: {
-					label: "Total LLM cost across 10 tasks (USD, linear)",
+					label: "Total LLM cost across 10 tasks (USD)",
 					min: 0,
 					max: 0.44,
 					ticks: [0, 0.1, 0.2, 0.3, 0.4],
 					fmtTick: (v) => (v === 0 ? "$0" : "$" + v.toFixed(2)),
 					fmtVal: (p) => "$" + p.cost.toFixed(3),
-					fmtPill: (p) => "$" + p.cost.toFixed(3),
 					getX: (p) => p.cost,
-					summary:
-						"<strong>World</strong> hits <strong>100%</strong> across all 10 tasks for <strong>$0.060</strong> total &mdash; <strong>6.6&times; cheaper</strong> than computer-use-linux ($0.392) and <strong>4.1&times; cheaper</strong> than cua-driver ($0.243).",
 				},
 				latency: {
-					label: "Total wall time across 10 tasks (seconds, linear)",
+					label: "Total wall time across 10 tasks (seconds)",
 					min: 0,
 					max: 600,
 					ticks: [0, 150, 300, 450, 600],
 					fmtTick: (v) => v + "s",
 					fmtVal: (p) => Math.round(p.latency) + "s",
-					fmtPill: (p) => Math.round(p.latency) + "s",
 					getX: (p) => p.latency,
-					summary:
-						"<strong>World</strong> finishes all 10 tasks in <strong>353 s</strong> at 100% accuracy &mdash; <strong>1.23&times; faster</strong> than computer-use-linux (436 s) and <strong>1.52&times; faster</strong> than cua-driver (537 s).",
 				},
 				calls: {
-					label: "Total MCP tool calls across 10 tasks (linear)",
+					label: "Total MCP tool calls across 10 tasks",
 					min: 0,
 					max: 240,
 					ticks: [0, 60, 120, 180, 240],
 					fmtTick: (v) => String(v),
 					fmtVal: (p) => p.calls + " calls",
-					fmtPill: (p) => String(p.calls),
 					getX: (p) => p.calls,
-					summary:
-						"<strong>World</strong> solves all 10 tasks in <strong>107 tool calls</strong> with <strong>0 errors</strong> &mdash; nearly half the calls of computer-use-linux (208 calls, 9 errors) vs cua-driver (175 calls, 58 errors).",
 				},
 			};
 
 			const SVG_NS = "http://www.w3.org/2000/svg";
 			const W = 600;
-			const H = 280;
-			const PAD = { top: 26, right: 26, bottom: 46, left: 52 };
+			const H = 264;
+			const PAD = { top: 24, right: 26, bottom: 44, left: 50 };
 			const PW = W - PAD.left - PAD.right;
 			const PH = H - PAD.top - PAD.bottom;
 			const Y_MIN = 80;
-			const Y_MAX = 102;
+			const Y_MAX = 103;
 			const Y_TICKS = [80, 85, 90, 95, 100];
 
 			let currentAxis = "cost";
-			let pinnedId = "world";
-			let hoverId = null;
+			let activeId = null;
+			let pinnedId = null;
 			const animPos = {};
 			let animFrame = null;
 
+			const stage = document.getElementById("plot-stage");
 			const svg = document.getElementById("bench-svg");
-			const summaryEl = document.getElementById("plot-summary");
-			const inspectorEl = document.getElementById("inspector");
-			const legendEl = document.getElementById("legend-pills");
+			const tooltip = document.getElementById("tooltip");
 
 			function el(tag, attrs, parent) {
 				const node = document.createElementNS(SVG_NS, tag);
@@ -954,22 +848,21 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 				return PAD.top + ((Y_MAX - acc) / (Y_MAX - Y_MIN)) * PH;
 			}
 
-			// Gradient for top-left ideal region (Earth ocean-blue tint)
 			const defs = el("defs", {}, svg);
 			const grad = el("linearGradient", { id: "idealGrad", x1: "0%", y1: "0%", x2: "100%", y2: "100%" }, defs);
-			el("stop", { offset: "0%", "stop-color": "#1d6fa5", "stop-opacity": "0.11" }, grad);
+			el("stop", { offset: "0%", "stop-color": "#1d6fa5", "stop-opacity": "0.10" }, grad);
 			el("stop", { offset: "100%", "stop-color": "#2d8a68", "stop-opacity": "0.0" }, grad);
 
 			el("rect", {
 				class: "ideal-zone",
 				x: PAD.left,
 				y: PAD.top,
-				width: PW * 0.38,
-				height: PH * 0.42,
+				width: PW * 0.36,
+				height: PH * 0.4,
 				rx: 4,
 			}, svg);
-			const idealTxt = el("text", { class: "ideal-label", x: PAD.left + 8, y: PAD.top + 14 }, svg);
-			idealTxt.textContent = "Ideal (higher score, lower x)";
+			const idealTxt = el("text", { class: "ideal-label", x: PAD.left + 8, y: PAD.top + 13 }, svg);
+			idealTxt.textContent = "Better";
 
 			const gridLayer = el("g", {}, svg);
 			const axisLayer = el("g", {}, svg);
@@ -981,14 +874,13 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 			}, svg);
 			const yTitleEl = el("text", {
 				class: "axis-title",
-				x: 14,
+				x: 13,
 				y: PAD.top + PH / 2,
 				"text-anchor": "middle",
-				transform: "rotate(-90 14 " + (PAD.top + PH / 2) + ")",
+				transform: "rotate(-90 13 " + (PAD.top + PH / 2) + ")",
 			}, svg);
 			yTitleEl.textContent = "Mean score (%)";
 
-			// Static Y gridlines & ticks
 			for (const yt of Y_TICKS) {
 				const y = yScale(yt);
 				el("line", { class: "grid-line", x1: PAD.left, y1: y, x2: PAD.left + PW, y2: y }, svg);
@@ -1003,88 +895,66 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 			el("line", { class: "axis-line", x1: PAD.left, y1: PAD.top, x2: PAD.left, y2: PAD.top + PH }, svg);
 			el("line", { class: "axis-line", x1: PAD.left, y1: PAD.top + PH, x2: PAD.left + PW, y2: PAD.top + PH }, svg);
 
-			// Live crosshair + axis readout pills (Liveline-inspired tactile feedback)
 			const crossX = el("line", { class: "crosshair", y1: PAD.top, y2: PAD.top + PH }, svg);
 			const crossY = el("line", { class: "crosshair", x1: PAD.left, x2: PAD.left + PW }, svg);
 
-			const xPillG = el("g", {}, svg);
-			const xPillRect = el("rect", { class: "axis-pill-bg", height: 16, y: PAD.top + PH + 3 }, xPillG);
-			const xPillTxt = el("text", { class: "axis-pill-txt", y: PAD.top + PH + 14, "text-anchor": "middle" }, xPillG);
-
-			const yPillG = el("g", {}, svg);
-			const yPillRect = el("rect", { class: "axis-pill-bg", x: 6, width: PAD.left - 11, height: 16 }, yPillG);
-			const yPillTxt = el("text", { class: "axis-pill-txt", x: 6 + (PAD.left - 11) / 2, "text-anchor": "middle" }, yPillG);
-
-			// Subtle dashed connector from World v0.2.1 -> World
-			const trajLine = el("line", {
-				stroke: "#1d6fa5",
-				"stroke-width": "1.25",
-				"stroke-dasharray": "3 3",
-				opacity: "0.45",
-			}, svg);
-
-			// Render point nodes
 			const pointNodes = {};
 			for (const p of POINTS) {
 				const g = el("g", {
 					class: "pt-group",
 					tabindex: "0",
 					role: "button",
-					"aria-label": p.name + ": " + p.accuracy + "% score",
+					"aria-label": p.name + ": " + p.accuracy + "%",
 				}, svg);
 
 				const halo = el("circle", {
 					class: "pt-halo",
-					r: p.isWorld ? 14 : 0,
+					r: p.isWorld ? 13 : 0,
 					fill: p.color,
-					opacity: p.isWorld ? 0.14 : 0,
+					opacity: p.isWorld ? 0.13 : 0,
 				}, g);
 
 				const dot = el("circle", {
 					class: "pt-dot",
-					r: p.isWorld ? 7 : p.muted ? 4.8 : 5.6,
+					r: p.isWorld ? 7 : 5.6,
 					fill: p.color,
 					stroke: "#fbfaf7",
 					"stroke-width": 1.8,
 				}, g);
 
-				el("circle", { r: 20, fill: "transparent" }, g);
+				el("circle", { r: 22, fill: "transparent" }, g);
 
-				const nameEl = el("text", {
-					class: "pt-name" + (p.isWorld ? " is-world" : ""),
-				}, g);
+				const nameEl = el("text", { class: "pt-name" + (p.isWorld ? " is-world" : "") }, g);
 				nameEl.textContent = p.name;
 
-				const valEl = el("text", {
-					class: "pt-val" + (p.isWorld ? " is-world" : ""),
-				}, g);
+				const valEl = el("text", { class: "pt-val" + (p.isWorld ? " is-world" : "") }, g);
 
 				g.addEventListener("mouseenter", () => {
-					hoverId = p.id;
-					refreshActiveState();
+					activeId = p.id;
+					renderActive();
 				});
 				g.addEventListener("mouseleave", () => {
-					hoverId = null;
-					refreshActiveState();
+					activeId = null;
+					renderActive();
 				});
 				g.addEventListener("focus", () => {
-					hoverId = p.id;
-					refreshActiveState();
+					activeId = p.id;
+					renderActive();
 				});
 				g.addEventListener("blur", () => {
-					hoverId = null;
-					refreshActiveState();
+					activeId = null;
+					renderActive();
 				});
 				g.addEventListener("click", (e) => {
 					e.stopPropagation();
-					pinnedId = p.id;
-					refreshActiveState();
+					pinnedId = pinnedId === p.id ? null : p.id;
+					renderActive();
 				});
 				g.addEventListener("keydown", (e) => {
 					if (e.key === "Enter" || e.key === " ") {
 						e.preventDefault();
-						pinnedId = p.id;
-						refreshActiveState();
+						pinnedId = pinnedId === p.id ? null : p.id;
+						renderActive();
 					}
 				});
 
@@ -1095,71 +965,12 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 				};
 			}
 
-			// Magnetic hover / tap anywhere on the plot snaps to the nearest point
-			function nearestPoint(clientX, clientY) {
-				const rect = svg.getBoundingClientRect();
-				const sx = ((clientX - rect.left) / rect.width) * W;
-				const sy = ((clientY - rect.top) / rect.height) * H;
-				let best = null;
-				let bestD = Infinity;
-				for (const p of POINTS) {
-					const pos = animPos[p.id];
-					const d = Math.hypot(sx - pos.x, sy - pos.y);
-					if (d < bestD) {
-						bestD = d;
-						best = p;
-					}
-				}
-				return bestD < 130 ? best : null;
-			}
-
-			svg.addEventListener("pointermove", (e) => {
-				if (e.pointerType === "touch") return;
-				const near = nearestPoint(e.clientX, e.clientY);
-				const next = near ? near.id : null;
-				if (next !== hoverId) {
-					hoverId = next;
-					refreshActiveState();
+			document.addEventListener("click", () => {
+				if (pinnedId) {
+					pinnedId = null;
+					renderActive();
 				}
 			});
-			svg.addEventListener("pointerleave", () => {
-				if (hoverId !== null) {
-					hoverId = null;
-					refreshActiveState();
-				}
-			});
-			svg.addEventListener("click", (e) => {
-				const near = nearestPoint(e.clientX, e.clientY);
-				if (near) {
-					pinnedId = near.id;
-					refreshActiveState();
-				}
-			});
-
-			// Legend pills
-			for (const p of POINTS) {
-				const btn = document.createElement("button");
-				btn.className = "legend-btn";
-				btn.dataset.id = p.id;
-				const dot = document.createElement("span");
-				dot.className = "legend-dot";
-				dot.style.background = p.color;
-				btn.appendChild(dot);
-				btn.appendChild(document.createTextNode(p.name));
-				btn.addEventListener("mouseenter", () => {
-					hoverId = p.id;
-					refreshActiveState();
-				});
-				btn.addEventListener("mouseleave", () => {
-					hoverId = null;
-					refreshActiveState();
-				});
-				btn.addEventListener("click", () => {
-					pinnedId = p.id;
-					refreshActiveState();
-				});
-				legendEl.appendChild(btn);
-			}
 
 			function renderAxisGrid(axis) {
 				gridLayer.innerHTML = "";
@@ -1179,7 +990,6 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 					t.textContent = a.fmtTick(xt);
 				}
 				xTitleEl.textContent = a.label;
-				summaryEl.innerHTML = a.summary;
 			}
 
 			function placePoints() {
@@ -1203,81 +1013,56 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 					const accStr = p.accuracy % 1 === 0 ? p.accuracy.toFixed(0) : p.accuracy.toFixed(1);
 					n.valEl.textContent = accStr + "% · " + a.fmtVal(p);
 				}
-
-				const w0 = animPos["world-v021"];
-				const w1 = animPos["world"];
-				trajLine.setAttribute("x1", w0.x.toFixed(1));
-				trajLine.setAttribute("y1", w0.y.toFixed(1));
-				trajLine.setAttribute("x2", w1.x.toFixed(1));
-				trajLine.setAttribute("y2", w1.y.toFixed(1));
-
-				updateCrosshair();
+				renderActive();
 			}
 
-			function updateCrosshair() {
-				const activeId = hoverId || pinnedId;
-				const p = POINTS.find((pt) => pt.id === activeId) || POINTS[0];
-				const pos = animPos[p.id];
-				const a = AXES[currentAxis];
+			function renderActive() {
+				const shownId = activeId || pinnedId;
+				const p = shownId ? POINTS.find((pt) => pt.id === shownId) : null;
 
+				for (const pt of POINTS) {
+					const n = pointNodes[pt.id];
+					const isAct = pt.id === shownId;
+					n.halo.setAttribute("r", isAct ? (pt.isWorld ? 16 : 13) : pt.isWorld ? 13 : 0);
+					n.halo.setAttribute("opacity", isAct ? 0.22 : pt.isWorld ? 0.12 : 0);
+					n.dot.setAttribute("r", isAct ? (pt.isWorld ? 8 : 6.8) : pt.isWorld ? 7 : 5.6);
+					n.g.style.opacity = shownId && !isAct ? "0.48" : "1";
+				}
+
+				if (!p) {
+					crossX.classList.remove("show");
+					crossY.classList.remove("show");
+					tooltip.classList.remove("show");
+					return;
+				}
+
+				const pos = animPos[p.id];
 				crossX.setAttribute("x1", pos.x.toFixed(1));
 				crossX.setAttribute("x2", pos.x.toFixed(1));
 				crossY.setAttribute("y1", pos.y.toFixed(1));
 				crossY.setAttribute("y2", pos.y.toFixed(1));
 				crossX.setAttribute("stroke", p.color);
 				crossY.setAttribute("stroke", p.color);
+				crossX.classList.add("show");
+				crossY.classList.add("show");
 
-				const xLabel = a.fmtPill(p);
-				const xw = Math.max(36, xLabel.length * 6.5 + 10);
-				const cx = Math.min(PAD.left + PW - xw / 2, Math.max(PAD.left + xw / 2, pos.x));
-				xPillRect.setAttribute("x", (cx - xw / 2).toFixed(1));
-				xPillRect.setAttribute("width", xw.toFixed(1));
-				xPillRect.setAttribute("fill", p.color);
-				xPillTxt.setAttribute("x", cx.toFixed(1));
-				xPillTxt.textContent = xLabel;
-
-				const yLabel = (p.accuracy % 1 === 0 ? p.accuracy.toFixed(0) : p.accuracy.toFixed(1)) + "%";
-				yPillRect.setAttribute("y", (pos.y - 8).toFixed(1));
-				yPillRect.setAttribute("fill", p.color);
-				yPillTxt.setAttribute("y", (pos.y + 3).toFixed(1));
-				yPillTxt.textContent = yLabel;
-			}
-
-			function refreshActiveState() {
-				const activeId = hoverId || pinnedId;
-				const p = POINTS.find((pt) => pt.id === activeId) || POINTS[0];
-
-				for (const pt of POINTS) {
-					const n = pointNodes[pt.id];
-					const isAct = pt.id === activeId;
-					n.halo.setAttribute("r", isAct ? (pt.isWorld ? 16 : 13) : pt.isWorld ? 12 : 0);
-					n.halo.setAttribute("opacity", isAct ? 0.2 : pt.isWorld ? 0.11 : 0);
-					n.dot.setAttribute("r", isAct ? (pt.isWorld ? 8 : 6.8) : pt.isWorld ? 7 : pt.muted ? 4.8 : 5.6);
-					n.g.style.opacity = hoverId && !isAct ? "0.52" : "1";
-				}
-
-				for (const btn of legendEl.querySelectorAll(".legend-btn")) {
-					btn.classList.toggle("active", btn.dataset.id === activeId);
-				}
-
-				inspectorEl.classList.toggle("is-world", p.isWorld);
-				inspectorEl.innerHTML =
-					'<div class="insp-left">' +
-						'<span class="insp-swatch" style="background:' + p.color + '"></span>' +
-						'<div>' +
-							'<div class="insp-title">' + p.name + '</div>' +
-							'<div class="insp-tag">' + p.sub + ' &middot; ' + p.scope + '</div>' +
-						'</div>' +
-					'</div>' +
-					'<div class="insp-stats">' +
-						'<div class="insp-stat"><span>Score</span><strong>' + p.accuracy.toFixed(1) + '%</strong></div>' +
-						'<div class="insp-stat"><span>Cost</span><strong>$' + p.cost.toFixed(3) + '</strong></div>' +
-						'<div class="insp-stat"><span>Time</span><strong>' + Math.round(p.latency) + 's</strong></div>' +
-						'<div class="insp-stat"><span>Calls</span><strong>' + p.calls + '</strong></div>' +
-						'<div class="insp-stat"><span>Errors</span><strong>' + p.errors + '</strong></div>' +
+				tooltip.innerHTML =
+					'<div class="tt-head"><span class="tt-dot" style="background:' + p.color + '"></span>' + p.name + '</div>' +
+					'<div class="tt-meta">' + p.meta + '</div>' +
+					'<div class="tt-grid">' +
+						'<span class="tt-k">Score</span><span class="tt-v">' + p.accuracy.toFixed(1) + '%</span>' +
+						'<span class="tt-k">Cost</span><span class="tt-v">$' + p.cost.toFixed(3) + '</span>' +
+						'<span class="tt-k">Wall time</span><span class="tt-v">' + Math.round(p.latency) + 's</span>' +
+						'<span class="tt-k">Tool calls</span><span class="tt-v">' + p.calls + ' (' + p.errors + ' err)</span>' +
 					'</div>';
 
-				updateCrosshair();
+				const xPct = (pos.x / W) * 100;
+				const yPct = (pos.y / H) * 100;
+				const clampedX = Math.max(18, Math.min(82, xPct));
+				tooltip.style.left = clampedX + "%";
+				tooltip.style.top = yPct + "%";
+				tooltip.classList.toggle("below", pos.y < 110);
+				tooltip.classList.add("show");
 			}
 
 			function animateToAxis(axis) {
@@ -1296,7 +1081,7 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 
 				if (animFrame) cancelAnimationFrame(animFrame);
 				const t0 = performance.now();
-				const dur = 360;
+				const dur = 320;
 
 				function tick(now) {
 					const u = Math.min(1, (now - t0) / dur);
@@ -1315,30 +1100,19 @@ world run --see -s "click 300 180" -s "paste_enter z=sin(x)"</pre>
 				animFrame = requestAnimationFrame(tick);
 			}
 
-			for (const btn of document.querySelectorAll(".seg-btn")) {
+			for (const btn of document.querySelectorAll(".tab-btn")) {
 				btn.addEventListener("click", () => {
 					const axis = btn.dataset.axis;
 					if (axis === currentAxis) return;
-					for (const b of document.querySelectorAll(".seg-btn")) {
-						b.setAttribute("aria-pressed", String(b === btn));
+					for (const b of document.querySelectorAll(".tab-btn")) {
+						b.setAttribute("aria-selected", String(b === btn));
 					}
 					animateToAxis(axis);
 				});
 			}
 
-			const initAxis = new URLSearchParams(location.search).get("axis");
-			if (initAxis && AXES[initAxis]) {
-				currentAxis = initAxis;
-				for (const b of document.querySelectorAll(".seg-btn")) {
-					b.setAttribute("aria-pressed", String(b.dataset.axis === initAxis));
-				}
-				for (const p of POINTS) {
-					animPos[p.id] = { x: xScale(AXES[currentAxis].getX(p), currentAxis), y: yScale(p.accuracy) };
-				}
-			}
 			renderAxisGrid(currentAxis);
 			placePoints();
-			refreshActiveState();
 		</script>
 	</body>
 </html>
