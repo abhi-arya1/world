@@ -1874,10 +1874,23 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
 }
 
 /// Start detached background server (like `rex server start`).
+/// If a local server is already running without requested flags (e.g. local-only when
+/// `--tailscale` was requested) or on a different binary version, restarts it cleanly.
 pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
     let sock = opts.socket.unwrap_or_else(config::default_socket_path);
-    if sock.exists() && crate::client::Client::local().status().await.is_ok() {
-        return Ok(sock);
+    if sock.exists() {
+        if let Ok(st) = crate::client::Client::local().status().await {
+            let ts_active = st.tailscale_ip.is_some() || st.tailscale_auth_url.is_some();
+            let needs_restart = (opts.tailscale && !ts_active)
+                || (opts.no_exec && st.exec_enabled)
+                || (!opts.no_exec && !st.exec_enabled)
+                || st.version != env!("CARGO_PKG_VERSION");
+            if !needs_restart {
+                return Ok(sock);
+            }
+            let _ = stop_background();
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
     }
     let exe = std::env::current_exe().context("cannot determine current executable")?;
     let log_path = config::default_log_path();
@@ -2001,6 +2014,18 @@ pub fn install_service(
 
     #[cfg(target_os = "macos")]
     {
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        let uid = unsafe { geteuid() };
+        ensure!(
+            uid != 0,
+            "do not run `world server install` with sudo — a macOS LaunchAgent runs in your user GUI session (run `world server install` without sudo)"
+        );
+
+        // Stop any detached server first so launchd owns the socket and Tailscale port cleanly.
+        let _ = stop_background();
+
         let home = std::env::var("HOME").context("HOME not set")?;
         let agents_dir = PathBuf::from(&home).join("Library/LaunchAgents");
         std::fs::create_dir_all(&agents_dir)?;
@@ -2031,6 +2056,9 @@ pub fn install_service(
         if no_exec {
             args.push("        <string>--no-exec</string>".to_string());
         }
+        let launch_path = format!(
+            "{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/Tailscale.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin"
+        );
         let plist = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -2042,6 +2070,13 @@ pub fn install_service(
     <array>\n\
 {}\n\
     </array>\n\
+    <key>EnvironmentVariables</key>\n\
+    <dict>\n\
+        <key>PATH</key>\n\
+        <string>{}</string>\n\
+    </dict>\n\
+    <key>ProcessType</key>\n\
+    <string>Interactive</string>\n\
     <key>RunAtLoad</key>\n\
     <true/>\n\
     <key>KeepAlive</key>\n\
@@ -2053,14 +2088,56 @@ pub fn install_service(
 </dict>\n\
 </plist>\n",
             args.join("\n"),
+            launch_path,
             log_path.display(),
             log_path.display()
         );
         std::fs::write(&plist_path, plist)?;
-        let _ = std::process::Command::new("launchctl").args(["unload", "-w"]).arg(&plist_path).status();
-        let st = std::process::Command::new("launchctl").args(["load", "-w"]).arg(&plist_path).status()?;
-        ensure!(st.success(), "launchctl load failed");
-        Ok(format!("installed macOS LaunchAgent {}", plist_path.display()))
+
+        let domain = format!("gui/{uid}");
+        let service = format!("{domain}/dev.world.server");
+        // Quietly clear any prior registration without spamming "Unload failed: 5"
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &service])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        let _ = std::process::Command::new("launchctl")
+            .args(["enable", &service])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+
+        let out = std::process::Command::new("launchctl")
+            .args(["bootstrap", &domain])
+            .arg(&plist_path)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .context("failed to run launchctl bootstrap")?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            // Fallback: if already bootstrapped (race), kickstart it cleanly
+            let ks = std::process::Command::new("launchctl")
+                .args(["kickstart", "-k", &service])
+                .stdin(std::process::Stdio::null())
+                .output();
+            let ks_ok = ks.as_ref().map(|o| o.status.success()).unwrap_or(false);
+            ensure!(
+                ks_ok,
+                "launchctl bootstrap {domain} {} failed: {stderr}",
+                plist_path.display()
+            );
+        } else {
+            let _ = std::process::Command::new("launchctl")
+                .args(["kickstart", "-k", &service])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        Ok(format!("installed and started macOS LaunchAgent {} ({service})", plist_path.display()))
     }
 
     #[cfg(target_os = "linux")]
@@ -2108,9 +2185,23 @@ pub fn install_service(
 pub fn uninstall_service() -> Result<String> {
     #[cfg(target_os = "macos")]
     {
+        unsafe extern "C" {
+            fn geteuid() -> u32;
+        }
+        let uid = unsafe { geteuid() };
+        ensure!(
+            uid != 0,
+            "do not run `world server uninstall` with sudo — run it as your normal user"
+        );
         let home = std::env::var("HOME").context("HOME not set")?;
         let plist_path = PathBuf::from(&home).join("Library/LaunchAgents/dev.world.server.plist");
-        let _ = std::process::Command::new("launchctl").args(["unload", "-w"]).arg(&plist_path).status();
+        let service = format!("gui/{uid}/dev.world.server");
+        let _ = std::process::Command::new("launchctl")
+            .args(["bootout", &service])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
         let _ = std::fs::remove_file(&plist_path);
         Ok(format!("removed {}", plist_path.display()))
     }

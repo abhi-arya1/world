@@ -350,8 +350,8 @@ def main() -> int:
         _, _, ax_out, _ = run_world(bin_path, sock, ["ax", "--text"])
         ax_data = json.loads(ax_out)
         assert "Sentinel paragraph" in (ax_data.get("page_text") or ""), f"ax --text missing body: {ax_data}"
-        copy_ctrl = next((c for c in ax_data["controls"] if "Copy Trusted" in c["name"]), None)
-        assert copy_ctrl and copy_ctrl["id"].startswith("cdp:"), f"Copy Trusted button not found: {ax_data['controls']}"
+        copy_ctrl = next((c for c in ax_data["controls"] if c["id"].startswith("cdp:") and "Copy Trusted" in c["name"]), None)
+        assert copy_ctrl, f"CDP Copy Trusted button not found: {ax_data['controls']}"
         assert copy_ctrl.get("selector") == "#copy-trusted", f"expected #copy-trusted selector: {copy_ctrl}"
         run_world(bin_path, sock, ["ax", "--press", copy_ctrl["id"]])
         time.sleep(0.15)

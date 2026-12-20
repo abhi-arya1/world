@@ -10,6 +10,7 @@ mod platform;
 mod server;
 mod tailscale;
 mod types;
+mod update;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -465,6 +466,22 @@ enum Command {
 
     /// Show identity, permissions, and server connection info (like `rex whoami`)
     Status,
+
+    /// Check for or install the latest release of world (disable auto-check with WORLD_AUTO_UPDATE=0)
+    Update {
+        /// Only check if a newer version is available without downloading
+        #[arg(long)]
+        check: bool,
+        /// Install a specific release version/tag (e.g. v0.2.5)
+        #[arg(long)]
+        version: Option<String>,
+        /// Reinstall even if already on the latest version
+        #[arg(long)]
+        force: bool,
+        /// Internal hidden flag for non-blocking background cache refresh
+        #[arg(long, hide = true)]
+        check_background: bool,
+    },
 
     /// Print the built-in agent skill guide (like `rex __internal skill`)
     Skill,
@@ -980,8 +997,26 @@ fn main() -> Result<()> {
 }
 
 async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
+    // Ultra-fast (< 0.2 ms) cached version notice for interactive CLI commands.
+    // Skipped for MCP, foreground server, JSON mode, non-TTY, or WORLD_AUTO_UPDATE=0.
+    let skip_update_notice = matches!(
+        &cli.cmd,
+        Command::Mcp { .. }
+            | Command::Update { .. }
+            | Command::Server { cmd: ServerCmd::Run { .. } }
+    );
+    if !skip_update_notice {
+        update::maybe_notify_update(cli.json);
+    }
 
     match cli.cmd {
+        Command::Update { check, version, force, check_background } => {
+            if check_background {
+                update::run_background_check();
+                return Ok(());
+            }
+            update::run_update(check, version, force, cli.json)
+        }
         Command::Skill => {
             print!("{}", SKILL_GUIDE);
             Ok(())

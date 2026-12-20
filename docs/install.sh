@@ -3,8 +3,8 @@
 #
 # Usage:
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.2.4 sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.2.4
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.2.5 sh
+#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.2.5
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 #   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 
@@ -24,14 +24,14 @@ Usage:
   install.sh [--version <tag|latest>] [--bin-dir <dir>] [--source]
 
 Options:
-  --version <tag>   Install a specific GitHub release tag (e.g. v0.2.4). Default: latest
+  --version <tag>   Install a specific GitHub release tag (e.g. v0.2.5). Default: latest
   --bin-dir <dir>   Destination directory for the world binary.
                     Default: first writable PATH dir (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin)
   --source          Build from source via cargo instead of downloading a release binary
   -h, --help        Show this help message
 
 Environment:
-  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.2.4)
+  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.2.5)
   WORLD_BIN_DIR     Same as --bin-dir
 EOF
 }
