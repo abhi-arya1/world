@@ -31,7 +31,7 @@ world server install               # Optional: auto-start at login (LaunchAgent 
 world server status                # Check permissions, screen size, and Tailscale status
 ```
 
-On macOS, grant **Screen Recording** and **Accessibility** to the terminal running `world` (or `~/.local/bin/world` when using `server install`).
+On macOS, `world server start` and `world server install` automatically trigger the native **Screen Recording** and **Accessibility** permission prompts when needed (disable with `--no-prompt` or `WORLD_NO_PROMPT=1`).
 
 ### 2. From your agent or workstation
 
@@ -43,8 +43,8 @@ world status                       # Screen size, active window, open apps, curs
 world see --cursor                 # Screenshot (JPEG/PNG) + cursor crosshair + scale + active window
 world windows                      # List visible windows with IDs and bounds
 world ax -q "Save"                 # Inspect macOS AX / Linux AT-SPI2 controls
-world open https://desmos.com/3d --wait Desmos --see
-world run --see --coord-space image -s "click 300 180" -s "paste_enter z=sin(x)" -s "drag 720 440 720 200 x3"
+world open https://example.com --wait Example --see
+world run --see --coord-space image -s "click 300 180" -s "paste_enter hello world" -s "press Submit"
 world mcp                          # Built-in stdio MCP server (inline screenshots for Devin/Claude/Codex)
 ```
 

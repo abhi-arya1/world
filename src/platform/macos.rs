@@ -2,7 +2,7 @@
 //! ApplicationServices (AXUIElement), and AppKit (NSWorkspace / NSRunningApplication / NSPasteboard).
 //!
 //! Cross-compiles cleanly from Linux to aarch64-apple-darwin / x86_64-apple-darwin.
-use super::{CapturedImage, DesktopDriver, LumaSample, PlatformStatus};
+use super::{CapturedImage, DesktopDriver, LumaSample, PermissionPromptReport, PlatformStatus};
 use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use image::RgbImage;
@@ -161,6 +161,16 @@ unsafe extern "C" {
 
     fn CFDictionaryGetTypeID() -> CFTypeID;
     fn CFDictionaryGetValue(the_dict: CFDictionaryRef, key: CFTypeRef) -> CFTypeRef;
+    fn CFDictionaryCreate(
+        allocator: CFAllocatorRef,
+        keys: *const CFTypeRef,
+        values: *const CFTypeRef,
+        num_values: CFIndex,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFDictionaryRef;
+    static kCFTypeDictionaryKeyCallBacks: u8;
+    static kCFTypeDictionaryValueCallBacks: u8;
 
     fn CFStringGetTypeID() -> CFTypeID;
     fn CFStringCreateWithBytes(
@@ -193,6 +203,7 @@ unsafe extern "C" {
     fn CGDisplayCreateImage(display: CGDirectDisplayID) -> CGImageRef;
     fn CGDisplayCreateImageForRect(display: CGDirectDisplayID, rect: CGRect) -> CGImageRef;
     fn CGPreflightScreenCaptureAccess() -> bool;
+    fn CGRequestScreenCaptureAccess() -> bool;
 
     fn CGImageGetWidth(image: CGImageRef) -> usize;
     fn CGImageGetHeight(image: CGImageRef) -> usize;
@@ -262,6 +273,8 @@ unsafe extern "C" {
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> u8;
+    fn AXIsProcessTrustedWithOptions(options: CFDictionaryRef) -> u8;
+    static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXUIElementGetTypeID() -> CFTypeID;
     fn AXValueGetTypeID() -> CFTypeID;
     fn AXValueGetValue(value: CFTypeRef, the_type: i32, value_ptr: *mut c_void) -> u8;
@@ -2277,5 +2290,55 @@ impl DesktopDriver for Platform {
             lines.push(clipped);
         }
         Ok((!lines.is_empty()).then(|| lines.join("\n")))
+    }
+}
+
+/// Trigger native macOS TCC permission dialogs for whichever permissions are still missing.
+///
+/// - `CGRequestScreenCaptureAccess()` registers this executable in Privacy & Security ->
+///   Screen & System Audio Recording and shows the system prompt if not yet granted.
+/// - `AXIsProcessTrustedWithOptions({ kAXTrustedCheckOptionPrompt: true })` registers this
+///   executable in Privacy & Security -> Accessibility and shows the system prompt.
+///
+/// Calling these from the running server process ensures macOS attributes the TCC entries
+/// directly to the right executable (e.g. `/opt/homebrew/bin/world` under LaunchAgent).
+pub fn prompt_missing_permissions() -> PermissionPromptReport {
+    let mut sr = unsafe { CGPreflightScreenCaptureAccess() };
+    let mut ax = unsafe { AXIsProcessTrusted() != 0 };
+    let mut prompted_sr = false;
+    let mut prompted_ax = false;
+
+    if !sr {
+        prompted_sr = true;
+        sr = unsafe { CGRequestScreenCaptureAccess() };
+    }
+
+    if !ax {
+        prompted_ax = true;
+        let _pool = AutoreleasePool::new();
+        unsafe {
+            let key = kAXTrustedCheckOptionPrompt;
+            let val = kCFBooleanTrue;
+            let opts = CFDictionaryCreate(
+                kCFAllocatorDefault,
+                &key as *const CFStringRef as *const CFTypeRef,
+                &val as *const CFTypeRef,
+                1,
+                (&kCFTypeDictionaryKeyCallBacks as *const u8).cast::<c_void>(),
+                (&kCFTypeDictionaryValueCallBacks as *const u8).cast::<c_void>(),
+            );
+            if let Some(dict) = CfOwned::new(opts) {
+                ax = AXIsProcessTrustedWithOptions(dict.as_ptr()) != 0;
+            } else {
+                ax = AXIsProcessTrusted() != 0;
+            }
+        }
+    }
+
+    PermissionPromptReport {
+        screen_recording_granted: sr,
+        accessibility_granted: ax,
+        prompted_screen_recording: prompted_sr,
+        prompted_accessibility: prompted_ax,
     }
 }

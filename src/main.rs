@@ -34,11 +34,11 @@ use types::*;
   world hosts discover                    List your Tailscale devices & live World servers
   world hosts add macbook my-macbook-pro --default
   world -S macbook see                    Capture screenshot + active window + cursor
-  world -S macbook open https://desmos.com/3d --wait Desmos --see
-  world -S macbook run --see --coord-space image -s "click 300 180" -s "paste_enter z=sin(x)" -s "drag 720 440 720 200 x3"
+  world -S macbook open "https://example.com" --wait Example --see
+  world -S macbook run --see --coord-space image -s "click 300 180" -s "paste_enter hello world" -s "settle"
   world mcp                               Start stdio MCP server (inline screenshots for Devin/Claude/Codex)
   world -S macbook run --see <<'EOF'
-    [{"op":"click","x":520,"y":238},{"op":"paste_lines","lines":["z=sin(x)","x^2+y^2+z^2=4"]},{"op":"settle"}]
+    [{"op":"click","x":520,"y":238},{"op":"paste","text":"hello world","enter":true},{"op":"settle"}]
   EOF"#
 )]
 struct Cli {
@@ -521,6 +521,9 @@ enum ServerCmd {
         /// Disable remote shell & file transfer endpoints (GUI-only mode)
         #[arg(long)]
         no_exec: bool,
+        /// Do not trigger macOS permission dialogs on startup (also WORLD_NO_PROMPT=1)
+        #[arg(long)]
+        no_prompt: bool,
         /// TCP port on Tailscale interface
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
@@ -551,6 +554,9 @@ enum ServerCmd {
         /// Disable remote shell & file transfer endpoints (GUI-only mode)
         #[arg(long)]
         no_exec: bool,
+        /// Do not trigger macOS permission dialogs on startup (also WORLD_NO_PROMPT=1)
+        #[arg(long)]
+        no_prompt: bool,
         /// TCP port on Tailscale interface
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
@@ -586,6 +592,9 @@ enum ServerCmd {
         /// Disable remote shell & file transfer endpoints (GUI-only mode)
         #[arg(long)]
         no_exec: bool,
+        /// Do not trigger macOS permission dialogs on startup (also WORLD_NO_PROMPT=1)
+        #[arg(long)]
+        no_prompt: bool,
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
     },
@@ -1590,6 +1599,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             tailscale_auth_key_file,
             tailscale_allow_members,
             no_exec,
+            no_prompt,
             port,
             socket,
             display,
@@ -1605,6 +1615,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
                 port,
                 allow_members: tailscale_allow_members,
                 no_exec,
+                no_prompt,
                 display,
             })
             .await
@@ -1616,6 +1627,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             tailscale_auth_key_file,
             tailscale_allow_members,
             no_exec,
+            no_prompt,
             port,
             display,
         } => {
@@ -1630,6 +1642,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
                 port,
                 allow_members: tailscale_allow_members,
                 no_exec,
+                no_prompt,
                 display,
             })
             .await?;
@@ -1640,6 +1653,9 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             } else {
                 println!("started world server (unix://{})", sock.display());
                 print_status(&cli, &st, false)?;
+                if st.platform == "macos" && (!st.screen_recording || !st.accessibility) && !no_prompt {
+                    println!("hint:        macOS permission prompts triggered — approve in System Settings -> Privacy & Security, then re-run `world server start` if needed.");
+                }
             }
             Ok(())
         }
@@ -1680,6 +1696,7 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             tailscale_hostname,
             tailscale_allow_members,
             no_exec,
+            no_prompt,
             port,
         } => {
             let use_ts = tailscale && !local_only;
@@ -1691,11 +1708,26 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
                 port,
                 tailscale_allow_members,
                 no_exec,
+                no_prompt,
             )?;
             if json_mode {
                 println!("{}", serde_json::json!({ "ok": true, "message": msg, "tailscale": use_ts }));
             } else {
                 println!("{msg}");
+                #[cfg(target_os = "macos")]
+                if !no_prompt {
+                    let cli = Client::local();
+                    for _ in 0..20 {
+                        if let Ok(st) = cli.status().await {
+                            if !st.screen_recording || !st.accessibility {
+                                println!("permissions: screen_recording={} accessibility={}", st.screen_recording, st.accessibility);
+                                println!("hint:        macOS permission prompts triggered for the LaunchAgent — approve in System Settings -> Privacy & Security.");
+                            }
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
             }
             Ok(())
         }
@@ -1926,26 +1958,26 @@ Pass `--coord-space image` (or `"coord_space": "image"` in JSON) to click direct
 ### Compact `-s` shorthand (zero JSON quoting overhead)
 ```bash
 world -S macbook run --see -o ~/Temp/step.jpg \
-  -s "open https://www.desmos.com/3d" \
-  -s "wait Desmos" \
-  -s "settle 800" \
+  -s "open https://example.com" \
+  -s "wait Example" \
+  -s "settle 600" \
   -s "click 520 238" \
-  -s "paste_enter z = sin(sqrt(x^2+y^2))" \
-  -s "drag 1260 760 1260 360 350 x3"
+  -s "paste_enter search query" \
+  -s "press Submit"
 ```
 
 ### Full JSON `RunRequest` (stdin or `--steps`)
 ```json
 {
-  "expect_window": "Desmos",
+  "expect_window": "Browser",
   "yield_human_ms": 250,
   "settle_ms": 450,
   "see": true,
   "steps": [
     {"op": "click", "x": 520, "y": 238},
-    {"op": "paste_lines", "lines": ["z = sin(x)", "x^2 + y^2 + z^2 = 4"], "enter": true, "gap_ms": 80},
-    {"op": "drag", "x1": 1260, "y1": 760, "x2": 1260, "y2": 360, "ms": 350, "count": 3, "gap_ms": 120},
-    {"op": "press", "query": "Settings"},
+    {"op": "paste_lines", "lines": ["Line 1", "Line 2"], "enter": true, "gap_ms": 80},
+    {"op": "drag", "x1": 400, "y1": 400, "x2": 700, "y2": 400, "ms": 250},
+    {"op": "press", "query": "Save"},
     {"op": "settle", "max_ms": 600}
   ]
 }
@@ -1967,24 +1999,24 @@ mod tests {
     #[test]
     fn step_json_roundtrip_all_ops() {
         let raw = r#"{
-            "expect_window": "Desmos",
+            "expect_window": "Editor",
             "yield_human_ms": 200,
             "settle_ms": 400,
             "see": true,
             "steps": [
-                {"op":"open","target":"https://desmos.com/3d","wait":"Desmos"},
-                {"op":"paste_lines","lines":["z = sin(x)","x^2+y^2=1"]},
+                {"op":"open","target":"https://example.com","wait":"Example"},
+                {"op":"paste_lines","lines":["alpha","beta"]},
                 {"op":"click","x":500,"y":400,"button":"right","count":3,"gap_ms":40},
                 {"op":"drag","x1":500,"y1":400,"x2":600,"y2":300,"ms":200,"count":2},
                 {"op":"press","query":"Done"},
-                {"op":"expect","window":"Desmos"},
+                {"op":"expect","window":"Editor"},
                 {"op":"settle","max_ms":500},
                 {"op":"wait","ax":"Save","timeout_ms":3000}
             ]
         }"#;
         let req: RunRequest = serde_json::from_str(raw).unwrap();
         assert_eq!(req.steps.len(), 8);
-        assert_eq!(req.expect_window.as_deref(), Some("Desmos"));
+        assert_eq!(req.expect_window.as_deref(), Some("Editor"));
         assert_eq!(req.yield_human_ms, Some(200));
     }
 
@@ -1993,8 +2025,8 @@ mod tests {
         // Agents sometimes guess {click: {x, y}} instead of {op: "click", x, y} — accept both!
         let raw = r#"[
             {"click": {"x": 450, "y": 240, "button": "right"}},
-            {"paste": {"text": "r = cos(4\theta)", "enter": true}},
-            {"focus": {"target": "Desmos"}},
+            {"paste": {"text": "hello world", "enter": true}},
+            {"focus": {"target": "Browser"}},
             {"key": {"combo": "cmd+l"}},
             {"sleep": {"ms": 100}}
         ]"#;
@@ -2005,7 +2037,7 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         match &steps[2] {
-            Step::Focus { query: Some(t), .. } if t == "Desmos" => {}
+            Step::Focus { query: Some(t), .. } if t == "Browser" => {}
             other => panic!("unexpected {other:?}"),
         }
     }

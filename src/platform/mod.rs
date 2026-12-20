@@ -69,7 +69,16 @@ pub struct PlatformStatus {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::Platform;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PermissionPromptReport {
+    pub screen_recording_granted: bool,
+    pub accessibility_granted: bool,
+    pub prompted_screen_recording: bool,
+    pub prompted_accessibility: bool,
+}
+
+#[cfg(target_os = "macos")]
+pub use macos::{Platform, prompt_missing_permissions};
 
 #[cfg(target_os = "linux")]
 pub use linux::Platform;

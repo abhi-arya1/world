@@ -54,6 +54,10 @@ pub fn default_log_path() -> PathBuf {
     state_dir().join("server.log")
 }
 
+pub fn default_tcc_prompt_stamp_path() -> PathBuf {
+    state_dir().join("tcc_prompted")
+}
+
 pub fn default_screenshots_dir() -> PathBuf {
     let temp = home_dir().join("Temp");
     if temp.is_dir() {

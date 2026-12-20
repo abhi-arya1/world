@@ -64,6 +64,7 @@ impl Client {
                     port: DEFAULT_PORT,
                     allow_members: false,
                     no_exec: false,
+                    no_prompt: true,
                     display: None,
                 })
                 .await?;

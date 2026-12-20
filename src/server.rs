@@ -31,7 +31,64 @@ pub struct ServeOptions {
     pub port: u16,
     pub allow_members: bool,
     pub no_exec: bool,
+    pub no_prompt: bool,
     pub display: Option<String>,
+}
+
+fn prompt_disabled_by_env() -> bool {
+    std::env::var("WORLD_NO_PROMPT")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+/// Clear the TCC prompt stamp so the next server start / LaunchAgent boot re-prompts
+/// if macOS Screen Recording or Accessibility permissions are still missing.
+pub fn clear_tcc_prompt_stamp() {
+    let _ = std::fs::remove_file(config::default_tcc_prompt_stamp_path());
+}
+
+/// Prompt for missing macOS TCC permissions once per explicit start/install.
+/// Uses a state stamp so launchd KeepAlive crash/reboot loops never spam dialogs.
+fn maybe_prompt_permissions_on_startup(no_prompt: bool) {
+    if no_prompt || prompt_disabled_by_env() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let stamp = config::default_tcc_prompt_stamp_path();
+        if stamp.is_file() {
+            return;
+        }
+        let report = crate::platform::prompt_missing_permissions();
+        if report.prompted_screen_recording || report.prompted_accessibility {
+            if let Some(p) = stamp.parent() {
+                let _ = config::ensure_private_dir(p);
+            }
+            let _ = std::fs::write(
+                &stamp,
+                format!(
+                    "screen_recording={} accessibility={}\n",
+                    report.screen_recording_granted, report.accessibility_granted
+                ),
+            );
+            let mut missing = Vec::new();
+            if !report.screen_recording_granted {
+                missing.push("Screen Recording");
+            }
+            if !report.accessibility_granted {
+                missing.push("Accessibility");
+            }
+            if !missing.is_empty() {
+                eprintln!(
+                    "  permissions: requested macOS {} access (enable world in System Settings -> Privacy & Security)",
+                    missing.join(" & ")
+                );
+            }
+        } else {
+            let _ = std::fs::remove_file(&stamp);
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1763,6 +1820,8 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         }
     }
 
+    maybe_prompt_permissions_on_startup(opts.no_prompt);
+
     if let Ok(st) = state.driver.status() {
         eprintln!(
             "  desktop:   {} {}x{} (screen_recording={}, accessibility={})",
@@ -1878,13 +1937,18 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
 /// `--tailscale` was requested) or on a different binary version, restarts it cleanly.
 pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
     let sock = opts.socket.unwrap_or_else(config::default_socket_path);
+    if !opts.no_prompt && !prompt_disabled_by_env() {
+        clear_tcc_prompt_stamp();
+    }
     if sock.exists() {
         if let Ok(st) = crate::client::Client::local().status().await {
             let ts_active = st.tailscale_ip.is_some() || st.tailscale_auth_url.is_some();
+            let missing_perms = !st.screen_recording || !st.accessibility;
             let needs_restart = (opts.tailscale && !ts_active)
                 || (opts.no_exec && st.exec_enabled)
                 || (!opts.no_exec && !st.exec_enabled)
-                || st.version != env!("CARGO_PKG_VERSION");
+                || st.version != env!("CARGO_PKG_VERSION")
+                || (!opts.no_prompt && !prompt_disabled_by_env() && missing_perms);
             if !needs_restart {
                 return Ok(sock);
             }
@@ -1925,6 +1989,9 @@ pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
     }
     if opts.no_exec {
         cmd.arg("--no-exec");
+    }
+    if opts.no_prompt {
+        cmd.arg("--no-prompt");
     }
     if let Some(ref d) = opts.display {
         cmd.arg("--display").arg(d);
@@ -1995,6 +2062,7 @@ pub fn stop_background() -> Result<bool> {
 }
 
 /// Install a native login daemon (launchd LaunchAgent on macOS, systemd --user on Linux).
+#[allow(unused_variables)]
 pub fn install_service(
     tailscale: bool,
     tailscale_mode: TailscaleMode,
@@ -2002,6 +2070,7 @@ pub fn install_service(
     port: u16,
     allow_members: bool,
     no_exec: bool,
+    no_prompt: bool,
 ) -> Result<String> {
     let exe = std::env::current_exe()?.canonicalize()?;
     let exe_str = exe.display().to_string();
@@ -2025,6 +2094,9 @@ pub fn install_service(
 
         // Stop any detached server first so launchd owns the socket and Tailscale port cleanly.
         let _ = stop_background();
+        if !no_prompt && !prompt_disabled_by_env() {
+            clear_tcc_prompt_stamp();
+        }
 
         let home = std::env::var("HOME").context("HOME not set")?;
         let agents_dir = PathBuf::from(&home).join("Library/LaunchAgents");
@@ -2055,6 +2127,9 @@ pub fn install_service(
         }
         if no_exec {
             args.push("        <string>--no-exec</string>".to_string());
+        }
+        if no_prompt {
+            args.push("        <string>--no-prompt</string>".to_string());
         }
         let launch_path = format!(
             "{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/Tailscale.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin"
