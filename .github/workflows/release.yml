@@ -56,7 +56,7 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Sign & notarize macOS binary (when Developer ID secrets are configured)
-        if: matrix.os_slug == 'darwin' && secrets.MACOS_CERT_P12_BASE64 != ''
+        if: matrix.os_slug == 'darwin'
         shell: bash
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -67,6 +67,10 @@ jobs:
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           WORLD_NOTARIZE: ${{ secrets.APPLE_ID != '' && '1' || '0' }}
         run: |
+          if [ -z "$MACOS_CERT_P12_BASE64" ]; then
+            echo "Skipping macOS Developer ID signing (MACOS_CERT_P12_BASE64 not configured)."
+            exit 0
+          fi
           KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
           KEYCHAIN_PW="$(openssl rand -hex 24)"
           security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
