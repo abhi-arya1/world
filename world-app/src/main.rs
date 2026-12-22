@@ -277,82 +277,179 @@ fn filtered_apps<'a>(apps: &'a [WorldAppEntry], query: &str) -> Vec<&'a WorldApp
 /// Calm, single-purpose permissions onboarding (Rams / Ive / Rex).
 /// Seamless single-surface window (no mismatched titlebar seam), subtle listening hint,
 /// and a quiet escape hatch so you're never locked out of World.
-fn setup_view(s: &HostState, p: Palette) -> El {
-    let need_ax = !s.perms.accessibility;
-    let (headline, subtitle, cta) = if need_ax {
-        (
-            "Enable Accessibility",
-            "Needed for global inspect and acting across your Mac.",
-            "Open Accessibility Settings",
-        )
+/// Hex-style permission row inside the 440pt onboarding checklist:
+/// 16px vector icon spine, title + muted description, right-aligned Allow / ✓ Allowed pill.
+fn permission_checklist_row(
+    p: Palette,
+    key: &str,
+    glyph: &'static rune::Icon,
+    title: &str,
+    desc: &str,
+    granted: bool,
+    primary: bool,
+    on_allow: impl Fn(&mut HostState, &mut Tx) + 'static,
+) -> El {
+    let control = if granted {
+        row()
+            .key(format!("{key}-allowed"))
+            .h(28.0)
+            .px(6.0)
+            .gap(5.0)
+            .center_y()
+            .child(ui_icon(&icons::CHECK, p.live))
+            .child(
+                text("Allowed")
+                    .font(ty::CONTROL)
+                    .color(p.ink_secondary),
+            )
+    } else if primary {
+        row()
+            .key(format!("{key}-allow"))
+            .role("button")
+            .label(format!("Allow {title}"))
+            .h(28.0)
+            .px(12.0)
+            .center()
+            .radius(rad::CONTROL)
+            .continuous_corners()
+            .fill(p.primary_bg)
+            .hover(p.primary_hover)
+            .press(p.primary_hover)
+            .on_press(on_allow)
+            .child(text("Allow").font(ty::CONTROL).color(p.primary_ink))
     } else {
-        (
-            "Enable Screen Recording",
-            "Needed so World can see the window you are working in.",
-            "Open Screen Recording Settings",
-        )
+        row()
+            .key(format!("{key}-allow"))
+            .role("button")
+            .label(format!("Allow {title}"))
+            .h(28.0)
+            .px(12.0)
+            .center()
+            .radius(rad::CONTROL)
+            .continuous_corners()
+            .fill(p.hover)
+            .border_gradient(0.5, p.rim_top, p.rim_bottom)
+            .hover(p.press)
+            .press(p.press)
+            .on_press(on_allow)
+            .child(text("Allow").font(ty::CONTROL).color(p.ink))
     };
+
+    row()
+        .key(key)
+        .w_full()
+        .min_h(60.0)
+        .px(16.0)
+        .py(10.0)
+        .gap(12.0)
+        .center_y()
+        .child(ui_icon(glyph, p.ink_secondary))
+        .child(
+            col()
+                .key("copy")
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(text(title).font(ty::CONTROL).color(p.ink))
+                .child(text(desc).font(ty::LABEL).color(p.ink_secondary).wrap()),
+        )
+        .child(control)
+}
+
+/// Hex-inspired permissions onboarding:
+/// Heading sits outside the card; one clean 440pt raised checklist card with
+/// Accessibility + Screen Recording rows separated by a hairline.
+fn setup_view(s: &HostState, p: Palette) -> El {
+    let ax_ok = s.perms.accessibility;
+    let sr_ok = s.perms.screen_recording;
+
+    let card = col()
+        .key("setup-card")
+        .w(440.0)
+        .radius(rad::FRAME)
+        .continuous_corners()
+        .fill(p.surface)
+        .border_gradient(0.5, p.rim_top, p.rim_bottom)
+        .child(permission_checklist_row(
+            p,
+            "perm-ax",
+            &icons::POINTER,
+            "Accessibility",
+            "Inspect any element and act across your Mac",
+            ax_ok,
+            !ax_ok,
+            |s: &mut HostState, _tx: &mut Tx| {
+                inspector::open_accessibility_settings();
+                s.perms = inspector::check_permissions();
+            },
+        ))
+        .child(
+            el().key("perm-sep")
+                .h(0.5)
+                .mx(16.0)
+                .fill(p.hairline),
+        )
+        .child(permission_checklist_row(
+            p,
+            "perm-sr",
+            &icons::SCREEN,
+            "Screen Recording",
+            "See the active window when you ask for help",
+            sr_ok,
+            ax_ok && !sr_ok,
+            |s: &mut HostState, _tx: &mut Tx| {
+                inspector::request_screen_recording_prompt();
+                inspector::open_screen_recording_settings();
+                s.perms = inspector::check_permissions();
+            },
+        ));
 
     col()
         .key("setup-stage")
         .w_full()
         .h_full()
         .center()
-        .pb(28.0)
+        .pb(36.0)
+        .gap(22.0)
         .transition(calm_transition())
         .child(
             col()
-                .key("setup-card")
-                .w(380.0)
-                .px(32.0)
-                .py(34.0)
+                .key("setup-head")
+                .w(440.0)
                 .center()
-                .gap(20.0)
-                .radius(rad::FRAME)
-                .continuous_corners()
-                .fill(p.surface)
-                .border_gradient(0.5, p.rim_top, p.rim_bottom)
-                .child(orbital_mark(54.0, p.dark))
+                .gap(6.0)
                 .child(
-                    col()
-                        .center()
-                        .gap(6.0)
-                        .child(text(headline).font(ty::DISPLAY).color(p.ink))
-                        .child(text(subtitle).font(ty::BODY).color(p.ink_secondary)),
+                    text("Make World work everywhere")
+                        .font(ty::DISPLAY)
+                        .color(p.ink),
                 )
                 .child(
-                    col()
-                        .center()
-                        .gap(10.0)
-                        .pt(4.0)
-                        .child(primary_button(
-                            p,
-                            "setup-cta",
-                            cta,
-                            move |s: &mut HostState, _tx: &mut Tx| {
-                                if need_ax {
-                                    inspector::open_accessibility_settings();
-                                } else {
-                                    inspector::request_screen_recording_prompt();
-                                    inspector::open_screen_recording_settings();
-                                }
-                                s.perms = inspector::check_permissions();
-                            },
-                        ))
-                        .child(
-                            text("Toggle World on in Settings — continues automatically")
-                                .font(ty::LABEL)
-                                .color(p.ink_tertiary),
-                        ),
+                    text("Grant macOS permissions so World can see and act across your apps.")
+                        .font(ty::BODY)
+                        .color(p.ink_secondary),
+                ),
+        )
+        .child(card)
+        .child(
+            row()
+                .key("setup-footer")
+                .w(440.0)
+                .px(4.0)
+                .center_y()
+                .justify_between()
+                .child(
+                    text("Updates automatically once enabled in System Settings")
+                        .font(ty::LABEL)
+                        .color(p.ink_tertiary),
                 )
                 .child(
                     row()
                         .key("setup-skip")
                         .role("button")
-                        .label("Continue without permission")
+                        .label("Skip for now")
                         .px(10.0)
-                        .py(4.0)
-                        .radius(rad::ROW)
+                        .py(5.0)
+                        .radius(rad::CONTROL)
                         .continuous_corners()
                         .hover(p.hover)
                         .press(p.press)
@@ -361,8 +458,8 @@ fn setup_view(s: &HostState, p: Palette) -> El {
                         })
                         .child(
                             text("Not now")
-                                .font(ty::LABEL)
-                                .color(p.ink_tertiary),
+                                .font(ty::CONTROL)
+                                .color(p.ink_secondary),
                         ),
                 ),
         )
