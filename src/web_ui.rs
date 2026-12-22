@@ -3,8 +3,8 @@
 //! Zero sidebar, zero footer, zero built-in apps.
 //! Full-bleed app canvas + refined ⌘K Command Palette + quiet floating activity pill.
 //! Also supports total re-skinning via:
-//!   - ~/.local/state/world/theme.css   (appended to /sdk/world.css)
-//!   - ~/.local/state/world/shell.html  (replaces the entire shell if present)
+//!   - ~/.world/theme.css   (appended to /sdk/world.css)
+//!   - ~/.world/shell.html  (replaces the entire shell if present)
 //! Supports ?app=<id> so each native macOS window in World.app hosts one dedicated app.
 
 pub fn render_surface_host_html() -> String {
@@ -726,7 +726,7 @@ const SHELL_HTML: &str = r##"<!doctype html>
         title: 'Customize global theme.css…',
         sub: 'Skin every World app from one CSS file',
         kbd: 'CSS',
-        run: () => sendAsk('Edit ~/.local/state/world/theme.css to customize the global World theme: ' + (q || 'ask me what vibe I want'), { kind: 'theme' }),
+        run: () => sendAsk('Edit ~/.world/config.js (or ~/.world/theme.css) to customize the global World theme: ' + (q || 'ask me what vibe I want'), { kind: 'theme' }),
       },
       {
         title: 'Build a new app…',

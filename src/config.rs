@@ -1,4 +1,4 @@
-//! Rex-style host & local server configuration (~/.config/world/hosts.json).
+//! Unified World home directory (~/.world/, override with WORLD_HOME) & host configuration.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -21,25 +21,37 @@ pub struct HostEntry {
     pub tailscale_dns: Option<String>,
 }
 
-pub fn config_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("world");
+/// Unified World root directory: `~/.world/` (override with `WORLD_HOME`).
+pub fn world_dir() -> PathBuf {
+    if let Some(custom) = std::env::var_os("WORLD_HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(custom);
     }
-    home_dir().join(".config").join("world")
+    home_dir().join(".world")
+}
+
+/// Legacy aliases kept so existing callers all resolve to `~/.world/`.
+pub fn config_dir() -> PathBuf {
+    world_dir()
 }
 
 pub fn state_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("world");
-    }
-    home_dir().join(".local").join("state").join("world")
+    world_dir()
 }
 
 pub fn runtime_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("world");
-    }
-    state_dir().join("run")
+    world_dir().join("run")
+}
+
+pub fn user_config_path() -> PathBuf {
+    world_dir().join("config.js")
+}
+
+pub fn settings_path() -> PathBuf {
+    world_dir().join("settings.json")
+}
+
+pub fn browser_extension_dir() -> PathBuf {
+    world_dir().join("browser-extension")
 }
 
 pub fn default_socket_path() -> PathBuf {

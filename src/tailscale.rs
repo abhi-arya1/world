@@ -2,7 +2,7 @@
 //!
 //! Supports three Rex-aligned remote modes:
 //! 1. **Dedicated `world-<device>` node** (when `tailscaled` binary is available, e.g. Linux / Homebrew macOS):
-//!    Spawns a private userspace `tailscaled --tun=userspace-networking` inside `~/.local/state/world/tsnet/`
+//!    Spawns a private userspace `tailscaled --tun=userspace-networking` inside `~/.world/tsnet-node/`
 //!    so this server joins your tailnet as `world-<devicename>.<tailnet>.ts.net` and serves over HTTPS/HTTP.
 //! 2. **Tailscale Serve (`--tailscale-serve`)** using the machine's existing `tailscale` CLI (no separate tsnet login!):
 //!    Exposes the server via `tailscale serve` on your existing Tailscale node (`https://<device>.<tailnet>.ts.net`)

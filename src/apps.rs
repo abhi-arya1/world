@@ -1,6 +1,6 @@
 //! World Apps, State, Asks, and Webhooks — the core primitives for agent-built local software.
 //!
-//! Directory layout under `~/.local/state/world/` (override with `WORLD_HOME`):
+//! Directory layout under `~/.world/` (override with `WORLD_HOME`):
 //!   apps/<id>/
 //!     manifest.json   — { id, title, icon?, order?, description?, style? }
 //!     index.html      — plain HTML/CSS/JS (auto-injected with world.css + window.world)
@@ -52,7 +52,7 @@ pub fn theme_css_path() -> PathBuf {
     world_home_dir().join("theme.css")
 }
 
-/// Optional custom shell HTML (`~/.local/state/world/shell.html`).
+/// Optional custom shell HTML (`~/.world/shell.html`).
 /// If present, `/` serves this file instead of the built-in shell for total re-skinning.
 pub fn custom_shell_path() -> PathBuf {
     world_home_dir().join("shell.html")

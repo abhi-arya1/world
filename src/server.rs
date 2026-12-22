@@ -2790,7 +2790,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
     eprintln!("world server v{} listening:", env!("CARGO_PKG_VERSION"));
     eprintln!("  local:     unix://{}", sock_path.display());
     if bridge_listener.is_some() {
-        eprintln!("  bridge:    http://127.0.0.1:{bridge_port} (mods + HUD, token in ~/.local/state/world/bridge.token)");
+        eprintln!("  bridge:    http://127.0.0.1:{bridge_port} (mods + HUD, token in ~/.world/bridge.token)");
     }
     if let Some(ref mode) = ts_mode_label {
         if let Some(ref me) = ts_self {

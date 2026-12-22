@@ -6,7 +6,7 @@
 //! - **Zero GitHub API rate limits**: resolves the latest release tag via an unthrottled HEAD redirect
 //!   on `https://github.com/abhi-arya1/world/releases/latest` (`Location: .../releases/tag/vX.Y.Z`).
 //! - **Sub-millisecond hot path on normal commands**:
-//!   - Reads a tiny local cache file (`~/.local/state/world/update-check.json`, < 120 bytes) synchronously
+//!   - Reads a tiny local cache file (`~/.world/update-check.json`, < 120 bytes) synchronously
 //!     in < 0.2 ms. If a newer version is already known, prints a one-line notice to stderr (TTY only,
 //!     never in `--json`, `mcp`, or `server run`).
 //!   - If the cache is missing or older than the TTL (default 6 hours), spawns a detached, quiet

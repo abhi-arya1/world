@@ -1,5 +1,5 @@
 //! Personal Mod Runtime: named, git-friendly, reversible customizations stored in
-//! ~/.config/world/mods/<id>/ (or $WORLD_MODS_DIR).
+//! ~/.world/mods/<id>/ (or $WORLD_MODS_DIR).
 //!
 //! Each mod directory contains:
 //!   - mod.json        Manifest (id, name, enabled, surface, match rules, command)
@@ -235,7 +235,7 @@ pub fn init_mod(
             std::fs::write(
                 &script,
                 format!(
-                    "#!/usr/bin/env bash\n# World Event Mod: {display_name}\n# Event JSON arrives on stdin and in $WORLD_EVENT_JSON ($WORLD_EVENT_KIND)\nset -euo pipefail\nmkdir -p \"${{XDG_STATE_HOME:-$HOME/.local/state}}/world\"\necho \"[$(date -Iseconds)] $WORLD_EVENT_KIND: $WORLD_EVENT_JSON\" >> \"${{XDG_STATE_HOME:-$HOME/.local/state}}/world/mod-{id}.log\"\n"
+                    "#!/usr/bin/env bash\n# World Event Mod: {display_name}\n# Event JSON arrives on stdin and in $WORLD_EVENT_JSON ($WORLD_EVENT_KIND)\nset -euo pipefail\nmkdir -p \"${{WORLD_HOME:-$HOME/.world}}\"\necho \"[$(date -Iseconds)] $WORLD_EVENT_KIND: $WORLD_EVENT_JSON\" >> \"${{WORLD_HOME:-$HOME/.world}}/mod-{id}.log\"\n"
                 ),
             )?;
             #[cfg(unix)]

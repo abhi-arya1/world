@@ -106,8 +106,7 @@ pub fn capture_screen_crop(x: f32, y: f32, frame: Option<(f32, f32, f32, f32)>) 
         ((x - 180.0).max(0.0), (y - 120.0).max(0.0), 360.0, 240.0)
     };
 
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let dir = PathBuf::from(home).join(".local/state/world/captures/screens");
+    let dir = crate::settings::world_home_dir().join("captures/screens");
     let _ = std::fs::create_dir_all(&dir);
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -1,5 +1,5 @@
 //! Persistent World.app preferences (appearance, color theme, shortcuts, Tailscale).
-//! Stored at `~/.local/state/world/settings.json`.
+//! Stored at `~/.world/settings.json` (override root with `WORLD_HOME`).
 
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
@@ -136,9 +136,19 @@ impl Default for AppSettings {
     }
 }
 
-pub fn settings_path() -> PathBuf {
+pub fn world_home_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("WORLD_HOME") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".local/state/world/settings.json")
+    PathBuf::from(home).join(".world")
+}
+
+pub fn settings_path() -> PathBuf {
+    world_home_dir().join("settings.json")
 }
 
 impl AppSettings {

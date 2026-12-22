@@ -557,7 +557,7 @@ fn shortcuts_pane(s: &HostState, p: Palette) -> El {
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .gap(2.0)
-                                .child(text("~/.config/world/init.js").font(ty::MONO).color(p.ink))
+                                .child(text("~/.world/config.js").font(ty::MONO).color(p.ink))
                                 .child(text(cfg_status).font(ty::LABEL).color(
                                     if s.user_overlay.error.is_some() { p.danger } else { p.ink_tertiary },
                                 )),

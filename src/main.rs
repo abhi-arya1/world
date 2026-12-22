@@ -524,7 +524,7 @@ enum Command {
         url_only: bool,
     },
 
-    /// Manage live, forkable HTML apps in ~/.local/state/world/apps/
+    /// Manage live, forkable Spaces (apps) in ~/.world/apps/
     Apps {
         #[command(subcommand)]
         cmd: Option<AppsCmd>,
@@ -587,6 +587,32 @@ enum Command {
         #[arg(long, default_value_t = 15000)]
         timeout_ms: u64,
     },
+
+    /// Inspect or edit World's unified ~/.world/ configuration (config.js & settings.json)
+    Config {
+        #[command(subcommand)]
+        cmd: Option<ConfigCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// Print paths for ~/.world/, config.js, settings.json, apps/, mods/, captures/
+    Path,
+    /// Show current ~/.world/config.js and ~/.world/settings.json
+    Show,
+    /// Ensure ~/.world/config.js exists with a clean starter template
+    Init,
+    /// Set World.app color theme (default, nord, solarized, everforest, dracula, monochrome) and/or appearance (system, dark, light)
+    Theme {
+        /// Theme name: default | nord | solarized | everforest | dracula | monochrome
+        theme: Option<String>,
+        /// Appearance mode: system | dark | light
+        #[arg(short, long)]
+        mode: Option<String>,
+    },
+    /// Open ~/.world/config.js in the system default editor
+    Open,
 }
 
 #[derive(Subcommand)]
@@ -681,7 +707,7 @@ enum EventsCmd {
 
 #[derive(Subcommand)]
 enum ModCmd {
-    /// List installed mods in ~/.config/world/mods
+    /// List installed mods in ~/.world/mods
     List,
     /// Scaffold a new mod (browser, event, or hud)
     Init {
@@ -711,7 +737,7 @@ enum ModCmd {
     Remove { id: String },
     /// Export the unpacked Chrome/Arc/Brave Manifest V3 browser extension
     ExportExtension {
-        /// Destination directory (defaults to ~/.local/share/world/browser-extension)
+        /// Destination directory (defaults to ~/.world/browser-extension)
         #[arg(short, long)]
         out: Option<PathBuf>,
         /// Local bridge port (default 47832)
@@ -1332,6 +1358,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         Command::BrowserFetch { url, method, body, headers, host_match, timeout_ms } => {
             handle_browser_fetch(url, method, body, headers, host_match, timeout_ms, cli.server.as_deref(), timeout, autostart, cli.json).await
         }
+        Command::Config { cmd } => handle_config(cmd, cli.json),
         Command::Status => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let st = c.status().await?;
@@ -2561,17 +2588,7 @@ async fn handle_mod(
 ) -> Result<()> {
     match cmd {
         ModCmd::ExportExtension { out, port } => {
-            let dest = out.unwrap_or_else(|| {
-                let base = std::env::var_os("XDG_DATA_HOME")
-                    .filter(|v| !v.is_empty())
-                    .map(PathBuf::from)
-                    .unwrap_or_else(|| {
-                        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
-                            .join(".local")
-                            .join("share")
-                    });
-                base.join("world").join("browser-extension")
-            });
+            let dest = out.unwrap_or_else(config::browser_extension_dir);
             let path = mods::export_browser_extension(&dest, port)?;
             let token = config::load_or_create_bridge_token()?;
             if json_mode {
@@ -3107,6 +3124,163 @@ async fn handle_browser_fetch(
     } else {
         let err = resp.get("error").and_then(|v| v.as_str()).unwrap_or("browser fetch failed");
         anyhow::bail!("{err}");
+    }
+    Ok(())
+}
+
+const STARTER_CONFIG_JS: &str = r#"// World configuration (~/.world/config.js)
+// Edit directly or ask your agent to customize keybinds, theme, or custom ⌘K commands.
+// Reload live from World.app → Settings → Shortcuts → Reload.
+
+const world = require("@world/config");
+
+// Optional: override theme ("default" | "nord" | "solarized" | "everforest" | "dracula" | "monochrome")
+// and appearance ("system" | "dark" | "light"):
+// world.theme("default", "system");
+
+// Override any shortcut ("cmd+k", "cmd+\\", "cmd+shift+o", "cmd+,", "ctrl+space", etc.)
+world.keybinds({
+  "palette.global": "cmd+shift+k",
+  "palette.summon": "cmd+shift+\\",
+  "palette.local": "cmd+k",
+  "sidebar.toggle": "cmd+\\",
+  "space.popout": "cmd+shift+o",
+  "settings.open": "cmd+,",
+});
+
+// Register custom commands in ⌘K:
+//   actions: "open_app:<id>" | "ask:<prompt>" | "open_url:<url>" | "reload"
+// world.command("daily-brief", "Daily Brief", "ask:Summarize my open triage items and calendar");
+"#;
+
+fn handle_config(cmd: Option<ConfigCmd>, json_mode: bool) -> Result<()> {
+    let root = config::world_dir();
+    let cfg_js = config::user_config_path();
+    let settings_json = config::settings_path();
+
+    match cmd.unwrap_or(ConfigCmd::Show) {
+        ConfigCmd::Path => {
+            let payload = serde_json::json!({
+                "world_home": root.display().to_string(),
+                "config_js": cfg_js.display().to_string(),
+                "settings_json": settings_json.display().to_string(),
+                "hosts_json": config::hosts_path().display().to_string(),
+                "apps_dir": apps::apps_dir().display().to_string(),
+                "state_dir": apps::state_dir().display().to_string(),
+                "mods_dir": mods::mods_dir().display().to_string(),
+                "captures_dir": root.join("captures").display().to_string(),
+                "browser_extension_dir": config::browser_extension_dir().display().to_string(),
+                "runtime_dir": config::runtime_dir().display().to_string(),
+            });
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&payload)?);
+            } else {
+                ui::heading("World Paths (~/.world/)");
+                for (k, v) in payload.as_object().unwrap() {
+                    ui::kv(k, v.as_str().unwrap_or(""));
+                }
+            }
+        }
+        ConfigCmd::Init => {
+            std::fs::create_dir_all(&root)?;
+            let created = if !cfg_js.exists() {
+                std::fs::write(&cfg_js, STARTER_CONFIG_JS)?;
+                true
+            } else {
+                false
+            };
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "created": created,
+                    "path": cfg_js.display().to_string(),
+                }))?);
+            } else if created {
+                ui::ok_line(&format!("created {}", cfg_js.display()));
+            } else {
+                ui::ok_line(&format!("already exists: {}", cfg_js.display()));
+            }
+        }
+        ConfigCmd::Show => {
+            let cfg_src = std::fs::read_to_string(&cfg_js).ok();
+            let settings_val: Option<serde_json::Value> = std::fs::read_to_string(&settings_json)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok());
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "world_home": root.display().to_string(),
+                    "config_js_path": cfg_js.display().to_string(),
+                    "config_js": cfg_src,
+                    "settings_json_path": settings_json.display().to_string(),
+                    "settings": settings_val,
+                }))?);
+            } else {
+                ui::heading("World Configuration");
+                ui::kv("home", &root.display().to_string());
+                ui::kv("config.js", &cfg_js.display().to_string());
+                ui::kv("settings.json", &settings_json.display().to_string());
+                if let Some(val) = settings_val {
+                    println!("\n# settings.json\n{}", serde_json::to_string_pretty(&val)?);
+                }
+                if let Some(src) = cfg_src {
+                    println!("\n# config.js\n{src}");
+                } else {
+                    println!("\n(config.js not yet created — run 'world config init')");
+                }
+            }
+        }
+        ConfigCmd::Theme { theme, mode } => {
+            std::fs::create_dir_all(&root)?;
+            let mut val: serde_json::Value = std::fs::read_to_string(&settings_json)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_else(|| serde_json::json!({}));
+            let obj = val.as_object_mut().context("settings.json must be a JSON object")?;
+            if let Some(t) = theme {
+                let canonical = match t.trim().to_lowercase().as_str() {
+                    "default" | "obsidian" => "Obsidian",
+                    "nord" | "abyssal" => "Abyssal",
+                    "solarized" | "amber" => "Amber",
+                    "everforest" | "emerald" => "Emerald",
+                    "dracula" | "dusk" => "Dusk",
+                    "monochrome" | "paper" => "Paper",
+                    other => anyhow::bail!(
+                        "unknown theme '{other}' (expected: default, nord, solarized, everforest, dracula, monochrome)"
+                    ),
+                };
+                obj.insert("theme".to_string(), serde_json::Value::String(canonical.to_string()));
+            }
+            if let Some(m) = mode {
+                let canonical = match m.trim().to_lowercase().as_str() {
+                    "system" => "System",
+                    "dark" => "Dark",
+                    "light" => "Light",
+                    other => anyhow::bail!("unknown mode '{other}' (expected: system, dark, light)"),
+                };
+                obj.insert("appearance".to_string(), serde_json::Value::String(canonical.to_string()));
+            }
+            std::fs::write(&settings_json, serde_json::to_string_pretty(&val)?)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "path": settings_json.display().to_string(),
+                    "settings": val,
+                }))?);
+            } else {
+                ui::ok_line(&format!("updated {}", settings_json.display()));
+            }
+        }
+        ConfigCmd::Open => {
+            if !cfg_js.exists() {
+                std::fs::create_dir_all(&root)?;
+                std::fs::write(&cfg_js, STARTER_CONFIG_JS)?;
+            }
+            #[cfg(target_os = "macos")]
+            let _ = std::process::Command::new("open").arg(&cfg_js).spawn();
+            #[cfg(not(target_os = "macos"))]
+            let _ = std::process::Command::new("xdg-open").arg(&cfg_js).spawn();
+            ui::ok_line(&format!("opened {}", cfg_js.display()));
+        }
     }
     Ok(())
 }

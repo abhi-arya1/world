@@ -146,8 +146,7 @@ pub fn find_world_binary() -> Option<PathBuf> {
 }
 
 pub fn apps_root_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".local/state/world/apps")
+    crate::settings::world_home_dir().join("apps")
 }
 
 pub fn fetch_snapshot() -> DaemonSnapshot {

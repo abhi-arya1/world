@@ -1,6 +1,6 @@
 //! Malleable user configuration & scripting layer for World.app.
 //!
-//! Lives at `~/.config/world/init.js` (created with a clean starter template if missing).
+//! Lives at `~/.world/config.js` (created with a clean starter template if missing).
 //! Executed via Rune's embedded `rune-psychoscript` VM — zero extra runtime dependencies,
 //! sandboxed, instant reload, and directly readable/editable by both humans and AI agents.
 
@@ -42,19 +42,22 @@ pub struct UserScriptOverlay {
 }
 
 pub fn config_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    PathBuf::from(home).join(".config/world")
+    crate::settings::world_home_dir()
 }
 
 pub fn init_script_path() -> PathBuf {
-    config_dir().join("init.js")
+    config_dir().join("config.js")
 }
 
-const STARTER_INIT_JS: &str = r#"// World.app user configuration (~/.config/world/init.js)
+const STARTER_CONFIG_JS: &str = r#"// World configuration (~/.world/config.js)
 // Edit directly or ask your agent to customize keybinds, theme, or custom ⌘K commands.
-// Reload live from Settings → Shortcuts → Reload init.js.
+// Reload live from Settings → Shortcuts → Reload config.js.
 
 const world = require("@world/config");
+
+// Optional: override theme ("default" | "nord" | "solarized" | "everforest" | "dracula" | "monochrome")
+// and appearance ("system" | "dark" | "light"):
+// world.theme("default", "system");
 
 // Override any shortcut ("cmd+k", "cmd+\", "cmd+shift+o", "cmd+,", "ctrl+space", etc.)
 world.keybinds({
@@ -71,19 +74,19 @@ world.keybinds({
 // world.command("daily-brief", "Daily Brief", "ask:Summarize my open triage items and calendar");
 "#;
 
-/// Ensure `~/.config/world/init.js` exists so users and agents always have an obvious file to edit.
+/// Ensure `~/.world/config.js` exists so users and agents always have an obvious file to edit.
 pub fn ensure_starter_script() -> PathBuf {
     let path = init_script_path();
     if !path.exists() {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let _ = std::fs::write(&path, STARTER_INIT_JS);
+        let _ = std::fs::write(&path, STARTER_CONFIG_JS);
     }
     path
 }
 
-/// Evaluate `~/.config/world/init.js` using the embedded psychoscript runtime.
+/// Evaluate `~/.world/config.js` using the embedded psychoscript runtime.
 pub fn load_user_script() -> UserScriptOverlay {
     let path = ensure_starter_script();
     let Ok(src) = std::fs::read_to_string(&path) else {
@@ -150,7 +153,7 @@ pub fn load_user_script() -> UserScriptOverlay {
             };
             let subtitle = match Data::from_val(ctx, args.get(3)) {
                 Data::String(s) if !s.trim().is_empty() => s,
-                _ => "Custom · init.js".to_string(),
+                _ => "Custom · config.js".to_string(),
             };
             if !id.is_empty() && !title.is_empty() {
                 if let Ok(mut o) = ov_cmd.lock() {
@@ -202,16 +205,12 @@ pub fn load_user_script() -> UserScriptOverlay {
         Ok(())
     });
 
-    let _ = src;
-    let dir = config_dir();
-    let Ok(sources) = Sources::from_dir(&dir) else {
-        return overlay.lock().map(|o| o.clone()).unwrap_or_default();
-    };
+    let sources = Sources::single(src);
     let _script = Script::with_options("world-user-config", sources, opts);
     overlay.lock().map(|o| o.clone()).unwrap_or_default()
 }
 
-/// Apply `init.js` overrides on top of `AppSettings`.
+/// Apply `config.js` overrides on top of `AppSettings`.
 pub fn apply_overlay(settings: &mut AppSettings, overlay: &UserScriptOverlay) {
     if let Some(a) = overlay.appearance {
         settings.appearance = a;
