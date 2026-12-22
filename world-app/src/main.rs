@@ -106,7 +106,7 @@ fn world_script_options(app_id: String) -> ScriptOptions {
 
             let set_state = ctx.async_fn("setState", move |ctx, args, done| {
                 let payload = data_to_json(&Data::from_val(ctx, args.get(0)));
-                let body = serde_json::json!({ "state": payload }).to_string();
+                let body = payload.to_string();
                 let path = format!("/state/{app_id_set}");
                 std::thread::spawn(move || {
                     let ok = daemon::http_post_json(&path, &body).is_some();
