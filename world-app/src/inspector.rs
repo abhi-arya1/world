@@ -2,6 +2,20 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[derive(Clone, Debug)]
+pub enum InspectEvent {
+    /// User is holding ⌥⇧ and hovering over an element — highlight its bounding box.
+    Hover {
+        frame: Option<(f32, f32, f32, f32)>,
+        #[allow(dead_code)]
+        label: String,
+    },
+    /// User released ⌥⇧ without clicking — hide the hover highlight.
+    Clear,
+    /// User clicked while holding ⌥⇧ — lock onto the element and open the Ask pill.
+    Select(InspectTarget),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct InspectTarget {
     pub app_name: String,
@@ -184,18 +198,18 @@ pub struct GlobalInspector {
 }
 
 impl GlobalInspector {
-    pub fn start<F>(on_pick: F) -> Self
+    pub fn start<F>(on_event: F) -> Self
     where
-        F: Fn(InspectTarget) + Send + Sync + 'static,
+        F: Fn(InspectEvent) + Send + Sync + 'static,
     {
         let enabled = Arc::new(AtomicBool::new(true));
         #[cfg(target_os = "macos")]
         {
-            macos::spawn_event_tap(enabled.clone(), Arc::new(on_pick));
+            macos::spawn_event_tap(enabled.clone(), Arc::new(on_event));
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = on_pick;
+            let _ = on_event;
         }
         Self { enabled }
     }
@@ -212,11 +226,12 @@ impl GlobalInspector {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use super::{capture_screen_crop, InspectTarget};
+    use super::{capture_screen_crop, InspectEvent, InspectTarget};
     use std::ffi::{c_char, c_void, CStr};
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
 
     type CFTypeRef = *const c_void;
     type CFStringRef = *const c_void;
@@ -247,6 +262,8 @@ mod macos {
     const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
     const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
     const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    const K_CG_EVENT_MOUSE_MOVED: u32 = 5;
+    const K_CG_EVENT_FLAGS_CHANGED: u32 = 12;
     const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFFFFFE;
     const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFFFFFF;
     const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x00020000;
@@ -330,8 +347,10 @@ mod macos {
 
     struct TapContext {
         enabled: Arc<AtomicBool>,
-        on_pick: Arc<dyn Fn(InspectTarget) + Send + Sync + 'static>,
+        on_event: Arc<dyn Fn(InspectEvent) + Send + Sync + 'static>,
         tap_port: std::sync::atomic::AtomicPtr<c_void>,
+        hovering: AtomicBool,
+        last_hover_at: Mutex<Instant>,
     }
 
     extern "C" fn tap_callback(
@@ -355,7 +374,7 @@ mod macos {
             return event;
         }
 
-        if event_type != K_CG_EVENT_LEFT_MOUSE_DOWN || !ctx.enabled.load(Ordering::Relaxed) {
+        if !ctx.enabled.load(Ordering::Relaxed) {
             return event;
         }
 
@@ -363,16 +382,58 @@ mod macos {
         let has_alt = (flags & K_CG_EVENT_FLAG_MASK_ALTERNATE) != 0;
         let has_shift = (flags & K_CG_EVENT_FLAG_MASK_SHIFT) != 0;
         let has_cmd_or_ctrl = (flags & (K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_CONTROL)) != 0;
+        let chord_held = has_alt && has_shift && !has_cmd_or_ctrl;
 
-        if has_alt && has_shift && !has_cmd_or_ctrl {
+        if event_type == K_CG_EVENT_LEFT_MOUSE_DOWN && chord_held {
             let loc = unsafe { CGEventGetLocation(event) };
-            let on_pick = ctx.on_pick.clone();
+            ctx.hovering.store(false, Ordering::Relaxed);
+            let on_event = ctx.on_event.clone();
             std::thread::spawn(move || {
                 let target = inspect_at_point(loc.x as f32, loc.y as f32);
-                on_pick(target);
+                on_event(InspectEvent::Select(target));
             });
             // Swallow the ⌥+⇧+Click so it doesn't trigger an unintended action in the target app
             return ptr::null_mut();
+        }
+
+        if event_type == K_CG_EVENT_FLAGS_CHANGED {
+            if chord_held {
+                let loc = unsafe { CGEventGetLocation(event) };
+                ctx.hovering.store(true, Ordering::Relaxed);
+                let on_event = ctx.on_event.clone();
+                std::thread::spawn(move || {
+                    let (frame, label) = quick_hit_test(loc.x as f32, loc.y as f32);
+                    on_event(InspectEvent::Hover { frame, label });
+                });
+            } else if ctx.hovering.swap(false, Ordering::Relaxed) {
+                (ctx.on_event)(InspectEvent::Clear);
+            }
+            return event;
+        }
+
+        if event_type == K_CG_EVENT_MOUSE_MOVED && chord_held {
+            let should_sample = ctx
+                .last_hover_at
+                .lock()
+                .map(|mut last| {
+                    if last.elapsed() >= Duration::from_millis(38) {
+                        *last = Instant::now();
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if should_sample {
+                ctx.hovering.store(true, Ordering::Relaxed);
+                let loc = unsafe { CGEventGetLocation(event) };
+                let on_event = ctx.on_event.clone();
+                std::thread::spawn(move || {
+                    let (frame, label) = quick_hit_test(loc.x as f32, loc.y as f32);
+                    on_event(InspectEvent::Hover { frame, label });
+                });
+            }
+            return event;
         }
 
         event
@@ -395,14 +456,18 @@ mod macos {
 
     pub fn spawn_event_tap(
         enabled: Arc<AtomicBool>,
-        on_pick: Arc<dyn Fn(InspectTarget) + Send + Sync + 'static>,
+        on_event: Arc<dyn Fn(InspectEvent) + Send + Sync + 'static>,
     ) {
         std::thread::spawn(move || unsafe {
-            let mask: u64 = 1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN;
+            let mask: u64 = (1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN)
+                | (1u64 << K_CG_EVENT_MOUSE_MOVED)
+                | (1u64 << K_CG_EVENT_FLAGS_CHANGED);
             let ctx = Box::new(TapContext {
                 enabled,
-                on_pick,
+                on_event,
                 tap_port: std::sync::atomic::AtomicPtr::new(ptr::null_mut()),
+                hovering: AtomicBool::new(false),
+                last_hover_at: Mutex::new(Instant::now() - Duration::from_secs(1)),
             });
             let ctx_ptr = Box::into_raw(ctx);
 
@@ -514,6 +579,40 @@ mod macos {
                 return None;
             }
             Some((pt.x as f32, pt.y as f32, sz.width as f32, sz.height as f32))
+        }
+    }
+
+    /// Fast AX hit-test for live ⌥⇧ hover targeting (no screenshot capture).
+    fn quick_hit_test(x: f32, y: f32) -> (Option<(f32, f32, f32, f32)>, String) {
+        unsafe {
+            let sys = AXUIElementCreateSystemWide();
+            if sys.is_null() {
+                return (None, String::new());
+            }
+            let mut hit: AXUIElementRef = ptr::null_mut();
+            let err = AXUIElementCopyElementAtPosition(sys, x, y, &mut hit);
+            CFRelease(sys);
+            if err != K_AX_ERROR_SUCCESS || hit.is_null() {
+                return (None, String::new());
+            }
+            let frame = ax_frame(hit);
+            let role = ax_string(hit, "AXRole");
+            let role_clean = role.trim_start_matches("AX").to_string();
+            let title = ax_string(hit, "AXTitle");
+            let desc = ax_string(hit, "AXDescription");
+            CFRelease(hit);
+            let primary = if !title.is_empty() { title } else { desc };
+            let label = match (role_clean.is_empty(), primary.is_empty()) {
+                (false, false) => format!(
+                    "{} · {}",
+                    role_clean,
+                    primary.chars().take(32).collect::<String>()
+                ),
+                (false, true) => role_clean,
+                (true, false) => primary.chars().take(32).collect(),
+                (true, true) => String::new(),
+            };
+            (frame, label)
         }
     }
 

@@ -144,11 +144,11 @@ pub static KEYBOARD: Icon = Icon {
     body: r#"<rect x="2.5" y="5.5" width="19" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M7.5 14.5h9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>"#,
 };
 
-/// Tailscale 3x3 dot mesh mark.
+/// Tailscale 3x3 dot mesh mark — bold, unmistakable silhouette.
 pub static TAILSCALE: Icon = Icon {
     name: "world-tailscale",
     view: 24.0,
-    body: r#"<circle cx="6.5" cy="6.5" r="1.5" fill="currentColor" opacity="0.35"/><circle cx="12" cy="6.5" r="1.5" fill="currentColor" opacity="0.35"/><circle cx="17.5" cy="6.5" r="1.5" fill="currentColor" opacity="0.35"/><circle cx="6.5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="17.5" cy="12" r="1.5" fill="currentColor"/><circle cx="6.5" cy="17.5" r="1.5" fill="currentColor" opacity="0.35"/><circle cx="12" cy="17.5" r="1.5" fill="currentColor"/><circle cx="17.5" cy="17.5" r="1.5" fill="currentColor" opacity="0.35"/>"#,
+    body: r#"<circle cx="5.2" cy="5.2" r="2.35" fill="currentColor" opacity="0.32"/><circle cx="12" cy="5.2" r="2.35" fill="currentColor" opacity="0.32"/><circle cx="18.8" cy="5.2" r="2.35" fill="currentColor" opacity="0.32"/><circle cx="5.2" cy="12" r="2.35" fill="currentColor"/><circle cx="12" cy="12" r="2.35" fill="currentColor"/><circle cx="18.8" cy="12" r="2.35" fill="currentColor"/><circle cx="5.2" cy="18.8" r="2.35" fill="currentColor" opacity="0.32"/><circle cx="12" cy="18.8" r="2.35" fill="currentColor"/><circle cx="18.8" cy="18.8" r="2.35" fill="currentColor" opacity="0.32"/>"#,
 };
 
 /// Server / Daemon mark.

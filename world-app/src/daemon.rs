@@ -65,9 +65,22 @@ impl DaemonSupervisor {
         sup
     }
 
+    pub fn start(&self, tailscale: bool) {
+        if http_get("/me").is_some() {
+            return;
+        }
+        self.spawn_child(tailscale);
+    }
+
     pub fn restart(&self, tailscale: bool) {
         self.stop();
-        std::thread::sleep(Duration::from_millis(250));
+        // Wait up to 2s for the old bridge socket to release before spawning
+        for _ in 0..20 {
+            if http_get("/me").is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
         self.spawn_child(tailscale);
     }
 
@@ -80,6 +93,7 @@ impl DaemonSupervisor {
         }
         // Also stop any detached daemon listening on the local bridge
         let _ = Command::new("pkill").args(["-f", "world server run"]).status();
+        std::thread::sleep(Duration::from_millis(150));
     }
 
     fn spawn_child(&self, tailscale: bool) {

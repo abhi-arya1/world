@@ -95,6 +95,12 @@ impl Palette {
                     p.surface = Color::srgb(0x18_23_1d);
                     p.glass_frost = Color::srgb(0x13_1c_17).alpha(0.80);
                 }
+                ThemePreset::Dusk => {
+                    p.bg_deep = Color::srgb(0x12_0e_17);
+                    p.canvas = Color::srgb(0x18_13_20);
+                    p.surface = Color::srgb(0x21_1a_2c);
+                    p.glass_frost = Color::srgb(0x19_13_22).alpha(0.80);
+                }
                 ThemePreset::Paper => {
                     p.bg_deep = Color::srgb(0x14_14_15);
                     p.canvas = Color::srgb(0x1a_1a_1c);
@@ -118,6 +124,11 @@ impl Palette {
                 ThemePreset::Emerald => {
                     p.bg_deep = Color::srgb(0xed_f3_ef);
                     p.canvas = Color::srgb(0xf7_fb_f8);
+                    p.surface = Color::WHITE;
+                }
+                ThemePreset::Dusk => {
+                    p.bg_deep = Color::srgb(0xf2_ee_f7);
+                    p.canvas = Color::srgb(0xf9_f6_fc);
                     p.surface = Color::WHITE;
                 }
                 ThemePreset::Paper => {
@@ -212,9 +223,10 @@ pub mod rad {
     pub const PILL: f32 = 999.0;
 }
 
-/// Calm, crisp presence transition (opacity + subtle scale).
+/// Clean opacity-only transition (no scale wobble or morphing artifacts).
+#[allow(dead_code)]
 pub fn calm_transition() -> Transition {
-    Transition::opacity().combined(Transition::scale(0.98))
+    Transition::opacity()
 }
 
 /// Native floating Liquid Glass panel with overhead top-lit 0.5pt rim.
@@ -281,7 +293,7 @@ pub fn raised_panel(p: Palette, key: &'static str, content: El) -> El {
 
 /// Unified keyboard shortcut badge — combines modifier icons and key label
 /// inside a single continuous capsule instead of fragmented separate boxes.
-pub fn shortcut_badge(p: Palette, icons_list: &[&'static Icon], label: Option<&'static str>) -> El {
+pub fn shortcut_badge(p: Palette, icons_list: &[&'static Icon], label: Option<&str>) -> El {
     let mut r = row()
         .h(20.0)
         .min_w(20.0)
@@ -301,7 +313,7 @@ pub fn shortcut_badge(p: Palette, icons_list: &[&'static Icon], label: Option<&'
         r = r.child(icon(*ic, 10.5).color(p.ink_secondary));
     }
     if let Some(txt) = label {
-        r = r.child(text(txt).font(ty::MONO).color(p.ink_secondary));
+        r = r.child(text(txt.to_string()).font(ty::MONO).color(p.ink_secondary));
     }
     r
 }

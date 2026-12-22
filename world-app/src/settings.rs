@@ -43,6 +43,7 @@ pub enum ThemePreset {
     Abyssal,
     Amber,
     Emerald,
+    Dusk,
     Paper,
 }
 
@@ -58,26 +59,29 @@ impl ThemePreset {
         Self::Abyssal,
         Self::Amber,
         Self::Emerald,
+        Self::Dusk,
         Self::Paper,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Obsidian => "Obsidian",
-            Self::Abyssal => "Abyssal",
-            Self::Amber => "Cathode Amber",
-            Self::Emerald => "Verdant",
-            Self::Paper => "Graphite",
+            Self::Obsidian => "Default",
+            Self::Abyssal => "Nord",
+            Self::Amber => "Solarized",
+            Self::Emerald => "Everforest",
+            Self::Dusk => "Dracula",
+            Self::Paper => "Monochrome",
         }
     }
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::Obsidian => "Neutral studio ink & sapphire",
-            Self::Abyssal => "Deep ocean slate & cyan",
-            Self::Amber => "Warm charcoal & phosphor amber",
-            Self::Emerald => "Forest graphite & jade",
-            Self::Paper => "Monochrome Braun & tungsten",
+            Self::Obsidian => "Clean neutral with blue accent",
+            Self::Abyssal => "Cool slate & arctic blue",
+            Self::Amber => "Warm charcoal & soft amber",
+            Self::Emerald => "Muted forest & sage green",
+            Self::Dusk => "Deep purple & violet accent",
+            Self::Paper => "High-contrast neutral grayscale",
         }
     }
 
@@ -85,8 +89,9 @@ impl ThemePreset {
         match self {
             Self::Obsidian => 252.0,
             Self::Abyssal => 218.0,
-            Self::Amber => 68.0,
+            Self::Amber => 64.0,
             Self::Emerald => 154.0,
+            Self::Dusk => 305.0,
             Self::Paper => 250.0,
         }
     }
@@ -107,6 +112,8 @@ pub struct AppSettings {
     pub sidebar_collapsed: bool,
     pub tailscale_enabled: bool,
     pub shortcut_palette: String,
+    pub shortcut_summon: String,
+    pub shortcut_palette_local: String,
     pub shortcut_toggle_sidebar: String,
     pub shortcut_new_window: String,
     pub shortcut_settings: String,
@@ -120,6 +127,8 @@ impl Default for AppSettings {
             sidebar_collapsed: false,
             tailscale_enabled: true,
             shortcut_palette: "cmd+shift+k".to_string(),
+            shortcut_summon: "cmd+shift+\\".to_string(),
+            shortcut_palette_local: "cmd+k".to_string(),
             shortcut_toggle_sidebar: "cmd+\\".to_string(),
             shortcut_new_window: "cmd+shift+o".to_string(),
             shortcut_settings: "cmd+,".to_string(),

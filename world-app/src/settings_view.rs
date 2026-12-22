@@ -3,11 +3,11 @@
 //! - Appearance & Themes (System / Dark / Light + curated theme swatches with live preview)
 //! - Shortcuts (Command Palette, Toggle Sidebar, Pop-out Window, Settings, OS Inspector, App keys)
 
-use rune::{Color, ColorScheme, El, Icon, ScrollSpec, Tx, col, el, row, text};
+use rune::{Color, ColorScheme, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 
 use crate::daemon::DaemonSupervisor;
 use crate::design::{
-    Palette, calm_transition, primary_button, quiet_button, rad, shortcut_badge, ty, ui_icon,
+    Palette, primary_button, quiet_button, rad, shortcut_badge, ty, ui_icon,
 };
 use crate::icons;
 use crate::settings::{AppearanceMode, ThemePreset};
@@ -75,17 +75,17 @@ fn section_card(p: Palette, key: &str, inner: El) -> El {
 }
 
 fn appearance_chip(p: Palette, mode: AppearanceMode, active: bool) -> El {
-    row()
+    let mut chip = row()
         .key(format!("appearance-{:?}", mode))
         .role("button")
         .label(mode.label())
-        .h(32.0)
-        .px(14.0)
+        .h(24.0)
+        .px(10.0)
         .center()
-        .radius(rad::CONTROL)
+        .radius(6.0)
         .continuous_corners()
-        .fill(if active { p.primary_bg } else { Color::TRANSPARENT })
-        .hover(if active { p.primary_hover } else { p.hover })
+        .fill(if active { p.surface } else { Color::TRANSPARENT })
+        .hover(if active { p.surface } else { p.hover })
         .on_press(move |s: &mut HostState, tx: &mut Tx| {
             s.settings.appearance = mode;
             s.settings.save();
@@ -101,77 +101,129 @@ fn appearance_chip(p: Palette, mode: AppearanceMode, active: bool) -> El {
             if let Some(pal) = &s.launcher {
                 pal.set_color_scheme(cs);
             }
+            s.sync_script_palettes();
         })
         .child(
             text(mode.label())
-                .font(ty::CONTROL)
-                .color(if active { p.primary_ink } else { p.ink_secondary }),
-        )
+                .font(ty::LABEL)
+                .color(if active { p.ink } else { p.ink_secondary }),
+        );
+    if active {
+        chip = chip.border_gradient(0.5, p.rim_top, p.rim_bottom);
+    }
+    chip
 }
 
-fn theme_swatch_row(p: Palette, preset: ThemePreset, active: bool) -> El {
+fn theme_preview_card(p: Palette, preset: ThemePreset, active: bool) -> El {
     let preview = Palette::themed(p.dark, preset);
-    row()
-        .key(format!("theme-{:?}", preset))
+    let dots: [Color; 5] = [
+        preview.accent,
+        preview.live,
+        preview.pending,
+        preview.danger,
+        preview.ink_secondary,
+    ];
+    let mut dot_row = row().gap(5.0).center_y();
+    for c in dots {
+        dot_row = dot_row.child(el().w(7.0).h(7.0).radius(rad::PILL).fill(c));
+    }
+
+    let _ = active;
+
+    col()
+        .key(format!("theme-card-{:?}", preset))
         .role("button")
         .label(preset.name())
-        .w_full()
-        .px(14.0)
+        .grow(1.0)
+        .px(12.0)
         .py(11.0)
-        .gap(12.0)
-        .center_y()
+        .gap(9.0)
+        .radius(rad::CARD)
+        .continuous_corners()
+        .fill(p.surface)
         .hover(p.hover)
+        .border(
+            if active { 1.5 } else { 0.5 },
+            if active { p.accent } else { p.hairline_strong },
+        )
         .on_press(move |s: &mut HostState, _tx: &mut Tx| {
             s.settings.theme = preset;
             s.settings.save();
+            s.sync_script_palettes();
         })
-        .child(
-            // Mini 2-layer swatch showing canvas + accent dot
-            row()
-                .w(32.0)
-                .h(24.0)
-                .radius(6.0)
-                .continuous_corners()
-                .fill(preview.bg_deep)
-                .border(1.0, if active { p.accent } else { p.hairline_strong })
-                .center()
-                .child(
-                    el().w(10.0)
-                        .h(10.0)
-                        .radius(rad::PILL)
-                        .fill(preview.accent),
-                ),
-        )
+        // Rex-style mini live preview window inside the card
         .child(
             col()
-                .grow(1.0)
-                .gap(2.0)
+                .w_full()
+                .h(58.0)
+                .px(10.0)
+                .py(8.0)
+                .gap(6.0)
+                .radius(rad::CONTROL)
+                .continuous_corners()
+                .fill(preview.bg_deep)
+                .border(0.5, preview.hairline_strong)
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(6.0)
+                        .child(text("Aa").font(ty::TITLE).color(preview.ink))
+                        .child(text("~/world").font(ty::MONO).color(preview.accent))
+                        .child(el().grow(1.0))
+                        .child(
+                            el().w(14.0)
+                                .h(14.0)
+                                .radius(4.0)
+                                .fill(preview.surface)
+                                .border(0.5, preview.hairline_strong),
+                        ),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(6.0)
+                        .child(
+                            el().w(44.0)
+                                .h(6.0)
+                                .radius(3.0)
+                                .fill(preview.surface),
+                        )
+                        .child(
+                            el().w(26.0)
+                                .h(6.0)
+                                .radius(3.0)
+                                .fill(preview.accent.alpha(0.45)),
+                        )
+                        .child(el().grow(1.0))
+                        .child(dot_row),
+                ),
+        )
+        // Footer: theme name + subtitle (selected state shown by card border)
+        .child(
+            col()
+                .w_full()
+                .gap(1.0)
                 .child(text(preset.name()).font(ty::CONTROL).color(p.ink))
                 .child(text(preset.subtitle()).font(ty::LABEL).color(p.ink_tertiary)),
         )
-        .child(if active {
-            row()
-                .px(9.0)
-                .py(4.0)
-                .radius(rad::PILL)
-                .fill(p.accent_wash)
-                .gap(5.0)
-                .center_y()
-                .child(ui_icon(&icons::CHECK, p.accent))
-                .child(text("Active").font(ty::LABEL).color(p.accent))
-        } else {
-            el().w(0.0).h(0.0)
-        })
 }
 
 fn themes_pane(s: &HostState, p: Palette) -> El {
-    let mut preset_list = col().w_full();
-    for (idx, preset) in ThemePreset::ALL.iter().enumerate() {
-        if idx > 0 {
-            preset_list = preset_list.child(el().w_full().h(0.5).fill(p.hairline));
+    let mut grid = col().w_full().gap(10.0);
+    for pair in ThemePreset::ALL.chunks(2) {
+        let mut r = row().w_full().gap(10.0);
+        for preset in pair {
+            r = r.child(theme_preview_card(p, *preset, s.settings.theme == *preset));
         }
-        preset_list = preset_list.child(theme_swatch_row(p, *preset, s.settings.theme == *preset));
+        if pair.len() == 1 {
+            r = r.child(el().grow(1.0));
+        }
+        grid = grid.child(r);
     }
+
+    let _ = p.dark;
 
     col()
         .key("settings-themes-pane")
@@ -188,29 +240,30 @@ fn themes_pane(s: &HostState, p: Palette) -> El {
                     row()
                         .w_full()
                         .px(14.0)
-                        .py(12.0)
+                        .py(11.0)
                         .center_y()
                         .gap(12.0)
                         .child(
                             col()
                                 .grow(1.0)
-                                .gap(2.0)
+                                .min_w(0.0)
+                                .gap(1.0)
                                 .child(text("Color scheme").font(ty::CONTROL).color(p.ink))
                                 .child(
-                                    text("Applies to World, floating panels, and native Spaces.")
+                                    text("Applies to all spaces")
                                         .font(ty::LABEL)
                                         .color(p.ink_tertiary),
                                 ),
                         )
                         .child(
                             row()
-                                .px(3.0)
-                                .py(3.0)
-                                .gap(2.0)
-                                .radius(rad::PANEL)
+                                .px(2.0)
+                                .py(2.0)
+                                .gap(1.0)
+                                .radius(8.0)
                                 .continuous_corners()
                                 .fill(p.bg_deep)
-                                .border(0.5, p.hairline)
+                                .border(0.5, p.hairline_strong)
                                 .child(appearance_chip(
                                     p,
                                     AppearanceMode::System,
@@ -232,9 +285,9 @@ fn themes_pane(s: &HostState, p: Palette) -> El {
         .child(
             col()
                 .w_full()
-                .gap(8.0)
-                .child(text("Themes").font(ty::TITLE).color(p.ink))
-                .child(section_card(p, "themes-card", preset_list)),
+                .gap(10.0)
+                .child(text("Color Theme").font(ty::TITLE).color(p.ink))
+                .child(grid),
         )
 }
 
@@ -279,7 +332,7 @@ fn server_pane(s: &HostState, p: Palette) -> El {
     } else if ts_needs_auth {
         "Serve over Tailscale is enabled, but this node needs sign-in.".to_string()
     } else {
-        "Start daemon with Tailscale to reach this Mac from your tailnet.".to_string()
+        "Reach this Mac from other World-enabled devices on your Tailnet".to_string()
     };
 
     let mut ts_actions = row().gap(8.0).center_y();
@@ -327,40 +380,54 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                 .px(16.0)
                 .py(14.0)
                 .gap(12.0)
-                .center_y()
                 .child(
-                    el().w(10.0)
-                        .h(10.0)
-                        .radius(rad::PILL)
-                        .fill(if online { p.live } else { p.danger }),
+                    col()
+                        .pt(5.0)
+                        .child(
+                            el().w(9.0)
+                                .h(9.0)
+                                .radius(rad::PILL)
+                                .fill(if online { p.live } else { p.danger }),
+                        ),
                 )
                 .child(
                     col()
                         .grow(1.0)
+                        .min_w(0.0)
                         .gap(2.0)
                         .child(text("World Server").font(ty::TITLE).color(p.ink))
                         .child(
                             text(if online {
                                 format!("Running · v{ver} · {}", s.snap.hostname)
                             } else {
-                                "Stopped — click Restart to launch".to_string()
+                                "Stopped".to_string()
                             })
                             .font(ty::LABEL)
                             .color(p.ink_tertiary),
                         ),
                 )
-                .child(quiet_button(
-                    p,
-                    "server-restart-btn",
-                    if online { "Restart" } else { "Start" },
-                    |s: &mut HostState, _| {
-                        let ts = s.settings.tailscale_enabled;
-                        if let Some(sup) = s.supervisor.clone() {
-                            std::thread::spawn(move || sup.restart(ts));
-                        }
-                        s.status_note = Some("Restarting World daemon…".to_string());
-                    },
-                )),
+                .child(
+                    col()
+                        .center_y()
+                        .child(quiet_button(
+                            p,
+                            "server-toggle-btn",
+                            if online { "Stop" } else { "Start" },
+                            |s: &mut HostState, _| {
+                                let is_online = s.snap.online;
+                                let ts = s.settings.tailscale_enabled;
+                                if let Some(sup) = s.supervisor.clone() {
+                                    if is_online {
+                                        std::thread::spawn(move || sup.stop());
+                                        s.status_note = Some("Stopping World daemon…".to_string());
+                                    } else {
+                                        std::thread::spawn(move || sup.start(ts));
+                                        s.status_note = Some("Starting World daemon…".to_string());
+                                    }
+                                }
+                            },
+                        )),
+                ),
         ))
         .child(
             col()
@@ -377,16 +444,29 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                         .gap(12.0)
                         .center_y()
                         .child(
-                            el().w(34.0)
-                                .h(34.0)
-                                .radius(rad::PILL)
-                                .fill(p.bg_deep)
-                                .border(0.5, p.hairline)
+                            el().w(44.0)
+                                .h(44.0)
+                                .radius(12.0)
+                                .continuous_corners()
+                                .fill(if ts_connected {
+                                    p.live.alpha(0.14)
+                                } else {
+                                    p.bg_deep
+                                })
+                                .border(
+                                    0.75,
+                                    if ts_connected {
+                                        p.live.alpha(0.35)
+                                    } else {
+                                        p.hairline_strong
+                                    },
+                                )
                                 .center()
-                                .child(ui_icon(
-                                    &icons::TAILSCALE,
-                                    if ts_connected { p.live } else { p.ink_secondary },
-                                )),
+                                .child(icon(&icons::TAILSCALE, 24.0).color(if ts_connected {
+                                    p.live
+                                } else {
+                                    p.ink
+                                })),
                         )
                         .child(
                             col()
@@ -424,11 +504,78 @@ fn shortcut_row(
         .child(badge)
 }
 
-fn shortcuts_pane(p: Palette) -> El {
+fn badge_from_spec(p: Palette, spec: &str) -> El {
+    let (mods, key_label) = crate::user_config::parse_badge_parts(spec);
+    let mut icon_refs: Vec<&'static rune::Icon> = Vec::new();
+    for m in mods {
+        match m {
+            "cmd" => icon_refs.push(&icons::COMMAND),
+            "shift" => icon_refs.push(&icons::SHIFT),
+            "opt" => icon_refs.push(&icons::OPTION),
+            _ => {}
+        }
+    }
+    shortcut_badge(p, &icon_refs, key_label.as_deref())
+}
+
+fn shortcuts_pane(s: &HostState, p: Palette) -> El {
+    let cfg_path = crate::user_config::init_script_path()
+        .display()
+        .to_string();
+    let cfg_status = if let Some(ref err) = s.user_overlay.error {
+        format!("Error: {err}")
+    } else if s.user_overlay.commands.is_empty() {
+        "Edit keybinds, theme, and custom ⌘K commands — human or agent editable".to_string()
+    } else {
+        format!(
+            "Loaded · {} custom command{}",
+            s.user_overlay.commands.len(),
+            if s.user_overlay.commands.len() == 1 { "" } else { "s" }
+        )
+    };
+
     col()
         .key("settings-shortcuts-pane")
         .w_full()
         .gap(20.0)
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(text("Scripting & Keybinds").font(ty::TITLE).color(p.ink))
+                .child(section_card(
+                    p,
+                    "shortcuts-init-js",
+                    row()
+                        .w_full()
+                        .px(14.0)
+                        .py(12.0)
+                        .center_y()
+                        .gap(12.0)
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(text("~/.config/world/init.js").font(ty::MONO).color(p.ink))
+                                .child(text(cfg_status).font(ty::LABEL).color(
+                                    if s.user_overlay.error.is_some() { p.danger } else { p.ink_tertiary },
+                                )),
+                        )
+                        .child(quiet_button(p, "init-js-open", "Open", move |_: &mut HostState, _| {
+                            let path = cfg_path.clone();
+                            std::thread::spawn(move || {
+                                #[cfg(target_os = "macos")]
+                                let _ = std::process::Command::new("open").arg(&path).spawn();
+                                #[cfg(not(target_os = "macos"))]
+                                let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+                            });
+                        }))
+                        .child(quiet_button(p, "init-js-reload", "Reload", |s: &mut HostState, _| {
+                            s.reload_user_config();
+                        })),
+                )),
+        )
         .child(
             col()
                 .w_full()
@@ -442,16 +589,24 @@ fn shortcuts_pane(p: Palette) -> El {
                         .child(shortcut_row(
                             p,
                             "sc-palette-global",
-                            "Command Palette",
-                            "Open World palette from any app",
-                            shortcut_badge(p, &[&icons::COMMAND, &icons::SHIFT], Some("K")),
+                            "Command Palette (Global)",
+                            "Summon World palette from any app, even when minimized",
+                            badge_from_spec(p, &s.settings.shortcut_palette),
+                        ))
+                        .child(el().w_full().h(0.5).fill(p.hairline))
+                        .child(shortcut_row(
+                            p,
+                            "sc-world-global",
+                            "Summon World / Quick Ask",
+                            "1Password-style global shortcut to open World palette anywhere",
+                            badge_from_spec(p, &s.settings.shortcut_summon),
                         ))
                         .child(el().w_full().h(0.5).fill(p.hairline))
                         .child(shortcut_row(
                             p,
                             "sc-inspect-global",
                             "OS-Wide Inspector",
-                            "Click any UI element across macOS to ask an agent",
+                            "Hold ⌥⇧ to target elements, click to ask an agent",
                             shortcut_badge(p, &[&icons::OPTION, &icons::SHIFT], Some("Click")),
                         )),
                 )),
@@ -471,7 +626,7 @@ fn shortcuts_pane(p: Palette) -> El {
                             "sc-palette-local",
                             "Quick Jump / Ask",
                             "Open palette inside World",
-                            shortcut_badge(p, &[&icons::COMMAND], Some("K")),
+                            badge_from_spec(p, &s.settings.shortcut_palette_local),
                         ))
                         .child(el().w_full().h(0.5).fill(p.hairline))
                         .child(shortcut_row(
@@ -479,7 +634,7 @@ fn shortcuts_pane(p: Palette) -> El {
                             "sc-sidebar",
                             "Toggle Sidebar",
                             "Collapse sidebar to expand the active Space edge-to-edge",
-                            shortcut_badge(p, &[&icons::COMMAND], Some("\\")),
+                            badge_from_spec(p, &s.settings.shortcut_toggle_sidebar),
                         ))
                         .child(el().w_full().h(0.5).fill(p.hairline))
                         .child(shortcut_row(
@@ -487,7 +642,7 @@ fn shortcuts_pane(p: Palette) -> El {
                             "sc-popout",
                             "Open Space in New Window",
                             "Pop the active Space into its own resizable native window",
-                            shortcut_badge(p, &[&icons::COMMAND, &icons::SHIFT], Some("O")),
+                            badge_from_spec(p, &s.settings.shortcut_new_window),
                         ))
                         .child(el().w_full().h(0.5).fill(p.hairline))
                         .child(shortcut_row(
@@ -495,42 +650,7 @@ fn shortcuts_pane(p: Palette) -> El {
                             "sc-settings",
                             "Settings",
                             "Open World preferences",
-                            shortcut_badge(p, &[&icons::COMMAND], Some(",")),
-                        )),
-                )),
-        )
-        .child(
-            col()
-                .w_full()
-                .gap(8.0)
-                .child(text("Inside Spaces (e.g. Triage Deck)").font(ty::TITLE).color(p.ink))
-                .child(section_card(
-                    p,
-                    "shortcuts-apps",
-                    col()
-                        .w_full()
-                        .child(shortcut_row(
-                            p,
-                            "sc-app-nav",
-                            "Navigate Queue",
-                            "Move selection up / down through items",
-                            shortcut_badge(p, &[], Some("↑ / ↓ or J / K")),
-                        ))
-                        .child(el().w_full().h(0.5).fill(p.hairline))
-                        .child(shortcut_row(
-                            p,
-                            "sc-app-tabs",
-                            "Switch Filter Tabs",
-                            "Cycle between Focus, All, Gmail, Slack, GitHub",
-                            shortcut_badge(p, &[], Some("← / →")),
-                        ))
-                        .child(el().w_full().h(0.5).fill(p.hairline))
-                        .child(shortcut_row(
-                            p,
-                            "sc-app-archive",
-                            "Archive / Open",
-                            "Archive selected item or open source link",
-                            shortcut_badge(p, &[], Some("E / Enter")),
+                            badge_from_spec(p, &s.settings.shortcut_settings),
                         )),
                 )),
         )
@@ -577,20 +697,20 @@ pub fn settings_view(s: &HostState, p: Palette) -> El {
     let body = match s.settings_section {
         SettingsSection::Server => server_pane(s, p),
         SettingsSection::Themes => themes_pane(s, p),
-        SettingsSection::Shortcuts => shortcuts_pane(p),
+        SettingsSection::Shortcuts => shortcuts_pane(s, p),
     };
 
     row()
         .key("settings-root")
         .w_full()
         .h_full()
-        .transition(calm_transition())
         .child(left)
         .child(el().w(0.5).h_full().fill(p.hairline))
         .child(
             col()
                 .key("settings-scroll")
                 .grow(1.0)
+                .min_w(0.0)
                 .h_full()
                 .scroll(ScrollSpec::default())
                 .px(24.0)

@@ -4,15 +4,17 @@ mod icons;
 mod inspector;
 mod settings;
 mod settings_view;
+mod user_config;
 
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use daemon::{ApprovalItem, DaemonSnapshot, DaemonSupervisor, WorldAppEntry};
 use design::{
-    Palette, calm_transition, centered_stage, floating_panel, floating_panel_auto, orbital_mark,
+    Palette, centered_stage, floating_panel, floating_panel_auto, orbital_mark,
     primary_button, quiet_button, rad, raised_panel, send_orb, shortcut_badge, ty, ui_icon,
 };
 use rune::{
@@ -36,6 +38,7 @@ struct HostState {
     perms: inspector::PermissionsStatus,
     perms_dismissed: bool,
     settings: AppSettings,
+    user_overlay: user_config::UserScriptOverlay,
     show_settings: bool,
     settings_section: SettingsSection,
     active_app: Option<String>,
@@ -46,6 +49,7 @@ struct HostState {
     self_handle: Option<AppHandle<HostState>>,
     supervisor: Option<Arc<DaemonSupervisor>>,
     launcher: Option<AppHandle<PaletteState>>,
+    window_rect: Arc<Mutex<Option<[f32; 4]>>>,
     home_prompt: TextEdit,
     status_note: Option<String>,
 }
@@ -92,10 +96,51 @@ fn data_to_json(d: &Data) -> serde_json::Value {
     }
 }
 
-fn world_script_options(app_id: String) -> ScriptOptions {
+/// Build a rune-psychoscript color palette synced to World's active AppearanceMode + ThemePreset.
+fn make_script_palette(settings: AppSettings) -> rune_psychoscript::Palette {
+    Rc::new(move |name: &str, system_dark: bool| {
+        let p = Palette::for_settings(&settings, system_dark);
+        let control_bg = if p.dark {
+            Color::WHITE.alpha(0.08)
+        } else {
+            Color::BLACK.alpha(0.06)
+        };
+        let control_track = if p.dark {
+            Color::WHITE.alpha(0.14)
+        } else {
+            Color::BLACK.alpha(0.11)
+        };
+        Some(match name {
+            "bg" => p.canvas,
+            "bg-deep" => p.bg_deep,
+            "card" | "surface" => p.surface,
+            "card-border" => p.hairline_strong,
+            "text" | "ink" => p.ink,
+            "text-secondary" | "ink-secondary" => p.ink_secondary,
+            "text-tertiary" | "ink-tertiary" => p.ink_tertiary,
+            "separator" => p.hairline,
+            "hover" => p.hover,
+            "press" => p.press,
+            "control-off" => control_bg,
+            "control-track" => control_track,
+            "selected" => p.accent_wash,
+            "indicator" | "accent" => p.accent,
+            "accent-wash" => p.accent_wash,
+            "primary-bg" => p.primary_bg,
+            "primary-ink" => p.primary_ink,
+            "live" => p.live,
+            "pending" => p.pending,
+            "danger" => p.danger,
+            _ => return None,
+        })
+    })
+}
+
+fn world_script_options(app_id: String, settings: AppSettings) -> ScriptOptions {
     let id_log = app_id.clone();
     let id_setup = app_id;
     ScriptOptions::new()
+        .palette(make_script_palette(settings))
         .on_log(move |level: LogLevel, line: &str| {
             eprintln!("world-app [{id_log}] {level:?}: {line}");
         })
@@ -195,15 +240,27 @@ fn world_script_options(app_id: String) -> ScriptOptions {
 }
 
 impl HostState {
+    fn reload_user_config(&mut self) {
+        let overlay = user_config::load_user_script();
+        let mut s = AppSettings::load();
+        user_config::apply_overlay(&mut s, &overlay);
+        self.settings = s;
+        self.user_overlay = overlay;
+        self.sync_script_palettes();
+    }
+
     fn new() -> Self {
         let snap = daemon::fetch_snapshot();
         let perms = inspector::check_permissions();
-        let settings = AppSettings::load();
+        let user_overlay = user_config::load_user_script();
+        let mut settings = AppSettings::load();
+        user_config::apply_overlay(&mut settings, &user_overlay);
         let mut s = Self {
             snap,
             perms,
             perms_dismissed: false,
             settings,
+            user_overlay,
             show_settings: false,
             settings_section: SettingsSection::Themes,
             active_app: None,
@@ -214,6 +271,7 @@ impl HostState {
             self_handle: None,
             supervisor: None,
             launcher: None,
+            window_rect: Arc::new(Mutex::new(None)),
             home_prompt: {
                 let mut t = TextEdit::new("");
                 t.focused = true;
@@ -240,6 +298,16 @@ impl HostState {
         s
     }
 
+    pub(crate) fn sync_script_palettes(&self) {
+        let pal = make_script_palette(self.settings.clone());
+        if let Some(script) = &self.script {
+            script.set_palette(pal.clone());
+        }
+        for slot in self.popouts.iter().flatten() {
+            slot.script.set_palette(pal.clone());
+        }
+    }
+
     fn open_app(&mut self, app_id: &str) {
         let Some(entry) = self.snap.apps.iter().find(|a| a.id == app_id).cloned() else {
             self.status_note = Some(format!("App '{}' not found", app_id));
@@ -249,7 +317,7 @@ impl HostState {
         let init_js = dir.join("init.js");
         if init_js.is_file() {
             if let Ok(sources) = Sources::from_dir(&dir) {
-                let opts = world_script_options(entry.id.clone());
+                let opts = world_script_options(entry.id.clone(), self.settings.clone());
                 let script = Script::with_options(&entry.id, sources, opts);
                 if let Some(w) = &self.waker {
                     script.set_waker(w.clone());
@@ -291,7 +359,7 @@ impl HostState {
             .unwrap_or(3);
 
         if let Ok(sources) = Sources::from_dir(&dir) {
-            let opts = world_script_options(entry.id.clone());
+            let opts = world_script_options(entry.id.clone(), self.settings.clone());
             let script = Script::with_options(&format!("{}-win-{slot_idx}", entry.id), sources, opts);
             if let Some(w) = &self.waker {
                 script.set_waker(w.clone());
@@ -401,8 +469,58 @@ struct PaletteState {
     query: TextEdit,
     picked: usize,
     apps: Vec<WorldAppEntry>,
+    commands: Vec<user_config::CustomCommand>,
+    settings: AppSettings,
+    host_rect: Arc<Mutex<Option<[f32; 4]>>>,
     me: AppHandle<PaletteState>,
     host: AppHandle<HostState>,
+}
+
+const PALETTE_W: f32 = 460.0;
+const PALETTE_ANCHOR_H: f32 = 140.0;
+
+fn place_palette_centered(
+    pal: &AppHandle<PaletteState>,
+    host: Option<&AppHandle<HostState>>,
+    rect_slot: &Arc<Mutex<Option<[f32; 4]>>>,
+) {
+    let host_visible = host
+        .map(|h| h.is_visible() && !h.is_minimized().unwrap_or(false))
+        .unwrap_or(false);
+    let win_rect = if host_visible {
+        rect_slot.lock().ok().and_then(|g| *g)
+    } else {
+        None
+    };
+
+    if let Some([wx, wy, ww, wh]) = win_rect {
+        if ww >= 200.0 && wh >= 160.0 {
+            let x = wx + (ww - PALETTE_W) * 0.5;
+            // Position near upper-center of the World window (24% down from top of window)
+            let y = wy + ((wh - PALETTE_ANCHOR_H) * 0.28).max(56.0);
+            pal.place(
+                DisplayTarget::Primary,
+                OverlayPlacement::Rect {
+                    x,
+                    y,
+                    width: PALETTE_W,
+                    height: PALETTE_ANCHOR_H,
+                },
+            );
+            return;
+        }
+    }
+
+    // Fallback when World is minimized / hidden: centered on active display
+    pal.place(
+        DisplayTarget::Primary,
+        OverlayPlacement::Edge {
+            edge: ScreenEdge::Top,
+            margin: 180.0,
+            align: Align::Center,
+            inset: 0.0,
+        },
+    );
 }
 
 struct ApprovalOverlayState {
@@ -564,7 +682,6 @@ fn setup_view(s: &HostState, p: Palette) -> El {
         .center()
         .pb(36.0)
         .gap(22.0)
-        .transition(calm_transition())
         .child(
             col()
                 .key("setup-head")
@@ -655,11 +772,14 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .on_press(|s: &mut HostState, _tx: &mut Tx| {
                 if let Some(l) = &s.launcher {
                     let apps = s.snap.apps.clone();
+                    let settings = s.settings.clone();
                     l.update(move |p, _| {
                         p.apps = apps;
+                        p.settings = settings;
                         p.query.clear();
                         p.picked = 0;
                     });
+                    place_palette_centered(l, s.self_handle.as_ref(), &s.window_rect);
                     l.open();
                 }
             })
@@ -926,7 +1046,6 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             .map(|a| a.title.clone())
             .unwrap_or_else(|| app_id.clone());
         centered_stage(p, "html-app-stage")
-            .transition(calm_transition())
             .child(
                 col()
                     .center()
@@ -1013,7 +1132,6 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
                     .grow(1.0)
                     .pb(36.0)
                     .center()
-                    .transition(calm_transition())
                     .child(home),
             )
     };
@@ -1024,6 +1142,11 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             .w_full()
             .h_full()
             .fill(p.canvas)
+            .on_screen_layout(|s: &mut HostState, rect| {
+                if let Ok(mut g) = s.window_rect.lock() {
+                    *g = Some(rect);
+                }
+            })
             .child(content_body);
     }
 
@@ -1032,6 +1155,11 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
         .w_full()
         .h_full()
         .fill(p.bg_deep)
+        .on_screen_layout(|s: &mut HostState, rect| {
+            if let Ok(mut g) = s.window_rect.lock() {
+                *g = Some(rect);
+            }
+        })
         .child(sidebar_rail(s, p))
         .child(
             el().key("panel-well")
@@ -1063,7 +1191,7 @@ fn dispatch_palette_ask(prompt: String) {
 /// 14pt frame, 6pt pad, 8pt rows, 0.5pt top-lit rim, zero focus rings).
 fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
     cx.focus_ring(0.0, 0.0, Color::TRANSPARENT);
-    let p = Palette::of(cx.system_dark());
+    let p = Palette::for_settings(&s.settings, cx.system_dark());
     let matches = filtered_apps(&s.apps, &s.query.text);
     let trimmed = s.query.text.trim().to_string();
     let has_text = !trimmed.is_empty();
@@ -1123,7 +1251,18 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
 
     let mut content = col().w_full().child(input_row);
 
-    if visible_apps > 0 {
+    let matching_cmds: Vec<_> = s
+        .commands
+        .iter()
+        .filter(|c| {
+            let q = trimmed.to_lowercase();
+            q.is_empty() || c.title.to_lowercase().contains(&q) || c.id.to_lowercase().contains(&q)
+        })
+        .take(4)
+        .cloned()
+        .collect();
+
+    if visible_apps > 0 || !matching_cmds.is_empty() {
         content = content.child(el().w_full().h(0.5).fill(p.hairline));
         let mut rows = col().w_full().px(6.0).py(6.0).gap(1.0);
         for (idx, app) in matches.iter().take(5).enumerate() {
@@ -1158,6 +1297,45 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                     .child(text(title).font(ty::CONTROL).color(p.ink))
                     .child(el().grow(1.0))
                     .child(shortcut_badge(p, &[&icons::RETURN_KEY], None)),
+            );
+        }
+        for (cidx, cmd) in matching_cmds.into_iter().enumerate() {
+            let action = cmd.action.clone();
+            let title = cmd.title.clone();
+            let sub = cmd.subtitle.clone();
+            rows = rows.child(
+                row()
+                    .key(format!("pal-cmd-{cidx}"))
+                    .role("button")
+                    .label(&title)
+                    .w_full()
+                    .h(34.0)
+                    .px(10.0)
+                    .center_y()
+                    .radius(rad::ROW)
+                    .continuous_corners()
+                    .fill(Color::TRANSPARENT)
+                    .hover(p.hover)
+                    .on_press(move |s: &mut PaletteState, tx: &mut Tx| {
+                        if let Some(id) = action.strip_prefix("open_app:") {
+                            let id = id.to_string();
+                            s.host.update(move |h, _| h.open_app(&id));
+                            s.host.focus();
+                        } else if let Some(prompt) = action.strip_prefix("ask:") {
+                            dispatch_palette_ask(prompt.to_string());
+                        } else if let Some(url) = action.strip_prefix("open_url:") {
+                            open_url_detached(url);
+                        } else if action == "reload" {
+                            s.host.update(|h, _| h.reload_user_config());
+                        }
+                        s.query.clear();
+                        tx.close_window();
+                    })
+                    .gap(9.0)
+                    .child(ui_icon(&icons::KEYBOARD, p.accent))
+                    .child(text(title).font(ty::CONTROL).color(p.ink))
+                    .child(text(sub).font(ty::LABEL).color(p.ink_tertiary))
+                    .child(el().grow(1.0)),
             );
         }
         content = content.child(rows);
@@ -1481,7 +1659,9 @@ fn main() {
         )
     });
 
-    let initial_settings = AppSettings::load();
+    let initial_overlay = user_config::load_user_script();
+    let mut initial_settings = AppSettings::load();
+    user_config::apply_overlay(&mut initial_settings, &initial_overlay);
     let supervisor = if !headless {
         Some(Arc::new(DaemonSupervisor::start_if_needed(
             initial_settings.tailscale_enabled,
@@ -1512,31 +1692,33 @@ fn main() {
                 dirty
             }),
             on_key: Some(|s, ev, tx| {
-                if matches!(ev.key, Key::Command('k') | Key::Command('K')) {
+                if user_config::matches_key_event(ev, &s.settings.shortcut_palette_local) {
                     if let Some(pal) = &s.launcher {
-                        pal.place(
-                            DisplayTarget::Primary,
-                            OverlayPlacement::Edge {
-                                edge: ScreenEdge::Top,
-                                margin: 140.0,
-                                align: Align::Center,
-                                inset: 0.0,
-                            },
-                        );
+                        let apps = s.snap.apps.clone();
+                        let commands = s.user_overlay.commands.clone();
+                        let settings = s.settings.clone();
+                        pal.update(move |p, _| {
+                            p.apps = apps;
+                            p.commands = commands;
+                            p.settings = settings;
+                            p.query.clear();
+                            p.picked = 0;
+                        });
+                        place_palette_centered(pal, s.self_handle.as_ref(), &s.window_rect);
                         pal.open();
                         return true;
                     }
                 }
-                if matches!(ev.key, Key::Command('\\')) {
+                if user_config::matches_key_event(ev, &s.settings.shortcut_toggle_sidebar) {
                     s.settings.sidebar_collapsed = !s.settings.sidebar_collapsed;
                     s.settings.save();
                     return true;
                 }
-                if matches!(ev.key, Key::Command(',')) {
+                if user_config::matches_key_event(ev, &s.settings.shortcut_settings) {
                     s.show_settings = !s.show_settings;
                     return true;
                 }
-                if matches!(ev.key, Key::Command('o') | Key::Command('O')) && ev.mods.shift {
+                if user_config::matches_key_event(ev, &s.settings.shortcut_new_window) {
                     if let Some(id) = s.active_app.clone() {
                         s.open_app_window(&id, tx);
                         return true;
@@ -1620,10 +1802,36 @@ fn main() {
             || unreachable!(),
             palette_view,
         );
-        let palette_app = App::new(palette_spec).windowless().fit_content_height();
+        let shared_host_rect: Arc<Mutex<Option<[f32; 4]>>> = Arc::new(Mutex::new(None));
+        let palette_app = App::new(palette_spec)
+            .windowless()
+            .fit_content_height()
+            .color_scheme(initial_cs);
         let palette_handle = palette_app.handle();
         let host_for_pal = host_handle.clone();
         let me_for_pal = palette_handle.clone();
+        let rect_for_pal = shared_host_rect.clone();
+        let settings_for_pal = initial_settings.clone();
+        let commands_for_pal = initial_overlay.commands.clone();
+        let accel_palette = user_config::to_rune_accelerator(&initial_settings.shortcut_palette);
+        let accel_summon = user_config::to_rune_accelerator(&initial_settings.shortcut_summon);
+
+        fn summon_palette_global(s: &mut PaletteState, tx: &mut Tx) {
+            s.query.clear();
+            s.query.focused = true;
+            s.picked = 0;
+            let ov = user_config::load_user_script();
+            let mut st = AppSettings::load();
+            user_config::apply_overlay(&mut st, &ov);
+            s.settings = st;
+            s.commands = ov.commands;
+            place_palette_centered(&s.me, Some(&s.host), &s.host_rect);
+            if let Some(token) = tx.activation_token() {
+                s.me.activate(token);
+            } else {
+                s.me.open();
+            }
+        }
 
         let palette_app = palette_app
             .init(move || {
@@ -1633,26 +1841,15 @@ fn main() {
                     query,
                     picked: 0,
                     apps: daemon::fetch_snapshot().apps,
+                    commands: commands_for_pal.clone(),
+                    settings: settings_for_pal.clone(),
+                    host_rect: rect_for_pal.clone(),
                     me: me_for_pal.clone(),
                     host: host_for_pal.clone(),
                 }
             })
-            .global_shortcut("cmd+shift+k", |s, tx| {
-                s.me.place(
-                    DisplayTarget::Primary,
-                    OverlayPlacement::Edge {
-                        edge: ScreenEdge::Top,
-                        margin: 140.0,
-                        align: Align::Center,
-                        inset: 0.0,
-                    },
-                );
-                if let Some(token) = tx.activation_token() {
-                    s.me.activate(token);
-                } else {
-                    s.me.open();
-                }
-            })
+            .global_shortcut(&accel_palette, summon_palette_global)
+            .global_shortcut(&accel_summon, summon_palette_global)
             .on_focus(|_, focused, tx| {
                 if !focused {
                     tx.close_window();
@@ -1662,47 +1859,70 @@ fn main() {
         let pal_for_host = palette_handle.clone();
         let self_for_host = host_handle.clone();
         let sup_for_host = supervisor.clone();
+        let rect_for_host = shared_host_rect.clone();
         host_handle.update(move |h, _| {
             h.launcher = Some(pal_for_host);
             h.self_handle = Some(self_for_host);
             h.supervisor = sup_for_host;
+            h.window_rect = rect_for_host;
         });
 
         if !headless {
             let insp_hud = inspect_handle.clone();
             let insp_ring = inspect_ring.clone();
             let insp_displays = displays_snapshot.clone();
-            let global_inspector = Arc::new(inspector::GlobalInspector::start(move |target| {
-                let (hx, hy, hw, hh) = clamp_hud_rect(&target, &insp_displays);
-                if let Some((fx, fy, fw, fh)) = target.frame {
-                    if fw >= 4.0 && fh >= 4.0 {
-                        insp_ring.set_display(DisplayTarget::Primary);
-                        insp_ring.set_placement(Some(OverlayPlacement::Rect {
-                            x: fx - 2.0,
-                            y: fy - 2.0,
-                            width: fw + 4.0,
-                            height: fh + 4.0,
-                        }));
-                        insp_ring.update(|r, _| r.visible = true);
-                        insp_ring.show();
+            let global_inspector = Arc::new(inspector::GlobalInspector::start(move |ev| match ev {
+                inspector::InspectEvent::Hover { frame, label: _ } => {
+                    if let Some((fx, fy, fw, fh)) = frame {
+                        if fw >= 4.0 && fh >= 4.0 {
+                            insp_ring.set_display(DisplayTarget::Primary);
+                            insp_ring.set_placement(Some(OverlayPlacement::Rect {
+                                x: fx - 2.0,
+                                y: fy - 2.0,
+                                width: fw + 4.0,
+                                height: fh + 4.0,
+                            }));
+                            insp_ring.update(|r, _| r.visible = true);
+                            insp_ring.show();
+                        }
                     }
                 }
-                insp_hud.place(
-                    DisplayTarget::Primary,
-                    OverlayPlacement::Rect {
-                        x: hx,
-                        y: hy,
-                        width: hw,
-                        height: hh,
-                    },
-                );
-                insp_hud.update(move |st, _| {
-                    st.target = target;
-                    st.prompt.clear();
-                    st.prompt.focused = true;
-                    st.sending = false;
-                });
-                insp_hud.open();
+                inspector::InspectEvent::Clear => {
+                    insp_ring.update(|r, _| r.visible = false);
+                    insp_ring.hide();
+                }
+                inspector::InspectEvent::Select(target) => {
+                    let (hx, hy, hw, hh) = clamp_hud_rect(&target, &insp_displays);
+                    if let Some((fx, fy, fw, fh)) = target.frame {
+                        if fw >= 4.0 && fh >= 4.0 {
+                            insp_ring.set_display(DisplayTarget::Primary);
+                            insp_ring.set_placement(Some(OverlayPlacement::Rect {
+                                x: fx - 2.0,
+                                y: fy - 2.0,
+                                width: fw + 4.0,
+                                height: fh + 4.0,
+                            }));
+                            insp_ring.update(|r, _| r.visible = true);
+                            insp_ring.show();
+                        }
+                    }
+                    insp_hud.place(
+                        DisplayTarget::Primary,
+                        OverlayPlacement::Rect {
+                            x: hx,
+                            y: hy,
+                            width: hw,
+                            height: hh,
+                        },
+                    );
+                    insp_hud.update(move |st, _| {
+                        st.target = target;
+                        st.prompt.clear();
+                        st.prompt.focused = true;
+                        st.sending = false;
+                    });
+                    insp_hud.open();
+                }
             }));
 
             let poll_host = host_handle.clone();
