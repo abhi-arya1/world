@@ -293,6 +293,14 @@ impl HostState {
             } else if a == "--preview-settings" {
                 s.perms_dismissed = true;
                 s.show_settings = true;
+            } else if a == "--preview-server" {
+                s.perms_dismissed = true;
+                s.show_settings = true;
+                s.settings_section = settings_view::SettingsSection::Server;
+                s.snap.tailscale_ip = None;
+                s.snap.tailscale_url = None;
+                s.snap.tailscale_dns = None;
+                s.snap.tailscale_auth_url = None;
             }
         }
         s

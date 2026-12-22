@@ -403,7 +403,8 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                                 "Stopped".to_string()
                             })
                             .font(ty::LABEL)
-                            .color(p.ink_tertiary),
+                            .color(p.ink_tertiary)
+                            .wrap(),
                         ),
                 )
                 .child(
@@ -471,9 +472,15 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                         .child(
                             col()
                                 .grow(1.0)
+                                .min_w(0.0)
                                 .gap(2.0)
                                 .child(text(ts_title).font(ty::CONTROL).color(p.ink))
-                                .child(text(ts_detail).font(ty::LABEL).color(p.ink_tertiary)),
+                                .child(
+                                    text(ts_detail)
+                                        .font(ty::LABEL)
+                                        .color(p.ink_tertiary)
+                                        .wrap(),
+                                ),
                         )
                         .child(ts_actions),
                 )),
@@ -497,9 +504,15 @@ fn shortcut_row(
         .child(
             col()
                 .grow(1.0)
+                .min_w(0.0)
                 .gap(2.0)
                 .child(text(label).font(ty::CONTROL).color(p.ink))
-                .child(text(desc).font(ty::LABEL).color(p.ink_tertiary)),
+                .child(
+                    text(desc)
+                        .font(ty::LABEL)
+                        .color(p.ink_tertiary)
+                        .wrap(),
+                ),
         )
         .child(badge)
 }
@@ -558,9 +571,14 @@ fn shortcuts_pane(s: &HostState, p: Palette) -> El {
                                 .min_w(0.0)
                                 .gap(2.0)
                                 .child(text("~/.world/config.js").font(ty::MONO).color(p.ink))
-                                .child(text(cfg_status).font(ty::LABEL).color(
-                                    if s.user_overlay.error.is_some() { p.danger } else { p.ink_tertiary },
-                                )),
+                                .child(
+                                    text(cfg_status)
+                                        .font(ty::LABEL)
+                                        .color(
+                                            if s.user_overlay.error.is_some() { p.danger } else { p.ink_tertiary },
+                                        )
+                                        .wrap(),
+                                ),
                         )
                         .child(quiet_button(p, "init-js-open", "Open", move |_: &mut HostState, _| {
                             let path = cfg_path.clone();
