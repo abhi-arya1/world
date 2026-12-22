@@ -9,7 +9,7 @@
 use std::sync::OnceLock;
 
 use rune::{
-    Color, El, Pixels, Shadow, SystemMaterial, Transition, col, el, oklch, row, text,
+    Color, El, Pixels, SystemMaterial, Transition, col, el, oklch, row, text,
 };
 
 /// Calibrated palette for light and dark system appearances.
@@ -129,12 +129,10 @@ pub fn calm_transition() -> Transition {
     Transition::opacity().combined(Transition::scale(0.975))
 }
 
-/// Two-layer Core Animation shadow (tight contact + soft ambient) for floating panels.
+/// Native floating panel filling its rounded macOS NSPanel edge-to-edge.
+/// AppKit owns the continuous squircle clip and system shadow,
+/// eliminating rectangular NSWindow outline artifacts.
 pub fn floating_panel(p: Palette, key: &'static str, radius: f32, content: El) -> El {
-    let black = Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 };
-    let contact_a = if p.dark { 0.42 } else { 0.14 };
-    let ambient_a = if p.dark { 0.48 } else { 0.18 };
-
     let inner = el()
         .key("frost")
         .w_full()
@@ -151,8 +149,6 @@ pub fn floating_panel(p: Palette, key: &'static str, radius: f32, content: El) -
         .h_full()
         .radius(radius)
         .continuous_corners()
-        .box_shadow(Shadow::core_animation(0.0, 1.0, 3.0, black.alpha(contact_a)))
-        .box_shadow(Shadow::core_animation(0.0, 14.0, 36.0, black.alpha(ambient_a)))
         .system_material(SystemMaterial::Glass)
         .child(inner)
 }

@@ -531,10 +531,7 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
         content = content.child(rows);
     }
 
-    el().w_full()
-        .h_full()
-        .padding(8.0)
-        .child(floating_panel(p, "palette-panel", rad::CARD, content))
+    floating_panel(p, "palette-panel", rad::CARD, content)
 }
 
 /// Calm, unmistakable floating approval card.
@@ -599,10 +596,7 @@ fn approval_overlay_view(s: &ApprovalOverlayState, cx: &mut Cx<ApprovalOverlaySt
                 )),
         );
 
-    el().w_full()
-        .h_full()
-        .padding(8.0)
-        .child(floating_panel(p, "approval-panel", rad::CARD, content))
+    floating_panel(p, "approval-panel", rad::CARD, content)
 }
 
 struct InspectRingState {
@@ -717,29 +711,27 @@ fn inspect_hud_view(s: &InspectHudState, cx: &mut Cx<InspectHudState>) -> El {
                 ),
         );
 
-    el().w_full()
-        .h_full()
-        .padding(6.0)
-        .child(floating_panel(p, "inspect-pill", 22.0, content))
+    floating_panel(p, "inspect-pill", 24.0, content)
 }
 
 fn clamp_hud_rect(
     target: &inspector::InspectTarget,
     displays: &[rune::Display],
 ) -> (f32, f32, f32, f32) {
-    let hud_w = 348.0_f32;
-    let hud_h = 56.0_f32;
+    let hud_w = 340.0_f32;
+    let hud_h = 48.0_f32;
     let pad = 12.0_f32;
 
     let (el_x, el_y, el_w, el_h) = target
         .frame
         .unwrap_or((target.click_x - 20.0, target.click_y - 20.0, 40.0, 40.0));
 
+    // Use native_bounds() (logical points on macOS) rather than physical Retina pixels!
     let (dx, dy, dw, dh) = displays
         .iter()
         .find(|d| {
-            let (px, py) = (d.position.0 as f32, d.position.1 as f32);
-            let (sw, sh) = (d.size.0 as f32, d.size.1 as f32);
+            let [px, py, sw, sh] = d.native_bounds();
+            let (px, py, sw, sh) = (px as f32, py as f32, sw as f32, sh as f32);
             target.click_x >= px
                 && target.click_x <= px + sw
                 && target.click_y >= py
@@ -747,12 +739,8 @@ fn clamp_hud_rect(
         })
         .or_else(|| displays.first())
         .map(|d| {
-            (
-                d.position.0 as f32,
-                d.position.1 as f32,
-                d.size.0 as f32,
-                d.size.1 as f32,
-            )
+            let [px, py, sw, sh] = d.native_bounds();
+            (px as f32, py as f32, sw as f32, sh as f32)
         })
         .unwrap_or((0.0, 0.0, 1440.0, 900.0));
 
@@ -935,7 +923,7 @@ fn main() {
 
         let inspect_spec = AppSpec::new(
             "World Inspector",
-            (348.0, 56.0),
+            (340.0, 48.0),
             || unreachable!(),
             inspect_hud_view,
         );
@@ -1051,6 +1039,7 @@ fn main() {
             }));
 
             let poll_host = host_handle.clone();
+            let poll_pal = palette_handle.clone();
             let poll_overlay = approval_overlay.clone();
             let poll_tray = tray_slot.clone();
             let poll_insp = global_inspector.clone();
@@ -1061,10 +1050,15 @@ fn main() {
                 let has_approvals = !snap.pending_approvals.is_empty();
                 let approvals = snap.pending_approvals.clone();
                 let apps_for_tray = snap.apps.clone();
+                let apps_for_pal = snap.apps.clone();
 
                 poll_host.update(move |h, _| {
                     h.snap = snap;
                     h.perms = perms;
+                });
+
+                poll_pal.update(move |p, _| {
+                    p.apps = apps_for_pal;
                 });
 
                 poll_overlay.update(move |o, _| {
@@ -1141,7 +1135,7 @@ fn main() {
         }
 
         let palette_options = if cfg!(target_os = "macos") {
-            WindowOptions::launcher_panel()
+            WindowOptions::launcher_panel().macos(|m| m.corner_radius(rad::CARD))
         } else {
             WindowOptions::default()
                 .visible(false)
@@ -1152,14 +1146,14 @@ fn main() {
         };
 
         let inspect_options = if cfg!(target_os = "macos") {
-            WindowOptions::launcher_panel()
+            WindowOptions::launcher_panel().macos(|m| m.corner_radius(24.0))
         } else {
             WindowOptions::default()
                 .visible(false)
                 .borderless(true)
                 .transparent(true)
                 .resizable(false)
-                .min_size((320.0, 52.0))
+                .min_size((320.0, 48.0))
         };
 
         let windows: Vec<rune::AnyWindowSpec> = vec![

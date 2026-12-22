@@ -182,6 +182,55 @@ pub fn fetch_snapshot() -> DaemonSnapshot {
                 }
             }
         }
+        // Also discover local native Rune apps (init.js) in apps_root_dir()
+        if let Ok(entries) = std::fs::read_dir(apps_root_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                if !path.join("init.js").is_file() && !path.join("index.html").is_file() {
+                    continue;
+                }
+                let Some(id) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+                    continue;
+                };
+                if snap.apps.iter().any(|a| a.id == id) {
+                    continue;
+                }
+                let mut title = id
+                    .split(['-', '_'])
+                    .filter(|s| !s.is_empty())
+                    .map(|part| {
+                        let mut c = part.chars();
+                        match c.next() {
+                            Some(f) => format!("{}{}", f.to_uppercase(), c.as_str()),
+                            None => String::new(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let mut description = String::new();
+                if let Ok(raw) = std::fs::read_to_string(path.join("manifest.json")) {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                        if let Some(t) = v.get("title").and_then(|x| x.as_str()) {
+                            if !t.trim().is_empty() {
+                                title = t.to_string();
+                            }
+                        }
+                        if let Some(d) = v.get("description").and_then(|x| x.as_str()) {
+                            description = d.to_string();
+                        }
+                    }
+                }
+                snap.apps.push(WorldAppEntry {
+                    id,
+                    title,
+                    description,
+                    dir: path.display().to_string(),
+                });
+            }
+        }
         if let Some(apr_body) = http_get("/approvals?pending=1") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&apr_body) {
                 if let Some(arr) = v.get("approvals").and_then(|x| x.as_array()) {

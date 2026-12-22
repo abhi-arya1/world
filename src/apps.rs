@@ -136,8 +136,9 @@ pub fn state_path(id: &str) -> Result<PathBuf> {
 }
 
 fn load_manifest_for_dir(dir: &Path, fallback_id: &str) -> Option<AppManifest> {
-    let index = dir.join("index.html");
-    if !index.is_file() {
+    let has_index = dir.join("index.html").is_file();
+    let has_init = dir.join("init.js").is_file();
+    if !has_index && !has_init {
         return None;
     }
     let mpath = dir.join("manifest.json");
