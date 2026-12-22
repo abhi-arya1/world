@@ -326,12 +326,82 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
     }
 
     if let Some(script) = &s.script {
-        return el()
+        let insets = cx.chrome_insets();
+        let leading = insets.leading.max(76.0);
+        let trailing = insets.trailing.max(14.0);
+        let active_title = s
+            .active_app
+            .as_ref()
+            .and_then(|id| s.snap.apps.iter().find(|a| &a.id == id))
+            .map(|a| a.title.clone())
+            .unwrap_or_else(|| "Space".to_string());
+
+        let bar = row()
+            .key("app-titlebar")
+            .w_full()
+            .h(38.0)
+            .pl(leading)
+            .pr(trailing)
+            .center_y()
+            .gap(10.0)
+            .fill(p.canvas)
+            .window_drag()
+            .child(
+                row()
+                    .key("app-back-home")
+                    .role("button")
+                    .label("Home")
+                    .h(24.0)
+                    .px(8.0)
+                    .center()
+                    .radius(rad::ROW)
+                    .continuous_corners()
+                    .hover(p.hover)
+                    .press(p.press)
+                    .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                        s.active_app = None;
+                        s.script = None;
+                        s.script_dir = None;
+                        s.status_note = None;
+                    })
+                    .child(text("‹").font(ty::CONTROL).color(p.ink_secondary)),
+            )
+            .child(text(active_title).font(ty::CONTROL).color(p.ink_secondary))
+            .child(el().grow(1.0))
+            .child(
+                row()
+                    .key("app-bar-cmdk")
+                    .role("button")
+                    .label("Command Palette")
+                    .h(24.0)
+                    .px(8.0)
+                    .center()
+                    .radius(rad::ROW)
+                    .continuous_corners()
+                    .hover(p.hover)
+                    .press(p.press)
+                    .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                        if let Some(l) = &s.launcher {
+                            let apps = s.snap.apps.clone();
+                            l.update(move |p, _| {
+                                p.apps = apps;
+                                p.query.clear();
+                                p.picked = 0;
+                            });
+                            l.open();
+                        }
+                    })
+                    .child(text("⌘K").font(ty::MONO).color(p.ink_tertiary)),
+            );
+
+        return col()
             .key("app-surface")
             .w_full()
             .h_full()
             .fill(p.canvas)
-            .child(script.view(cx));
+            .child(bar)
+            .child(el().w_full().h(1.0).fill(p.hairline))
+            .child(el().w_full().grow(1.0).child(script.view(cx)));
     }
 
     // Fallback for HTML-only app
@@ -436,10 +506,30 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
         .child(stage)
 }
 
+fn dispatch_palette_ask(prompt: String) {
+    if prompt.trim().is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let body = serde_json::json!({
+            "app": "command-palette",
+            "prompt": prompt,
+            "context": { "kind": "command_palette_ask" },
+        })
+        .to_string();
+        let _ = daemon::http_post_json("/ask", &body);
+    });
+}
+
 /// Weightless, centered, Liquid Glass ⌘K command palette.
+/// Lets you jump to any space OR send a direct prompt/event straight to your agent.
 fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
     let p = Palette::of(cx.system_dark());
     let matches = filtered_apps(&s.apps, &s.query.text);
+    let trimmed = s.query.text.trim().to_string();
+    let has_ask_row = !trimmed.is_empty();
+    let visible_apps = matches.len().min(5);
+    let total_rows = visible_apps + usize::from(has_ask_row);
 
     let mut content = col()
         .w_full()
@@ -448,7 +538,7 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
         .py(10.0)
         .gap(8.0);
 
-    // Borderless, calm search field
+    // Borderless, calm search & agent prompt field
     content = content.child(
         row()
             .w_full()
@@ -458,15 +548,17 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
             .child(
                 text_input(&s.query, ty::INPUT)
                     .key("palette-input")
-                    .label("Search")
+                    .label("Jump to space or ask agent")
                     .single_line()
                     .grow(1.0)
                     .color(p.ink)
-                    .placeholder("Jump to…", p.ink_tertiary)
+                    .placeholder("Jump to space or ask agent…", p.ink_tertiary)
                     .on_edit(|s: &mut PaletteState| &mut s.query)
                     .on_input_change(|s: &mut PaletteState, _| s.picked = 0)
                     .on_input_key(|s: &mut PaletteState, ev: &KeyEvent, tx: &mut Tx| {
-                        let count = filtered_apps(&s.apps, &s.query.text).len();
+                        let visible_apps = filtered_apps(&s.apps, &s.query.text).len().min(5);
+                        let has_ask = !s.query.text.trim().is_empty();
+                        let count = visible_apps + usize::from(has_ask);
                         match ev.key {
                             Key::Down if count > 0 => s.picked = (s.picked + 1) % count,
                             Key::Up if count > 0 => s.picked = (s.picked + count - 1) % count,
@@ -477,10 +569,18 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                     })
                     .on_submit(|s: &mut PaletteState, tx: &mut Tx| {
                         let matches = filtered_apps(&s.apps, &s.query.text);
-                        if let Some(app) = matches.get(s.picked) {
-                            let id = app.id.clone();
-                            s.host.update(move |h, _| h.open_app(&id));
-                            s.host.focus();
+                        let visible_apps = matches.len().min(5);
+                        let trimmed = s.query.text.trim().to_string();
+                        if s.picked < visible_apps {
+                            if let Some(app) = matches.get(s.picked) {
+                                let id = app.id.clone();
+                                s.host.update(move |h, _| h.open_app(&id));
+                                s.host.focus();
+                                s.query.clear();
+                                tx.close_window();
+                            }
+                        } else if !trimmed.is_empty() {
+                            dispatch_palette_ask(trimmed);
                             s.query.clear();
                             tx.close_window();
                         }
@@ -491,17 +591,17 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
     // Hairline separator
     content = content.child(el().w_full().h(1.0).fill(p.hairline));
 
-    if matches.is_empty() {
+    if total_rows == 0 {
         content = content.child(
             col()
                 .w_full()
                 .py(20.0)
                 .center()
-                .child(text("No matching spaces").font(ty::BODY).color(p.ink_tertiary)),
+                .child(text("Type to ask your agent").font(ty::BODY).color(p.ink_tertiary)),
         );
     } else {
         let mut rows = col().w_full().gap(2.0);
-        for (idx, app) in matches.iter().take(6).enumerate() {
+        for (idx, app) in matches.iter().take(5).enumerate() {
             let selected = idx == s.picked;
             let app_id = app.id.clone();
             let title = app.title.clone();
@@ -528,6 +628,39 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                     .child(text(title).font(ty::CONTROL).color(p.ink)),
             );
         }
+
+        if has_ask_row {
+            let ask_idx = visible_apps;
+            let selected = s.picked == ask_idx;
+            let prompt_for_press = trimmed.clone();
+            rows = rows.child(
+                row()
+                    .key("pal-row-ask-agent")
+                    .role("button")
+                    .label("Send to Agent")
+                    .w_full()
+                    .h(38.0)
+                    .px(10.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(rad::ROW)
+                    .continuous_corners()
+                    .fill(if selected { p.hover } else { Color::TRANSPARENT })
+                    .hover(p.hover)
+                    .on_press(move |s: &mut PaletteState, tx: &mut Tx| {
+                        dispatch_palette_ask(prompt_for_press.clone());
+                        s.query.clear();
+                        tx.close_window();
+                    })
+                    .child(text("↑").font(ty::CONTROL).color(p.accent))
+                    .child(
+                        text(format!("Send to agent: {}", trimmed))
+                            .font(ty::CONTROL)
+                            .color(p.ink),
+                    ),
+            );
+        }
+
         content = content.child(rows);
     }
 
