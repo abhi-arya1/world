@@ -1,0 +1,12 @@
+{
+  "id": "github-focus",
+  "name": "GitHub Focus & Perf",
+  "surface": "browser",
+  "enabled": true,
+  "description": "CSS content-visibility perf boost, lockfile/noise filter, ?w=1 toggle, Copy MD Ref, Pin to Space, and Pi PR review",
+  "match": {
+    "urls": [
+      "*://github.com/*"
+    ]
+  }
+}

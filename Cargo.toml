@@ -1,6 +1,6 @@
 [package]
 name = "world"
-version = "0.2.6"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 authors = ["Abhi Arya"]
@@ -24,6 +24,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

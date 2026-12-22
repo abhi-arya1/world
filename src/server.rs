@@ -1,13 +1,19 @@
 //! World server: serves over local Unix socket (0600) AND optionally over Tailscale
 //! with Rex-style automatic owner-only authentication via tailscaled LocalAPI / Tailscale Serve / userspace node.
+use crate::apps;
 use crate::config;
+use crate::events::{EventBus, event_matches_filter};
+use crate::mods;
 use crate::platform::{DesktopDriver, Platform};
+use crate::sdk;
 use crate::tailscale::{self, AuthPolicy, ManagedNode, SelfIdentity, TailscaleMode};
 use crate::types::*;
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use bytes::Bytes;
-use http_body_util::{BodyExt, Full, Limited};
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, Limited, StreamBody};
+use hyper::body::Frame;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -19,8 +25,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::Semaphore;
+use tokio_stream::wrappers::ReceiverStream;
 
-type RespBody = Full<Bytes>;
+type RespBody = BoxBody<Bytes, std::convert::Infallible>;
+
+fn full_body(bytes: impl Into<Bytes>) -> RespBody {
+    Full::new(bytes.into()).boxed()
+}
 
 pub struct ServeOptions {
     pub socket: Option<PathBuf>,
@@ -42,16 +53,23 @@ fn prompt_disabled_by_env() -> bool {
         .unwrap_or(false)
 }
 
-/// Clear the TCC prompt stamp so the next server start / LaunchAgent boot re-prompts
-/// if macOS Screen Recording or Accessibility permissions are still missing.
+fn prompt_enabled_by_env() -> bool {
+    std::env::var("WORLD_PROMPT_PERMISSIONS")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+/// Clear the TCC prompt stamp so the next explicit permission check can re-prompt.
 pub fn clear_tcc_prompt_stamp() {
     let _ = std::fs::remove_file(config::default_tcc_prompt_stamp_path());
 }
 
-/// Prompt for missing macOS TCC permissions once per explicit start/install.
-/// Uses a state stamp so launchd KeepAlive crash/reboot loops never spam dialogs.
+/// Never spam macOS TCC prompts on routine server starts/restarts.
+/// Only trigger native OS permission dialogs when explicitly opted in via WORLD_PROMPT_PERMISSIONS=1
+/// (and not suppressed by --no-prompt / WORLD_NO_PROMPT=1).
 fn maybe_prompt_permissions_on_startup(no_prompt: bool) {
-    if no_prompt || prompt_disabled_by_env() {
+    if no_prompt || prompt_disabled_by_env() || !prompt_enabled_by_env() {
         return;
     }
     #[cfg(target_os = "macos")]
@@ -96,6 +114,7 @@ enum TransportKind {
     LocalUnix,
     TailscaleTcp,
     TailscaleServeUnix,
+    LocalBridge,
 }
 
 struct TsRuntime {
@@ -188,6 +207,85 @@ impl CoordMapper {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct BrowserFetchJob {
+    id: String,
+    url: String,
+    method: String,
+    #[serde(default)]
+    headers: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    host_match: Option<String>,
+}
+
+struct BrowserFetchHub {
+    queue: tokio::sync::Mutex<std::collections::VecDeque<BrowserFetchJob>>,
+    waiters: tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
+    notify: tokio::sync::Notify,
+}
+
+impl BrowserFetchHub {
+    fn new() -> Self {
+        Self {
+            queue: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
+            waiters: tokio::sync::Mutex::new(std::collections::HashMap::new()),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    async fn enqueue(&self, job: BrowserFetchJob) -> tokio::sync::oneshot::Receiver<serde_json::Value> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        {
+            let mut w = self.waiters.lock().await;
+            w.insert(job.id.clone(), tx);
+        }
+        {
+            let mut q = self.queue.lock().await;
+            q.push_back(job);
+        }
+        self.notify.notify_waiters();
+        rx
+    }
+
+    async fn next_job(&self, timeout: Duration) -> Option<BrowserFetchJob> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            {
+                let mut q = self.queue.lock().await;
+                if let Some(job) = q.pop_front() {
+                    return Some(job);
+                }
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let rem = deadline - now;
+            let _ = tokio::time::timeout(rem, self.notify.notified()).await;
+        }
+    }
+
+    async fn complete(&self, id: &str, result: serde_json::Value) -> bool {
+        let tx = {
+            let mut w = self.waiters.lock().await;
+            w.remove(id)
+        };
+        if let Some(tx) = tx {
+            let _ = tx.send(result);
+            true
+        } else {
+            false
+        }
+    }
+
+    async fn cancel(&self, id: &str) {
+        let mut w = self.waiters.lock().await;
+        w.remove(id);
+    }
+}
+
 struct ServerState {
     driver: Arc<Platform>,
     exec_lock: Arc<Semaphore>,
@@ -198,6 +296,10 @@ struct ServerState {
     auth_policy: AuthPolicy,
     exec_enabled: bool,
     display: Option<String>,
+    events: Arc<EventBus>,
+    browser_fetch: Arc<BrowserFetchHub>,
+    bridge_port: u16,
+    bridge_token: String,
 }
 
 fn hash_ax_snapshot(active: Option<&WindowInfo>, controls: &[ControlInfo]) -> u64 {
@@ -258,7 +360,7 @@ fn json_resp<T: Serialize>(code: StatusCode, body: &T) -> Response<RespBody> {
     Response::builder()
         .status(code)
         .header("content-type", "application/json")
-        .body(Full::new(Bytes::from(bytes)))
+        .body(full_body(bytes))
         .unwrap()
 }
 
@@ -289,21 +391,45 @@ async fn handle_request(
 ) -> Result<Response<RespBody>, std::convert::Infallible> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
     let headers = req.headers().clone();
 
-    // Block cross-origin browser requests on all network transports
-    if headers.contains_key("origin") || headers.contains_key("upgrade") {
-        return Ok(err_resp(StatusCode::FORBIDDEN, "browser/upgrade requests rejected"));
+    if transport == TransportKind::LocalBridge {
+        return Ok(handle_bridge_request(state, method, &path, &query, &headers, req.into_body()).await);
     }
 
-    // Enforce native client header on remote TCP / Tailscale Serve listeners (prevents CSRF / DNS rebinding)
-    if transport != TransportKind::LocalUnix {
-        if headers.get(NATIVE_HEADER).and_then(|v| v.to_str().ok()) != Some("1") {
-            return Ok(err_resp(
-                StatusCode::BAD_REQUEST,
-                "missing x-world-native: 1 header (use the world CLI)",
-            ));
-        }
+    // Handle browser origins on Tailscale Serve: allow same-origin (dashboard served at https://<world-device>.ts.net/)
+    // and chrome-extension:// / moz-extension:// origins; block unrelated third-party sites.
+    let origin = headers.get("origin").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let host_hdr = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let is_ext_origin = origin
+        .as_deref()
+        .map(|o| o.starts_with("chrome-extension://") || o.starts_with("moz-extension://"))
+        .unwrap_or(false);
+    let is_same_origin = origin
+        .as_deref()
+        .map(|o| {
+            !host_hdr.is_empty()
+                && (o.eq_ignore_ascii_case(&format!("https://{host_hdr}"))
+                    || o.eq_ignore_ascii_case(&format!("http://{host_hdr}")))
+        })
+        .unwrap_or(false);
+    if headers.contains_key("upgrade") {
+        return Ok(err_resp(StatusCode::FORBIDDEN, "upgrade requests rejected"));
+    }
+    if origin.is_some()
+        && !(transport == TransportKind::TailscaleServeUnix && (is_ext_origin || is_same_origin))
+    {
+        return Ok(err_resp(StatusCode::FORBIDDEN, "cross-origin browser requests rejected"));
+    }
+    if transport == TransportKind::TailscaleServeUnix && is_ext_origin && method == Method::OPTIONS {
+        return Ok(Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .header("access-control-allow-origin", origin.as_deref().unwrap_or("*"))
+            .header("access-control-allow-headers", "content-type, x-world-native")
+            .header("access-control-allow-methods", "GET, POST, OPTIONS")
+            .body(full_body(Bytes::new()))
+            .unwrap());
     }
 
     // On Tailscale Serve Unix socket (Rex tailnet-serve:// pattern), authenticate via Tailscale-User-Login header!
@@ -337,8 +463,85 @@ async fn handle_request(
         }
         format!("{login} (tailscale-serve)")
     } else {
+        // Enforce native client header on direct Tailscale TCP listener (prevents CSRF / DNS rebinding)
+        if transport == TransportKind::TailscaleTcp
+            && headers.get(NATIVE_HEADER).and_then(|v| v.to_str().ok()) != Some("1")
+        {
+            return Ok(err_resp(
+                StatusCode::BAD_REQUEST,
+                "missing x-world-native: 1 header (use the world CLI)",
+            ));
+        }
         caller
     };
+
+    // World v0.5 Shell, SDK, Static App Assets, and Live SSE Stream (available on Serve + Unix socket)
+    if (method == Method::GET || method == Method::HEAD)
+        && (path == "/" || path == "/ui" || path == "/app")
+    {
+        let html = crate::web_ui::render_surface_host_html();
+        let body = if method == Method::HEAD { Bytes::new() } else { Bytes::from(html.as_bytes().to_vec()) };
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/html; charset=utf-8")
+            .header("cache-control", "no-store")
+            .body(full_body(body))
+            .unwrap());
+    }
+    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.css" {
+        let combined = match apps::read_theme_css() {
+            Some(user_css) if !user_css.trim().is_empty() => {
+                format!("{}\n/* --- user theme.css --- */\n{}\n", sdk::WORLD_CSS, user_css)
+            }
+            _ => sdk::WORLD_CSS.to_string(),
+        };
+        let body = if method == Method::HEAD { Bytes::new() } else { Bytes::from(combined.into_bytes()) };
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/css; charset=utf-8")
+            .header("cache-control", "no-store")
+            .body(full_body(body))
+            .unwrap());
+    }
+    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/theme.css" {
+        let css = apps::read_theme_css().unwrap_or_default();
+        let body = if method == Method::HEAD { Bytes::new() } else { Bytes::from(css.into_bytes()) };
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/css; charset=utf-8")
+            .header("cache-control", "no-store")
+            .body(full_body(body))
+            .unwrap());
+    }
+    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.js" {
+        let body = if method == Method::HEAD { Bytes::new() } else { Bytes::from(sdk::WORLD_JS.as_bytes().to_vec()) };
+        return Ok(Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "application/javascript; charset=utf-8")
+            .header("cache-control", "no-store")
+            .body(full_body(body))
+            .unwrap());
+    }
+    if method == Method::GET && path == "/events/stream" {
+        return Ok(sse_events_response(state.events.clone()));
+    }
+    if (method == Method::GET || method == Method::HEAD) && path == "/me" {
+        return Ok(json_resp(
+            StatusCode::OK,
+            &serde_json::json!({
+                "ok": true,
+                "caller": effective_caller,
+                "hostname": state.hostname,
+                "version": env!("CARGO_PKG_VERSION"),
+            }),
+        ));
+    }
+
+    // On Tailscale Serve, expose /bridge/* directly using Tailscale identity (zero bridge token needed!)
+    if transport == TransportKind::TailscaleServeUnix && path.starts_with("/bridge/") {
+        let resp = handle_bridge_request_authed(state, method, &path, &query, req.into_body()).await;
+        return Ok(resp);
+    }
 
     // Bounded body read (2 MiB max) so malformed/huge payloads cannot OOM the daemon
     let body_bytes = match Limited::new(req.into_body(), MAX_BODY_BYTES).collect().await {
@@ -370,10 +573,270 @@ async fn handle_request(
     };
 
     let res = dispatch(state, method, &path, body_bytes, effective_caller).await;
-    Ok(match res {
+    let mut out = match res {
         Ok(r) => r,
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-    })
+    };
+    if transport == TransportKind::TailscaleServeUnix && is_ext_origin {
+        if let Some(ref o) = origin {
+            if let Ok(v) = hyper::header::HeaderValue::from_str(o) {
+                out.headers_mut().insert("access-control-allow-origin", v);
+            }
+        }
+    }
+    Ok(out)
+}
+
+
+fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            if k == key {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn bridge_resp(code: StatusCode, content_type: &str, body: Vec<u8>) -> Response<RespBody> {
+    Response::builder()
+        .status(code)
+        .header("content-type", content_type)
+        .header("access-control-allow-origin", "*")
+        .header("access-control-allow-headers", "content-type, x-world-token")
+        .header("access-control-allow-methods", "GET, POST, OPTIONS")
+        .header("cache-control", "no-store")
+        .body(full_body(body))
+        .unwrap()
+}
+
+fn sse_events_response(bus: Arc<EventBus>) -> Response<RespBody> {
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(64);
+    let mut sub = bus.subscribe();
+    tokio::spawn(async move {
+        let _ = tx.send(Ok(Frame::data(Bytes::from_static(b": connected
+
+")))).await;
+        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        loop {
+            tokio::select! {
+                ev = sub.recv() => {
+                    match ev {
+                        Ok(record) => {
+                            if let Ok(json) = serde_json::to_string(&record) {
+                                let chunk = format!("data: {json}
+
+");
+                                if tx.send(Ok(Frame::data(Bytes::from(chunk)))).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = ping.tick() => {
+                    if tx.send(Ok(Frame::data(Bytes::from_static(b": keepalive
+
+")))).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let stream = ReceiverStream::new(rx);
+    let body = StreamBody::new(stream).boxed();
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream; charset=utf-8")
+        .header("cache-control", "no-cache")
+        .header("connection", "keep-alive")
+        .body(body)
+        .unwrap()
+}
+
+fn bridge_json<T: Serialize>(code: StatusCode, val: &T) -> Response<RespBody> {
+    let bytes = serde_json::to_vec(val)
+        .unwrap_or_else(|_| br#"{"ok":false,"error":"encode"}"#.to_vec());
+    bridge_resp(code, "application/json", bytes)
+}
+
+async fn handle_bridge_request(
+    state: Arc<ServerState>,
+    method: Method,
+    path: &str,
+    query: &str,
+    headers: &hyper::HeaderMap,
+    body_stream: hyper::body::Incoming,
+) -> Response<RespBody> {
+    if method == Method::OPTIONS {
+        return bridge_resp(StatusCode::NO_CONTENT, "text/plain", Vec::new());
+    }
+
+    // Localhost bridge also serves the World v0.5 shell & SDK when opened via 127.0.0.1:47832
+    if (method == Method::GET || method == Method::HEAD)
+        && (path == "/" || path == "/ui" || path == "/app")
+    {
+        return bridge_resp(
+            StatusCode::OK,
+            "text/html; charset=utf-8",
+            crate::web_ui::render_surface_host_html().as_bytes().to_vec(),
+        );
+    }
+    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.css" {
+        let combined = match apps::read_theme_css() {
+            Some(user_css) if !user_css.trim().is_empty() => {
+                format!("{}\n/* --- user theme.css --- */\n{}\n", sdk::WORLD_CSS, user_css)
+            }
+            _ => sdk::WORLD_CSS.to_string(),
+        };
+        return bridge_resp(StatusCode::OK, "text/css; charset=utf-8", combined.into_bytes());
+    }
+    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/theme.css" {
+        let css = apps::read_theme_css().unwrap_or_default();
+        return bridge_resp(StatusCode::OK, "text/css; charset=utf-8", css.into_bytes());
+    }
+    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.js" {
+        return bridge_resp(StatusCode::OK, "application/javascript; charset=utf-8", sdk::WORLD_JS.as_bytes().to_vec());
+    }
+    if method == Method::GET && path == "/events/stream" {
+        return sse_events_response(state.events.clone());
+    }
+
+    // Localhost v0.5 shell + app routes work directly on 127.0.0.1:47832 without tokens
+    if path == "/apps"
+        || path.starts_with("/apps/")
+        || path.starts_with("/state/")
+        || path == "/ask"
+        || path == "/asks"
+        || path.starts_with("/asks/")
+        || path == "/webhooks"
+        || path.starts_with("/webhooks/")
+        || path == "/activities"
+        || path.starts_with("/activities/")
+        || path == "/approvals"
+        || path.starts_with("/approvals/")
+        || path == "/captures"
+        || path.starts_with("/captures/")
+        || path == "/browser/fetch"
+        || path == "/browser/jobs/next"
+        || path.starts_with("/browser/jobs/")
+        || path == "/me"
+        || path == "/events/emit"
+    {
+        let body_bytes = Limited::new(body_stream, MAX_BODY_BYTES)
+            .collect()
+            .await
+            .map(|b| b.to_bytes())
+            .unwrap_or_default();
+        return match dispatch_v05(state, method, path, body_bytes, "localhost".to_string()).await {
+            Ok(Some(r)) => r,
+            Ok(None) => bridge_json(StatusCode::NOT_FOUND, &ErrorResponse { ok: false, error: format!("unknown route {path}") }),
+            Err(e) => bridge_json(StatusCode::INTERNAL_SERVER_ERROR, &ErrorResponse { ok: false, error: format!("{e:#}") }),
+        };
+    }
+
+    // Constant-time-ish token check via header or ?token= (required for legacy /bridge/* routes)
+    let supplied = headers
+        .get(BRIDGE_TOKEN_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| query_param(query, "token"))
+        .unwrap_or("");
+    if supplied != state.bridge_token {
+        return bridge_json(
+            StatusCode::UNAUTHORIZED,
+            &ErrorResponse { ok: false, error: "invalid or missing x-world-token".into() },
+        );
+    }
+
+    handle_bridge_request_authed(state, method, path, query, body_stream).await
+}
+
+async fn handle_bridge_request_authed(
+    state: Arc<ServerState>,
+    method: Method,
+    path: &str,
+    query: &str,
+    body_stream: hyper::body::Incoming,
+) -> Response<RespBody> {
+    let body = match Limited::new(body_stream, 2 * 1024 * 1024).collect().await {
+        Ok(b) => b.to_bytes(),
+        Err(e) => {
+            return bridge_json(
+                StatusCode::BAD_REQUEST,
+                &ErrorResponse { ok: false, error: format!("body error: {e}") },
+            );
+        }
+    };
+
+    match (method.clone(), path) {
+        (Method::GET, "/" | "/ui" | "/app") => {
+            let html = crate::web_ui::render_surface_host_html();
+            bridge_resp(StatusCode::OK, "text/html; charset=utf-8", html.as_bytes().to_vec())
+        }
+        (Method::GET, "/status" | "/mods")
+        | (Method::POST, "/mods/init" | "/mods/toggle" | "/mods/remove" | "/events/poll" | "/events/emit") => {
+            match dispatch(state.clone(), method, path, body, "local-bridge".into()).await {
+                Ok(r) => r,
+                Err(e) => bridge_json(StatusCode::INTERNAL_SERVER_ERROR, &ErrorResponse { ok: false, error: format!("{e:#}") }),
+            }
+        }
+        (Method::GET, "/bridge/mods/browser") => {
+            let url_filter = query_param(query, "url");
+            match mods::browser_bundle(url_filter) {
+                Ok((version, bundle)) => bridge_json(
+                    StatusCode::OK,
+                    &serde_json::json!({ "ok": true, "version": version, "mods": bundle }),
+                ),
+                Err(e) => bridge_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &ErrorResponse { ok: false, error: format!("{e:#}") },
+                ),
+            }
+        }
+        (Method::POST, "/bridge/emit") => {
+            let req: EventEmitRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    return bridge_json(
+                        StatusCode::BAD_REQUEST,
+                        &ErrorResponse { ok: false, error: format!("{e}") },
+                    );
+                }
+            };
+            let src = req.source.unwrap_or_else(|| "bridge".to_string());
+            let ev = state.events.emit(req.kind.trim(), &src, req.data);
+            bridge_json(StatusCode::OK, &EventEmitResponse { ok: true, event: ev })
+        }
+        (Method::POST, "/bridge/clipboard") => {
+            let val: serde_json::Value = match serde_json::from_slice(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    return bridge_json(
+                        StatusCode::BAD_REQUEST,
+                        &ErrorResponse { ok: false, error: format!("{e}") },
+                    );
+                }
+            };
+            let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let driver = state.driver.clone();
+            let res = tokio::task::spawn_blocking(move || driver.clipboard_set(&text)).await;
+            match res {
+                Ok(Ok(())) => bridge_json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                _ => bridge_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &ErrorResponse { ok: false, error: "clipboard write failed".into() },
+                ),
+            }
+        }
+        _ => bridge_json(
+            StatusCode::NOT_FOUND,
+            &ErrorResponse { ok: false, error: format!("unknown bridge route {path}") },
+        ),
+    }
 }
 
 async fn dispatch(
@@ -734,8 +1197,467 @@ async fn dispatch(
             let resp = tokio::task::spawn_blocking(move || execute_run(&*driver, req, &last_view, &last_ax_hash)).await??;
             Ok(json_resp(StatusCode::OK, &resp))
         }
-        _ => Ok(err_resp(StatusCode::NOT_FOUND, format!("unknown route {path}"))),
+        (Method::POST, "/events/poll") => {
+            let req: EventsPollRequest = if body.is_empty() {
+                EventsPollRequest::default()
+            } else {
+                serde_json::from_slice(&body).context("invalid EventsPollRequest")?
+            };
+            let limit = req.limit.unwrap_or(64).clamp(1, 256);
+            let mut rx = state.events.subscribe();
+            let mut matched: Vec<WorldEvent> = state
+                .events
+                .recent(req.since, limit)
+                .into_iter()
+                .filter(|ev| event_matches_filter(ev, &req.kinds))
+                .collect();
+
+            if matched.is_empty() {
+                let wait_ms = req.wait_ms.unwrap_or(0).min(25_000);
+                if wait_ms > 0 {
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
+                    loop {
+                        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if rem.is_zero() {
+                            break;
+                        }
+                        match tokio::time::timeout(rem, rx.recv()).await {
+                            Ok(Ok(ev)) => {
+                                if event_matches_filter(&ev, &req.kinds) {
+                                    matched.push(ev);
+                                    // Drain any immediately queued matching events
+                                    while matched.len() < limit {
+                                        match rx.try_recv() {
+                                            Ok(next) if event_matches_filter(&next, &req.kinds) => matched.push(next),
+                                            Ok(_) => continue,
+                                            Err(_) => break,
+                                        }
+                                    }
+                                    break;
+                                }
+                            }
+                            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                            _ => break,
+                        }
+                    }
+                }
+            }
+            let next_seq = matched
+                .last()
+                .map(|e| e.seq)
+                .or(req.since)
+                .unwrap_or(0);
+            Ok(json_resp(
+                StatusCode::OK,
+                &EventsPollResponse { ok: true, events: matched, next_seq },
+            ))
+        }
+        (Method::POST, "/events/emit") => {
+            let req: EventEmitRequest = serde_json::from_slice(&body).context("invalid EventEmitRequest")?;
+            ensure!(!req.kind.trim().is_empty(), "event kind cannot be empty");
+            let source = req.source.unwrap_or_else(|| caller.clone());
+            let event = state.events.emit(req.kind.trim(), &source, req.data);
+            Ok(json_resp(StatusCode::OK, &EventEmitResponse { ok: true, event }))
+        }
+        (Method::GET, "/mods") => {
+            let mods_list = mods::list_mods()?;
+            Ok(json_resp(
+                StatusCode::OK,
+                &ModsListResponse {
+                    ok: true,
+                    mods_dir: mods::mods_dir().display().to_string(),
+                    mods: mods_list,
+                    bridge_url: Some(format!("http://127.0.0.1:{}", state.bridge_port)),
+                },
+            ))
+        }
+        (Method::POST, "/mods/init") => {
+            let req: ModInitRequest = serde_json::from_slice(&body).context("invalid ModInitRequest")?;
+            let info = mods::init_mod(
+                &req.id,
+                req.surface,
+                req.name.as_deref(),
+                req.urls,
+                req.events,
+                req.app,
+            )?;
+            Ok(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "mod": info })))
+        }
+        (Method::POST, "/mods/toggle") => {
+            let req: ModToggleRequest = serde_json::from_slice(&body).context("invalid ModToggleRequest")?;
+            let info = mods::set_mod_enabled(&req.id, req.enabled)?;
+            Ok(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "mod": info })))
+        }
+        (Method::POST, "/mods/remove") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid request")?;
+            let id = val.get("id").and_then(|v| v.as_str()).context("missing 'id'")?;
+            let removed = mods::remove_mod(id)?;
+            Ok(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed })))
+        }
+        (m, p) => {
+            if let Some(resp) = dispatch_v05(state, m, p, body, caller).await? {
+                Ok(resp)
+            } else {
+                Ok(err_resp(StatusCode::NOT_FOUND, format!("unknown route {p}")))
+            }
+        }
     }
+}
+
+async fn dispatch_v05(
+    state: Arc<ServerState>,
+    method: Method,
+    path: &str,
+    body: Bytes,
+    caller: String,
+) -> Result<Option<Response<RespBody>>> {
+    match (method.clone(), path) {
+        (Method::GET, "/me") => {
+            return Ok(Some(json_resp(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "ok": true,
+                    "caller": caller,
+                    "hostname": state.hostname,
+                    "version": env!("CARGO_PKG_VERSION"),
+                }),
+            )));
+        }
+        (Method::POST, "/events/emit") => {
+            let req: EventEmitRequest = serde_json::from_slice(&body).context("invalid EventEmitRequest")?;
+            let src = req.source.unwrap_or_else(|| caller.clone());
+            let ev = state.events.emit(req.kind.trim(), &src, req.data);
+            return Ok(Some(json_resp(StatusCode::OK, &EventEmitResponse { ok: true, event: ev })));
+        }
+        (Method::GET, "/apps") => {
+            let list = apps::list_apps()?;
+            return Ok(Some(json_resp(
+                StatusCode::OK,
+                &serde_json::json!({
+                    "ok": true,
+                    "apps_dir": apps::apps_dir().display().to_string(),
+                    "apps": list,
+                }),
+            )));
+        }
+        (Method::POST, "/apps/init") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid request")?;
+            let id = val.get("id").and_then(|v| v.as_str()).context("missing 'id'")?;
+            let title = val.get("title").and_then(|v| v.as_str());
+            let description = val.get("description").and_then(|v| v.as_str());
+            let (manifest, dir) = apps::init_app(id, title, description)?;
+            state.events.emit("app_reloaded", &caller, serde_json::json!({ "app": manifest.id }));
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": manifest, "path": dir.display().to_string() }))));
+        }
+        (Method::POST, "/apps/fork") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid request")?;
+            let from = val.get("from").and_then(|v| v.as_str()).context("missing 'from'")?;
+            let to = val.get("to").and_then(|v| v.as_str()).context("missing 'to'")?;
+            let title = val.get("title").and_then(|v| v.as_str());
+            let (manifest, dir) = apps::fork_app(from, to, title)?;
+            state.events.emit("app_reloaded", &caller, serde_json::json!({ "app": manifest.id, "forked_from": from }));
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": manifest, "path": dir.display().to_string() }))));
+        }
+        (Method::POST, "/apps/remove") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid request")?;
+            let id = val.get("id").and_then(|v| v.as_str()).context("missing 'id'")?;
+            let removed = apps::remove_app(id)?;
+            if removed {
+                state.events.emit("app_reloaded", &caller, serde_json::json!({ "app": id, "removed": true }));
+            }
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
+        }
+        (Method::POST, "/ask") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid /ask JSON")?;
+            let app = val.get("app").and_then(|v| v.as_str()).unwrap_or("world");
+            let prompt = val.get("prompt").and_then(|v| v.as_str()).context("missing 'prompt'")?;
+            let ctx = val.get("context").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let rec = apps::create_ask(Some(app.to_string()), prompt.to_string(), ctx, Some(caller.clone()))?;
+            state.events.emit("ask_created", &caller, serde_json::to_value(&rec).unwrap_or_default());
+            apps::dispatch_webhooks("ask", serde_json::to_value(&rec).unwrap_or_default());
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "ask": rec }))));
+        }
+        (Method::GET, "/asks") => {
+            let list = apps::list_asks(false, 50)?;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "asks": list }))));
+        }
+        (Method::GET, "/approvals") => {
+            let list = apps::list_approvals(false)?;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "approvals": list }))));
+        }
+        (Method::POST, "/approvals") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid approval JSON")?;
+            let action = val.get("action").and_then(|v| v.as_str()).context("missing 'action'")?.to_string();
+            let app = val.get("app").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let detail = val.get("detail").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let rec = apps::create_approval(app, action, detail, Some(caller.clone()))?;
+            state.events.emit("approval_requested", &caller, serde_json::to_value(&rec).unwrap_or_default());
+            apps::dispatch_webhooks("approval", serde_json::to_value(&rec).unwrap_or_default());
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "approval": rec }))));
+        }
+        (Method::GET, "/captures") => {
+            let list = apps::list_api_captures(60)?;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "captures": list }))));
+        }
+        (Method::GET, p) if p.starts_with("/captures/") => {
+            let needle = p.trim_start_matches("/captures/").trim_matches('/').to_lowercase();
+            let mut list = apps::list_api_captures(100)?;
+            list.retain(|c| c.host.to_lowercase().contains(&needle) || c.id.to_lowercase().contains(&needle));
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "captures": list }))));
+        }
+        (Method::POST, "/captures") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid capture JSON")?;
+            let host = val.get("host").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+            let title = val.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let page_url = val.get("page_url").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let merge = val.get("merge").and_then(|v| v.as_bool()).unwrap_or(true);
+            let endpoints: Vec<apps::CapturedEndpoint> = val
+                .get("endpoints")
+                .cloned()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            let cap = apps::upsert_api_capture(host, title, page_url, endpoints, merge)?;
+            state.events.emit("api_captured", &caller, serde_json::json!({
+                "id": cap.id,
+                "host": cap.host,
+                "count": cap.endpoints.len(),
+            }));
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "capture": cap }))));
+        }
+        (Method::POST, "/browser/fetch") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid browser fetch JSON")?;
+            let url = val.get("url").and_then(|v| v.as_str()).context("missing 'url'")?.to_string();
+            let method_str = val.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_uppercase();
+            let headers: std::collections::BTreeMap<String, String> = val
+                .get("headers")
+                .and_then(|v| v.as_object())
+                .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
+                .unwrap_or_default();
+            let req_body = val.get("body").map(|v| {
+                if let Some(s) = v.as_str() {
+                    s.to_string()
+                } else {
+                    v.to_string()
+                }
+            });
+            let host_match = val.get("host_match").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let timeout_ms = val.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(15_000).clamp(1_000, 60_000);
+            let job_id = format!(
+                "bf-{:x}",
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let job = BrowserFetchJob {
+                id: job_id.clone(),
+                url,
+                method: method_str,
+                headers,
+                body: req_body,
+                host_match,
+            };
+            let rx = state.browser_fetch.enqueue(job).await;
+            match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
+                Ok(Ok(res)) => return Ok(Some(json_resp(StatusCode::OK, &res))),
+                _ => {
+                    state.browser_fetch.cancel(&job_id).await;
+                    return Ok(Some(json_resp(
+                        StatusCode::GATEWAY_TIMEOUT,
+                        &serde_json::json!({
+                            "ok": false,
+                            "error": "browser_fetch timed out waiting for Chrome extension (is Chrome open with the World v0.6 extension loaded?)"
+                        }),
+                    )));
+                }
+            }
+        }
+        (Method::GET, "/browser/jobs/next") => {
+            let job = state.browser_fetch.next_job(Duration::from_secs(20)).await;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "job": job }))));
+        }
+        (Method::POST, p) if p.starts_with("/browser/jobs/") && p.ends_with("/reply") => {
+            let id = p.trim_start_matches("/browser/jobs/").trim_end_matches("/reply").trim_matches('/');
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid browser job reply JSON")?;
+            let matched = state.browser_fetch.complete(id, val).await;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "matched": matched }))));
+        }
+        (Method::GET, "/webhooks") => {
+            let list = apps::list_webhooks()?;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "webhooks": list }))));
+        }
+        (Method::POST, "/webhooks") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid webhook JSON")?;
+            let url = val.get("url").and_then(|v| v.as_str()).context("missing 'url'")?;
+            let events: Vec<String> = val
+                .get("events")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .unwrap_or_default();
+            let hook = apps::add_webhook(url, events)?;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "webhook": hook }))));
+        }
+        (Method::GET, "/activities") => {
+            let list = apps::list_activities()?;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "activities": list }))));
+        }
+        (Method::POST, "/activities") => {
+            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid activity JSON")?;
+            let id = val.get("id").and_then(|v| v.as_str()).context("missing 'id'")?;
+            let title = val.get("title").and_then(|v| v.as_str()).unwrap_or(id);
+            let subtitle = val.get("subtitle").and_then(|v| v.as_str()).map(str::to_string);
+            let app = val.get("app").and_then(|v| v.as_str()).map(str::to_string);
+            let progress = val.get("progress").and_then(|v| v.as_f64());
+            let tone = val.get("tone").and_then(|v| v.as_str()).map(str::to_string);
+            let act = apps::upsert_activity(id, title.to_string(), subtitle, app, progress, tone)?;
+            state.events.emit("activity_updated", &caller, serde_json::to_value(&act).unwrap_or_default());
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "activity": act }))));
+        }
+        _ => {}
+    }
+
+    // Dynamic prefix routes: /apps/<id>/..., /state/<id>, /asks/<id>/reply, /webhooks/<id>, /activities/<id>
+    if let Some(rest) = path.strip_prefix("/state/") {
+        let app_id = rest.trim_matches('/');
+        if !app_id.is_empty() && !app_id.contains('/') {
+            return match method {
+                Method::GET => {
+                    let val = apps::get_state(app_id)?;
+                    Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": app_id, "state": val }))))
+                }
+                Method::PUT | Method::POST => {
+                    let val: serde_json::Value = serde_json::from_slice(&body).context("invalid state JSON")?;
+                    let saved = apps::set_state(app_id, val)?;
+                    state.events.emit("state_changed", &caller, serde_json::json!({ "app": app_id, "state": saved }));
+                    Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": app_id, "state": saved }))))
+                }
+                Method::PATCH => {
+                    let patch: serde_json::Value = serde_json::from_slice(&body).context("invalid patch JSON")?;
+                    let saved = apps::patch_state(app_id, patch)?;
+                    state.events.emit("state_changed", &caller, serde_json::json!({ "app": app_id, "state": saved }));
+                    Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": app_id, "state": saved }))))
+                }
+                _ => Ok(None),
+            };
+        }
+    }
+
+    if let Some(rest) = path.strip_prefix("/asks/") {
+        if let Some(id) = rest.strip_suffix("/reply") {
+            if method == Method::POST {
+                let val: serde_json::Value = serde_json::from_slice(&body).context("invalid reply JSON")?;
+                let reply = val.get("reply").and_then(|v| v.as_str()).context("missing 'reply'")?;
+                let rec = apps::reply_ask(id, reply.to_string())?;
+                state.events.emit("ask_replied", &caller, serde_json::to_value(&rec).unwrap_or_default());
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "ask": rec }))));
+            }
+        }
+    }
+
+    if let Some(id) = path.strip_prefix("/webhooks/") {
+        if method == Method::DELETE && !id.is_empty() && !id.contains('/') {
+            let removed = apps::remove_webhook(id)?;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
+        }
+    }
+
+    if let Some(id) = path.strip_prefix("/activities/") {
+        if method == Method::DELETE && !id.is_empty() && !id.contains('/') {
+            let removed = apps::remove_activity(id)?;
+            state.events.emit("activity_updated", &caller, serde_json::json!({ "id": id, "removed": removed }));
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
+        }
+    }
+
+    if let Some(rest) = path.strip_prefix("/approvals/") {
+        let mut parts = rest.splitn(2, '/');
+        let apr_id = parts.next().unwrap_or("");
+        let sub = parts.next().unwrap_or("");
+        if method == Method::POST && (sub == "approve" || sub == "deny") {
+            let approved = sub == "approve";
+            let note = if body.is_empty() {
+                None
+            } else {
+                serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .and_then(|v| v.get("note").and_then(|n| n.as_str()).map(|s| s.to_string()))
+            };
+            let Some(rec) = apps::decide_approval(apr_id, approved, note)? else {
+                return Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("approval '{apr_id}' not found"))));
+            };
+            state.events.emit("approval_decided", &caller, serde_json::to_value(&rec).unwrap_or_default());
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "approval": rec }))));
+        }
+    }
+
+    if let Some(rest) = path.strip_prefix("/apps/") {
+        let mut parts = rest.splitn(2, '/');
+        let app_id = parts.next().unwrap_or("");
+        let sub = parts.next().unwrap_or("");
+        if !app_id.is_empty() {
+            if method == Method::POST && sub == "checkpoint" {
+                let val: serde_json::Value = if body.is_empty() {
+                    serde_json::json!({})
+                } else {
+                    serde_json::from_slice(&body).unwrap_or_else(|_| serde_json::json!({}))
+                };
+                let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("checkpoint");
+                let commit = apps::checkpoint_app(app_id, msg)?;
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "commit": commit }))));
+            }
+            if method == Method::POST && sub == "undo" {
+                let summary = apps::undo_app(app_id)?;
+                state.events.emit("app_reloaded", &caller, serde_json::json!({ "app": app_id, "undone": true }));
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "summary": summary }))));
+            }
+            if method == Method::GET && sub == "history" {
+                let commits = apps::app_history(app_id, 30)?;
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "commits": commits }))));
+            }
+            if method == Method::POST && sub == "reveal" {
+                let dir = apps::app_dir(app_id)?;
+                if !dir.is_dir() {
+                    return Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("app '{app_id}' not found"))));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let _ = std::process::Command::new("open").arg(&dir).spawn();
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+                }
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({
+                    "ok": true,
+                    "path": dir.display().to_string(),
+                }))));
+            }
+            if method == Method::GET || method == Method::HEAD {
+                let rel = if sub.is_empty() { "index.html" } else { sub };
+                let Some((file_path, ct)) = apps::resolve_app_asset(app_id, rel)? else {
+                    return Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("app file not found: {rel}"))));
+                };
+                let raw = std::fs::read(&file_path).with_context(|| format!("failed to read {}", file_path.display()))?;
+                let payload = if ct.starts_with("text/html") {
+                    let s = String::from_utf8_lossy(&raw);
+                    apps::inject_sdk_into_html(app_id, &s).into_bytes()
+                } else {
+                    raw
+                };
+                let body_bytes = if method == Method::HEAD { Bytes::new() } else { Bytes::from(payload) };
+                return Ok(Some(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", ct)
+                        .header("cache-control", "no-store")
+                        .body(full_body(body_bytes))
+                        .unwrap(),
+                ));
+            }
+        }
+    }
+
+    Ok(None)
 }
 
 fn step_name(s: &Step) -> &'static str {
@@ -1651,7 +2573,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
     let effective_ts_mode = if opts.tailscale {
         match opts.tailscale_mode {
             TailscaleMode::Auto => {
-                if tailscale::find_tailscaled_bin().is_some() {
+                if tailscale::has_dedicated_node_runtime() {
                     TailscaleMode::Node
                 } else {
                     TailscaleMode::Host
@@ -1699,6 +2621,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                     &serve_sock,
                     opts.port,
                     opts.tailscale_auth_key.as_deref(),
+                    opts.allow_members,
                 )
                 .await?;
                 ts_self = node.identity.clone();
@@ -1746,8 +2669,16 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         }
     }
 
+    let events_bus = EventBus::new();
+    let bridge_port: u16 = std::env::var("WORLD_BRIDGE_PORT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(DEFAULT_BRIDGE_PORT);
+    let bridge_token = config::load_or_create_bridge_token()
+        .unwrap_or_else(|_| "world-local-bridge".to_string());
+
     let state = Arc::new(ServerState {
-        driver,
+        driver: driver.clone(),
         exec_lock: Arc::new(Semaphore::new(1)),
         hostname: hostname.clone(),
         ts: std::sync::RwLock::new(TsRuntime {
@@ -1761,16 +2692,44 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         auth_policy,
         exec_enabled: !opts.no_exec,
         display: opts.display.clone().or_else(|| std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())),
+        events: events_bus.clone(),
+        browser_fetch: Arc::new(BrowserFetchHub::new()),
+        bridge_port,
+        bridge_token,
     });
+
+    // Lazy OS event watcher + deterministic event-mod runner + live apps/state fs watcher
+    let event_watcher_task = events_bus.spawn_watcher(driver);
+    let _apps_watcher_task = apps::spawn_fs_watcher(events_bus.clone());
+    let mod_runner_task = mods::spawn_event_mod_runner(events_bus, state.exec_enabled);
+
+    // Localhost-only browser/HUD bridge (127.0.0.1:47832, gated by 0600 bridge.token)
+    let bridge_listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], bridge_port)))
+        .await
+        .ok();
 
     let login_watcher = if let Some(ref node) = managed_node {
         if node.identity.is_none() {
             let watch_state = state.clone();
             let ts_sock = node.sock_path.clone();
+            let status_file = node.status_file.clone();
             let serve_sock = config::runtime_dir().join("serve.sock");
             let port = opts.port;
             Some(tokio::spawn(async move {
-                if let Some((me, url)) = tailscale::complete_managed_node_login(&ts_sock, &serve_sock, port).await {
+                let auth_state = watch_state.clone();
+                if let Some((me, url)) = tailscale::complete_managed_node_login(
+                    &ts_sock,
+                    status_file.as_deref(),
+                    &serve_sock,
+                    port,
+                    move |new_auth| {
+                        if let Ok(mut g) = auth_state.ts.write() {
+                            g.auth_url = Some(new_auth);
+                        }
+                    },
+                )
+                .await
+                {
                     eprintln!("  tailscale: signed in & ready -> {url} ({})", me.ip);
                     if let Ok(mut g) = watch_state.ts.write() {
                         g.self_id = Some(me);
@@ -1786,12 +2745,13 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         None
     };
 
-    // Write PID file
+    // Write PID file (recording ownership so a retiring server never unlinks a newer server's sockets)
+    let my_pid = std::process::id();
     let pid_path = config::default_pid_path();
     if let Some(p) = pid_path.parent() {
         let _ = config::ensure_private_dir(p);
     }
-    let _ = std::fs::write(&pid_path, format!("{}\n", std::process::id()));
+    let _ = std::fs::write(&pid_path, format!("{my_pid}\n"));
 
     // 1. Local Unix socket listener (0600, owner-only via filesystem permissions)
     let sock_path = opts.socket.unwrap_or_else(config::default_socket_path);
@@ -1811,6 +2771,9 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
 
     eprintln!("world server v{} listening:", env!("CARGO_PKG_VERSION"));
     eprintln!("  local:     unix://{}", sock_path.display());
+    if bridge_listener.is_some() {
+        eprintln!("  bridge:    http://127.0.0.1:{bridge_port} (mods + HUD, token in ~/.local/state/world/bridge.token)");
+    }
     if let Some(ref mode) = ts_mode_label {
         if let Some(ref me) = ts_self {
             let url = ts_url.as_deref().unwrap_or(&me.dns_name);
@@ -1844,6 +2807,25 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                 let _ = http1::Builder::new().serve_connection(io, svc).await;
             });
         }
+    });
+
+    let bridge_task = bridge_listener.map(|listener| {
+        let bridge_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let st = bridge_state.clone();
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(move |req| {
+                        handle_request(st.clone(), req, "local-bridge".to_string(), TransportKind::LocalBridge)
+                    });
+                    let _ = http1::Builder::new().serve_connection(io, svc).await;
+                });
+            }
+        })
     });
 
     let serve_sock_to_clean = serve_listener.as_ref().map(|(_, p)| p.clone());
@@ -1914,6 +2896,11 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
     }
 
     unix_task.abort();
+    event_watcher_task.abort();
+    mod_runner_task.abort();
+    if let Some(t) = bridge_task {
+        t.abort();
+    }
     if let Some(t) = login_watcher {
         t.abort();
     }
@@ -1924,11 +2911,20 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         t.abort();
     }
     drop(managed_node);
-    if let Some(p) = serve_sock_to_clean {
-        let _ = std::fs::remove_file(p);
+    // Only unlink shared sockets & PID file if we are still the active server PID.
+    // Prevents an exiting/restarting old server from deleting a newer server's serve.sock (which caused 502s).
+    let still_owner = std::fs::read_to_string(&pid_path)
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .map(|p| p == my_pid)
+        .unwrap_or(false);
+    if still_owner {
+        if let Some(p) = serve_sock_to_clean {
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = std::fs::remove_file(&sock_path);
+        let _ = std::fs::remove_file(&pid_path);
     }
-    let _ = std::fs::remove_file(&sock_path);
-    let _ = std::fs::remove_file(&pid_path);
     Ok(())
 }
 
@@ -1937,22 +2933,32 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
 /// `--tailscale` was requested) or on a different binary version, restarts it cleanly.
 pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
     let sock = opts.socket.unwrap_or_else(config::default_socket_path);
-    if !opts.no_prompt && !prompt_disabled_by_env() {
+    if !opts.no_prompt && !prompt_disabled_by_env() && prompt_enabled_by_env() {
         clear_tcc_prompt_stamp();
     }
     if sock.exists() {
         if let Ok(st) = crate::client::Client::local().status().await {
             let ts_active = st.tailscale_ip.is_some() || st.tailscale_auth_url.is_some();
-            let missing_perms = !st.screen_recording || !st.accessibility;
+            let mode_mismatch = opts.tailscale
+                && match opts.tailscale_mode {
+                    TailscaleMode::Node => !st.tailscale_mode.as_deref().unwrap_or("").starts_with("node"),
+                    TailscaleMode::Serve => st.tailscale_mode.as_deref() != Some("tailnet-serve"),
+                    TailscaleMode::Host => st.tailscale_mode.as_deref() != Some("host-tailnet"),
+                    TailscaleMode::Auto => false,
+                };
             let needs_restart = (opts.tailscale && !ts_active)
+                || (!opts.tailscale && ts_active)
+                || mode_mismatch
                 || (opts.no_exec && st.exec_enabled)
                 || (!opts.no_exec && !st.exec_enabled)
-                || st.version != env!("CARGO_PKG_VERSION")
-                || (!opts.no_prompt && !prompt_disabled_by_env() && missing_perms);
+                || st.version != env!("CARGO_PKG_VERSION");
             if !needs_restart {
                 return Ok(sock);
             }
             let _ = stop_background();
+            if sock.exists() {
+                let _ = std::fs::remove_file(&sock);
+            }
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
     }
@@ -2012,12 +3018,15 @@ pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
             });
         }
     }
-    let _child = cmd.spawn().context("failed to spawn detached world server")?;
+    let child = cmd.spawn().context("failed to spawn detached world server")?;
+    let expected_pid = child.id();
 
-    let deadline = Instant::now() + Duration::from_secs(12);
+    let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
-        if crate::client::Client::local().status().await.is_ok() {
-            return Ok(sock);
+        if let Ok(st) = crate::client::Client::local().status().await {
+            if st.pid == expected_pid {
+                return Ok(sock);
+            }
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }

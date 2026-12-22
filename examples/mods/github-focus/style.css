@@ -1,0 +1,117 @@
+/* World Mod: github-focus — sleek, fast, genuinely useful GitHub review & performance mode */
+
+/* Perf: virtualize offscreen PR diff files and long timelines via CSS content-visibility */
+.file.js-file,
+.TimelineItem,
+.js-timeline-item,
+.review-thread-component,
+.js-issue-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+/* Perf: cut decorative animations & sidebar clutter */
+.js-notice,
+.news .dashboard-changelog,
+.dashboard-sidebar .js-repos-container .f6.color-fg-muted,
+aside[aria-label="Explore"],
+.gh-header-sticky.is-stuck {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* Cleaner focus spacing on PRs and Issues */
+.Layout-main {
+  max-width: 100% !important;
+}
+
+/* Subtle top status accent line (2px, sleek instead of loud banner) */
+body::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #6366f1, #8b5cf6, #06b6d4);
+  z-index: 2147483645;
+  pointer-events: none;
+}
+
+/* Subtle macOS-style floating command pill */
+#world-gh-bar {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483646;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: rgba(20, 22, 28, 0.86);
+  backdrop-filter: blur(18px) saturate(160%);
+  -webkit-backdrop-filter: blur(18px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+  color: #f3f4f6;
+  font: 500 12px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  user-select: none;
+}
+
+#world-gh-bar .wgh-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #34d399;
+  box-shadow: 0 0 8px rgba(52, 211, 153, 0.7);
+  margin-left: 2px;
+}
+
+#world-gh-bar .wgh-ref {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #d1d5db;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11px;
+  padding: 0 4px;
+}
+
+#world-gh-bar button {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.08);
+  color: #f9fafb;
+  font: 500 11.5px/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  padding: 5px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+#world-gh-bar button:hover {
+  background: rgba(139, 92, 246, 0.35);
+  border-color: rgba(167, 139, 250, 0.55);
+}
+
+#world-gh-bar button.wgh-primary {
+  background: rgba(99, 102, 241, 0.42);
+  border-color: rgba(129, 140, 248, 0.55);
+}
+
+#world-gh-bar .wgh-toast {
+  color: #6ee7b7;
+  font-size: 11px;
+  padding: 0 4px;
+}
+
+#world-gh-bar.collapsed .wgh-hideable {
+  display: none;
+}
+
+/* Diff focus mode: hide generated/lock files when toggled */
+html.world-gh-clean-diff .file.js-file[data-world-noise="1"] {
+  display: none !important;
+}

@@ -58,6 +58,46 @@ pub fn default_tcc_prompt_stamp_path() -> PathBuf {
     state_dir().join("tcc_prompted")
 }
 
+pub fn bridge_token_path() -> PathBuf {
+    state_dir().join("bridge.token")
+}
+
+/// Load or create a random 0600 loopback bridge token for the local Chrome extension + HUD.
+pub fn load_or_create_bridge_token() -> Result<String> {
+    let path = bridge_token_path();
+    if path.is_file() {
+        let raw = std::fs::read_to_string(&path)?;
+        let tok = raw.trim();
+        if tok.len() >= 16 {
+            return Ok(tok.to_string());
+        }
+    }
+    if let Some(p) = path.parent() {
+        ensure_private_dir(p)?;
+    }
+    let mut raw = [0u8; 24];
+    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = f.read_exact(&mut raw);
+    } else {
+        let t = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        for (i, b) in raw.iter_mut().enumerate() {
+            *b = ((t >> ((i % 16) * 4)) as u8) ^ (i as u8).wrapping_mul(37);
+        }
+    }
+    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(&path, format!("{token}\n"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(token)
+}
+
 pub fn default_screenshots_dir() -> PathBuf {
     let temp = home_dir().join("Temp");
     if temp.is_dir() {

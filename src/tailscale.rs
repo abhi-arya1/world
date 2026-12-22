@@ -190,6 +190,47 @@ pub fn find_tailscale_bin() -> &'static str {
     "tailscale"
 }
 
+/// Locate the bundled `world-tsnet` helper binary (sibling of `world`, or on PATH / Homebrew / ~/.local/bin).
+pub fn find_tsnet_helper_bin() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join("world-tsnet");
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        let local_bin = PathBuf::from(&home).join(".local/bin/world-tsnet");
+        if local_bin.is_file() {
+            return Some(local_bin);
+        }
+    }
+    for path in [
+        "/opt/homebrew/bin/world-tsnet",
+        "/usr/local/bin/world-tsnet",
+        "/usr/bin/world-tsnet",
+    ] {
+        let p = PathBuf::from(path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let p = dir.join("world-tsnet");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn has_dedicated_node_runtime() -> bool {
+    find_tsnet_helper_bin().is_some() || find_tailscaled_bin().is_some()
+}
+
 pub fn find_tailscaled_bin() -> Option<PathBuf> {
     for path in [
         "/usr/sbin/tailscaled",
@@ -508,33 +549,153 @@ pub async fn authorize_peer(
     Ok(caller)
 }
 
-/// Configure the host's existing `tailscale serve` CLI to forward HTTPS or HTTP to a local Unix socket.
+/// Configure the host's existing `tailscale serve` CLI to forward HTTPS (for browsers/apps)
+/// and HTTP (for zero-overhead CLI/agent TCP clients) to World's serve Unix socket.
 /// Matches Rex's `tailnet-serve://` listener: tailscaled terminates TLS and injects `Tailscale-User-Login`.
 pub async fn configure_host_serve(serve_sock: &Path, port: u16) -> Result<String> {
     let bin = find_tailscale_bin();
     let target = format!("unix:{}", serve_sock.display());
-    let port_flag = format!("--http={port}");
-    let out = Command::new(bin)
-        .args(["serve", "--bg", "--yes", &port_flag, &target])
+    let https_port = if port == 443 { 443 } else { port + 1 };
+    let http_flag = format!("--http={port}");
+    let https_flag = format!("--https={https_port}");
+
+    // Always bind tailnet HTTP on `port` so `world -S <host>` stays fast & compatible
+    let out_http = Command::new(bin)
+        .args(["serve", "--bg", "--yes", &http_flag, &target])
         .stdin(std::process::Stdio::null())
         .output()
         .await
         .with_context(|| format!("failed to run {bin} serve"))?;
     ensure!(
-        out.status.success(),
-        "tailscale serve failed: {}",
-        String::from_utf8_lossy(&out.stderr).trim()
+        out_http.status.success(),
+        "tailscale serve ({http_flag}) failed: {}",
+        String::from_utf8_lossy(&out_http.stderr).trim()
     );
+
+    // Also expose automatic Tailscale HTTPS on `https_port` (for macOS ATS, World.app, Chrome extension)
+    let out_https = Command::new(bin)
+        .args(["serve", "--bg", "--yes", &https_flag, &target])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await;
+
     let (me, _) = status(true).await?;
-    Ok(format!("http://{}:{port}", me.dns_name))
+    if matches!(out_https, Ok(ref o) if o.status.success()) {
+        if https_port == 443 {
+            Ok(format!("https://{}", me.dns_name))
+        } else {
+            Ok(format!("https://{}:{https_port}", me.dns_name))
+        }
+    } else {
+        Ok(format!("http://{}:{port}", me.dns_name))
+    }
+}
+
+/// Wire a dedicated `world-<device>` managed tailscaled node to serve:
+/// 1. `https://<world-device>.ts.net` on port 443 (standard HTTPS — zero port numbers, macOS ATS & Chrome happy!)
+/// 2. `http://<world-device>.ts.net:<port>` (default 47831) so existing `world -S world-<device>` works seamlessly.
+async fn wire_managed_node_serve(
+    tailscale_cli: &str,
+    ts_sock: &Path,
+    serve_sock: &Path,
+    me: &SelfIdentity,
+    port: u16,
+) -> Option<String> {
+    let target = format!("unix:{}", serve_sock.display());
+    let sock_arg = format!("--socket={}", ts_sock.display());
+    let http_flag = format!("--http={port}");
+
+    // 1. Standard HTTPS on :443 (just like https://rex-abhia.taildd57cd.ts.net)
+    let https_ok = Command::new(tailscale_cli)
+        .arg(&sock_arg)
+        .args(["serve", "--bg", "--yes", "--https=443", &target])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    // 2. Direct tailnet HTTP on :port (47831) for raw world CLI/MCP clients
+    let http_ok = Command::new(tailscale_cli)
+        .arg(&sock_arg)
+        .args(["serve", "--bg", "--yes", &http_flag, &target])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if https_ok {
+        Some(format!("https://{}", me.dns_name))
+    } else if http_ok {
+        Some(format!("http://{}:{port}", me.dns_name))
+    } else {
+        None
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TsnetStatusFile {
+    state: String,
+    #[serde(default)]
+    hostname: String,
+    #[serde(default)]
+    dns_name: String,
+    #[serde(default)]
+    ip: String,
+    #[serde(default)]
+    https_url: String,
+    #[serde(default)]
+    http_url: String,
+    #[serde(default)]
+    auth_url: String,
+    #[serde(default)]
+    owner_login: String,
+    #[serde(default)]
+    owner_id: i64,
+}
+
+impl TsnetStatusFile {
+    fn to_identity(&self) -> Option<SelfIdentity> {
+        if self.state != "running" || self.dns_name.is_empty() {
+            return None;
+        }
+        let ip = self.ip.parse::<Ipv4Addr>().ok()?;
+        Some(SelfIdentity {
+            hostname: self.hostname.clone(),
+            dns_name: self.dns_name.clone(),
+            ip,
+            user_id: self.owner_id,
+            login_name: self.owner_login.clone(),
+            stable_id: String::new(),
+        })
+    }
+
+    fn best_url(&self) -> Option<String> {
+        if !self.https_url.is_empty() {
+            Some(self.https_url.clone())
+        } else if !self.http_url.is_empty() {
+            Some(self.http_url.clone())
+        } else if !self.dns_name.is_empty() {
+            Some(format!("https://{}", self.dns_name))
+        } else {
+            None
+        }
+    }
+}
+
+fn read_tsnet_status_file(path: &Path) -> Option<TsnetStatusFile> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
 }
 
 /// Managed dedicated userspace Tailscale node (`world-<devicename>.<tailnet>.ts.net`).
-/// Uses the system `tailscaled` binary in `--tun=userspace-networking` mode with private state in
-/// `~/.local/state/world/tsnet/` — zero root needed, zero Go/CGO bloat in `world`!
+/// Prefers the bundled `world-tsnet` helper (zero root, automatic HTTPS :443 + HTTP :47831 on macOS & Linux)
+/// and falls back to system `tailscaled` when `world-tsnet` isn't installed.
 pub struct ManagedNode {
     pub child: tokio::process::Child,
     pub sock_path: PathBuf,
+    pub status_file: Option<PathBuf>,
     pub hostname: String,
     pub identity: Option<SelfIdentity>,
     pub auth_url: Option<String>,
@@ -553,9 +714,74 @@ pub async fn start_managed_node(
     serve_sock: &Path,
     port: u16,
     auth_key: Option<&str>,
+    allow_members: bool,
 ) -> Result<ManagedNode> {
+    // 1. Prefer bundled world-tsnet helper (works on macOS + Linux, zero root, automatic TLS on :443)
+    if let Some(helper) = find_tsnet_helper_bin() {
+        let node_dir = state_dir.join("tsnet-node");
+        crate::config::ensure_private_dir(&node_dir)?;
+        let status_file = node_dir.join("status.json");
+        let _ = std::fs::remove_file(&status_file);
+        let log_path = node_dir.join("world-tsnet.log");
+        let log_file = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
+        let err_file = log_file.try_clone()?;
+
+        let mut cmd = Command::new(&helper);
+        cmd.arg(format!("--hostname={hostname}"))
+            .arg(format!("--state-dir={}", node_dir.display()))
+            .arg(format!("--upstream-sock={}", serve_sock.display()))
+            .arg(format!("--status-file={}", status_file.display()))
+            .arg(format!("--http-port={port}"))
+            .arg("--https-port=443")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(log_file))
+            .stderr(std::process::Stdio::from(err_file))
+            .kill_on_drop(true);
+        if allow_members {
+            cmd.arg("--allow-members");
+        }
+        if let Some(k) = auth_key.filter(|k| !k.trim().is_empty()) {
+            cmd.arg(format!("--auth-key={}", k.trim()));
+        }
+        let child = cmd
+            .spawn()
+            .with_context(|| format!("failed to launch {}", helper.display()))?;
+
+        // Wait up to 8s for either Running state or an interactive auth_url
+        let deadline = Instant::now() + Duration::from_secs(8);
+        let mut identity = None;
+        let mut auth_url = None;
+        let mut serve_url = None;
+        while Instant::now() < deadline {
+            if let Some(snap) = read_tsnet_status_file(&status_file) {
+                if let Some(me) = snap.to_identity() {
+                    serve_url = snap.best_url();
+                    identity = Some(me);
+                    auth_url = None;
+                    break;
+                }
+                if !snap.auth_url.is_empty() {
+                    auth_url = Some(snap.auth_url.clone());
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(120)).await;
+        }
+
+        return Ok(ManagedNode {
+            child,
+            sock_path: node_dir.join("tsnet.unused"),
+            status_file: Some(status_file),
+            hostname: hostname.to_string(),
+            identity,
+            auth_url,
+            serve_url,
+        });
+    }
+
+    // 2. Fallback: system userspace tailscaled
     let tailscaled = find_tailscaled_bin().ok_or_else(|| {
-        anyhow!("tailscaled binary not found on PATH (needed for dedicated world-<device> node; use --tailscale-mode host or install tailscaled)")
+        anyhow!("neither world-tsnet nor tailscaled found (install world-tsnet or use --tailscale-mode host)")
     })?;
     let tailscale_cli = find_tailscale_bin();
     let node_dir = state_dir.join("tsnet");
@@ -580,7 +806,6 @@ pub async fn start_managed_node(
         .spawn()
         .with_context(|| format!("failed to launch userspace {}", tailscaled.display()))?;
 
-    // Wait up to 5s for the private tailscaled socket to come up
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
         if ts_sock.exists() && localapi_get_on(&ts_sock, "/localapi/v0/status").await.is_ok() {
@@ -590,7 +815,6 @@ pub async fn start_managed_node(
     }
     ensure!(ts_sock.exists(), "userspace tailscaled failed to start (check {})", ts_log.display());
 
-    // Bring the node up as `world-<devicename>` (reuses persisted state automatically once signed in!)
     let mut up = Command::new(tailscale_cli);
     up.arg(format!("--socket={}", ts_sock.display()))
         .arg("up")
@@ -613,7 +837,6 @@ pub async fn start_managed_node(
         }
     }
 
-    // Check resulting status via LocalAPI
     let st_json = localapi_get_on(&ts_sock, "/localapi/v0/status").await?;
     if auth_url.is_none() {
         if let Some(u) = st_json["AuthURL"].as_str().filter(|s| !s.is_empty()) {
@@ -621,27 +844,16 @@ pub async fn start_managed_node(
         }
     }
     let identity = parse_status_value(&st_json).ok().map(|(me, _)| me);
-    let mut serve_url = None;
-    if let Some(ref me) = identity {
-        // Forward this dedicated node's tailnet port directly to World's serve Unix socket!
-        let target = format!("unix:{}", serve_sock.display());
-        let port_flag = format!("--http={port}");
-        let srv = Command::new(tailscale_cli)
-            .arg(format!("--socket={}", ts_sock.display()))
-            .args(["serve", "--bg", "--yes", &port_flag, &target])
-            .stdin(std::process::Stdio::null())
-            .output()
-            .await;
-        if let Ok(o) = srv {
-            if o.status.success() {
-                serve_url = Some(format!("http://{}:{port}", me.dns_name));
-            }
-        }
-    }
+    let serve_url = if let Some(ref me) = identity {
+        wire_managed_node_serve(tailscale_cli, &ts_sock, serve_sock, me, port).await
+    } else {
+        None
+    };
 
     Ok(ManagedNode {
         child,
         sock_path: ts_sock,
+        status_file: None,
         hostname: hostname.to_string(),
         identity,
         auth_url,
@@ -649,32 +861,102 @@ pub async fn start_managed_node(
     })
 }
 
-/// Poll a managed node LocalAPI until interactive browser login finishes, then wire up tailscale serve.
+/// Poll a managed node (either world-tsnet status.json or tailscaled LocalAPI) until login completes.
 pub async fn complete_managed_node_login(
     ts_sock: &Path,
+    status_file: Option<&Path>,
     serve_sock: &Path,
     port: u16,
+    on_auth_url: impl Fn(String),
 ) -> Option<(SelfIdentity, String)> {
+    let mut last_auth: Option<String> = None;
+    if let Some(sf) = status_file {
+        for _ in 0..900 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if let Some(snap) = read_tsnet_status_file(sf) {
+                if !snap.auth_url.is_empty() && last_auth.as_deref() != Some(snap.auth_url.as_str()) {
+                    last_auth = Some(snap.auth_url.clone());
+                    on_auth_url(snap.auth_url.clone());
+                }
+                if let Some(me) = snap.to_identity() {
+                    let url = snap.best_url().unwrap_or_else(|| format!("https://{}", me.dns_name));
+                    return Some((me, url));
+                }
+            }
+        }
+        return None;
+    }
+
     let tailscale_cli = find_tailscale_bin();
-    for _ in 0..180 {
+    for _ in 0..900 {
         tokio::time::sleep(Duration::from_secs(2)).await;
         let Ok(st_json) = localapi_get_on(ts_sock, "/localapi/v0/status").await else {
             continue;
         };
+        if let Some(u) = st_json["AuthURL"].as_str().filter(|s| !s.is_empty()) {
+            if last_auth.as_deref() != Some(u) {
+                last_auth = Some(u.to_string());
+                on_auth_url(u.to_string());
+            }
+        }
         if let Ok((me, _)) = parse_status_value(&st_json) {
-            let target = format!("unix:{}", serve_sock.display());
-            let port_flag = format!("--http={port}");
-            let _ = Command::new(tailscale_cli)
-                .arg(format!("--socket={}", ts_sock.display()))
-                .args(["serve", "--bg", "--yes", &port_flag, &target])
-                .stdin(std::process::Stdio::null())
-                .output()
-                .await;
-            let url = format!("http://{}:{port}", me.dns_name);
+            let url = wire_managed_node_serve(tailscale_cli, ts_sock, serve_sock, &me, port)
+                .await
+                .unwrap_or_else(|| format!("https://{}", me.dns_name));
             return Some((me, url));
         }
     }
     None
+}
+
+/// Path to the managed userspace tailscaled socket inside `state_dir/tsnet`.
+pub fn managed_node_socket(state_dir: &Path) -> PathBuf {
+    state_dir.join("tsnet").join("tailscaled.sock")
+}
+
+/// Sign out the managed `world-<device>` node (if running) and clear its tsnet state.
+pub async fn logout_managed_node(state_dir: &Path) -> Result<()> {
+    let ts_sock = managed_node_socket(state_dir);
+    let tailscale_cli = find_tailscale_bin();
+    if ts_sock.exists() {
+        let _ = Command::new(tailscale_cli)
+            .arg(format!("--socket={}", ts_sock.display()))
+            .arg("logout")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .await;
+    }
+    for sub in ["tsnet", "tsnet-node"] {
+        let node_dir = state_dir.join(sub);
+        if node_dir.exists() {
+            let _ = std::fs::remove_dir_all(&node_dir);
+        }
+    }
+    Ok(())
+}
+
+/// Rename the running managed `world-<device>` node on the tailnet.
+pub async fn rename_managed_node(state_dir: &Path, new_name: &str) -> Result<String> {
+    let clean = sanitize_dns_label(new_name)?;
+    let ts_sock = managed_node_socket(state_dir);
+    ensure!(
+        ts_sock.exists(),
+        "no managed world-<device> node running (start with 'world server tailscale on')"
+    );
+    let tailscale_cli = find_tailscale_bin();
+    let out = Command::new(tailscale_cli)
+        .arg(format!("--socket={}", ts_sock.display()))
+        .args(["set", &format!("--hostname={clean}")])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .context("failed to run tailscale set --hostname")?;
+    ensure!(
+        out.status.success(),
+        "tailscale rename failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+    Ok(clean)
 }
 
 #[cfg(test)]

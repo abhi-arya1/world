@@ -3,14 +3,20 @@
 //! Designed like `rex`: one binary serves locally or over Tailscale (owner-only auth via
 //! tailscaled LocalAPI / Tailscale Serve / userspace `world-<device>` node), and models drive
 //! any macOS or Linux desktop with clean subcommands and single-round-trip batches.
+mod apps;
 mod client;
 mod config;
+mod events;
 mod mcp;
+mod mods;
 mod platform;
+mod sdk;
 mod server;
 mod tailscale;
 mod types;
+mod ui;
 mod update;
+mod web_ui;
 
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
@@ -26,20 +32,17 @@ use types::*;
 #[command(
     name = "world",
     version,
-    about = "Native pure-Rust computer-use CLI and daemon for macOS & Linux",
+    styles = ui::clap_styles(),
+    about = "The native computer-use, mod, and tailnet daemon for macOS & Linux.",
     after_help = r#"Examples:
-  world server start --tailscale          Serve over Tailscale (joins as world-<device> when tailscaled exists, else host Tailscale)
-  world server start --tailscale --tailscale-mode host   Use host Tailscale directly (zero extra login)
-  world server start --tailscale --tailscale-mode serve  Expose via host `tailscale serve` CLI
+  world server tailscale on               Join your tailnet as world-<device> (HTTPS + direct)
   world hosts discover                    List your Tailscale devices & live World servers
-  world hosts add macbook my-macbook-pro --default
-  world -S macbook see                    Capture screenshot + active window + cursor
-  world -S macbook open "https://example.com" --wait Example --see
-  world -S macbook run --see --coord-space image -s "click 300 180" -s "paste_enter hello world" -s "settle"
-  world mcp                               Start stdio MCP server (inline screenshots for Devin/Claude/Codex)
-  world -S macbook run --see <<'EOF'
-    [{"op":"click","x":520,"y":238},{"op":"paste","text":"hello world","enter":true},{"op":"settle"}]
-  EOF"#
+  world hosts add mbp world-mbp --default Save a remote device as default target
+  world -S mbp status                     Inspect device screen, permissions, and tailnet URL
+  world -S mbp see --ax                   Capture screenshot + interactive accessibility tree
+  world -S mbp mod list                   Inspect browser, event, and HUD mods on a device
+  world -S mbp run --see --coord-space image -s "click 300 180" -s "paste_enter hello" -s "settle"
+  world mcp                               Start stdio MCP server for agents"#
 )]
 struct Cli {
     /// Target host label, Tailscale MagicDNS name, 100.x IP, or unix:// socket (-S / -H / --host / --server)
@@ -56,6 +59,10 @@ struct Cli {
     /// Output machine-readable JSON
     #[arg(long, global = true)]
     json: bool,
+
+    /// Set color output: auto, always, or never
+    #[arg(long, value_enum, default_value_t = ui::ColorChoice::Auto, global = true)]
+    color: ui::ColorChoice,
 
     /// Request timeout in seconds
     #[arg(long, default_value_t = 30, global = true)]
@@ -497,6 +504,222 @@ enum Command {
         #[command(subcommand)]
         cmd: Option<HostsCmd>,
     },
+
+    /// Stream or emit reactive OS events (window focus, title, clipboard, app lifecycle, mods, HUD)
+    Events {
+        #[command(subcommand)]
+        cmd: Option<EventsCmd>,
+    },
+
+    /// Manage reversible personal mods (browser CSS/JS, event handlers, HUD overlays)
+    Mod {
+        #[command(subcommand)]
+        cmd: Option<ModCmd>,
+    },
+
+    /// Open the unopinionated World Surface Host window (macOS World.app or Linux chromeless app window)
+    App {
+        /// Print the Surface Host URL instead of launching a window
+        #[arg(long)]
+        url_only: bool,
+    },
+
+    /// Manage live, forkable HTML apps in ~/.local/state/world/apps/
+    Apps {
+        #[command(subcommand)]
+        cmd: Option<AppsCmd>,
+    },
+
+    /// Manage agent webhooks (receive POSTs on /ask and OS events)
+    Webhook {
+        #[command(subcommand)]
+        cmd: Option<WebhookCmd>,
+    },
+
+    /// Request human approval for a sensitive action (blocks until approved or denied in World)
+    Approve {
+        /// Human-readable description of the action (e.g. "Send email to finance@acme.com")
+        action: String,
+        /// Optional app ID that owns this action
+        #[arg(long)]
+        app: Option<String>,
+        /// Optional JSON detail object
+        #[arg(long, default_value = "{}")]
+        detail: String,
+        /// Timeout in seconds before returning exit code 2
+        #[arg(long, default_value_t = 300)]
+        timeout_secs: u64,
+        /// Don't wait for a decision; just create the approval card and print its ID
+        #[arg(long)]
+        no_wait: bool,
+    },
+
+    /// List Browser API Captures recorded automatically by the World Chrome extension
+    Captures {
+        /// Maximum number of captures to show
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Print full endpoints JSON for a specific capture ID or host
+        #[arg(long)]
+        id: Option<String>,
+        /// Filter captures by hostname substring (e.g. github.com, linear.app)
+        #[arg(long)]
+        host: Option<String>,
+    },
+
+    /// Execute an authenticated fetch inside the user's Chrome tab context via the World extension
+    BrowserFetch {
+        /// Target URL to fetch (with browser cookies & session)
+        url: String,
+        /// HTTP method (GET, POST, PUT, PATCH, DELETE)
+        #[arg(short = 'X', long, default_value = "GET")]
+        method: String,
+        /// Optional JSON body string
+        #[arg(short = 'd', long)]
+        body: Option<String>,
+        /// Optional extra header as 'Name: Value' (repeatable)
+        #[arg(short = 'H', long = "header")]
+        headers: Vec<String>,
+        /// Optional tab hostname substring to execute inside (defaults to URL host)
+        #[arg(long)]
+        host_match: Option<String>,
+        /// Timeout in milliseconds (default 15000)
+        #[arg(long, default_value_t = 15000)]
+        timeout_ms: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum AppsCmd {
+    /// List installed apps
+    List,
+    /// Initialize a new git-backed HTML app
+    Init {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+    },
+    /// Fork an existing app (or git URL) into a new app id
+    Fork { from: String, to: String },
+    /// Create a git checkpoint commit for an app
+    Checkpoint {
+        id: String,
+        #[arg(short, long, default_value = "checkpoint")]
+        message: String,
+    },
+    /// Undo the last edit or commit in an app
+    Undo { id: String },
+    /// Show git commit history for an app
+    History {
+        id: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Remove an app
+    Remove { id: String },
+    /// Print the apps directory path
+    Dir,
+}
+
+#[derive(Subcommand)]
+enum WebhookCmd {
+    /// List registered agent webhooks
+    List,
+    /// Register a webhook URL for asks/events
+    Add {
+        url: String,
+        #[arg(short = 'e', long = "event")]
+        events: Vec<String>,
+    },
+    /// Remove a webhook by ID
+    Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum EventsCmd {
+    /// Stream live OS events as NDJSON (Ctrl+C to stop, or pass --once / --max N)
+    Watch {
+        /// Filter by event kinds (repeatable, e.g. -k window_focused -k clipboard_changed)
+        #[arg(short = 'k', long = "kind")]
+        kinds: Vec<String>,
+        /// Replay events strictly newer than this sequence number
+        #[arg(long)]
+        since: Option<u64>,
+        /// Stop after printing at most N events
+        #[arg(long)]
+        max: Option<usize>,
+        /// Return immediately with recent events instead of following live
+        #[arg(long)]
+        once: bool,
+    },
+    /// Emit a custom event onto the target machine's event bus
+    Emit {
+        /// Event kind (e.g. custom_ping, workflow_done)
+        kind: String,
+        /// Optional JSON object payload
+        #[arg(long, default_value = "{}")]
+        data: String,
+        /// Optional event source label
+        #[arg(long)]
+        source: Option<String>,
+    },
+    /// Block until a matching event arrives (e.g. 2FA clipboard code, window focus, approval)
+    Wait {
+        /// Filter by event kinds (repeatable, e.g. -k clipboard_changed)
+        #[arg(short = 'k', long = "kind")]
+        kinds: Vec<String>,
+        /// Substring or simple regex-like match against serialized event JSON (case-insensitive)
+        #[arg(short = 'm', long = "match")]
+        contains: Option<String>,
+        /// Timeout in seconds (exits with error if reached)
+        #[arg(long, default_value_t = 120)]
+        timeout_secs: u64,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModCmd {
+    /// List installed mods in ~/.config/world/mods
+    List,
+    /// Scaffold a new mod (browser, event, or hud)
+    Init {
+        /// Unique mod ID (alphanumeric, '-', '_')
+        id: String,
+        /// Mod surface: browser, event, or hud
+        #[arg(short, long, default_value = "browser")]
+        surface: String,
+        /// Human-friendly display name
+        #[arg(long)]
+        name: Option<String>,
+        /// URL wildcard pattern(s) for browser mods (repeatable, e.g. --url "*://github.com/*")
+        #[arg(long = "url")]
+        urls: Vec<String>,
+        /// Event kind(s) for event mods (repeatable, e.g. --event window_focused)
+        #[arg(long = "event")]
+        events: Vec<String>,
+        /// Optional app name wildcard filter (e.g. --app "*Chrome*")
+        #[arg(long)]
+        app: Option<String>,
+    },
+    /// Enable a mod (hot-reloads automatically)
+    Enable { id: String },
+    /// Disable a mod cleanly (hard reversibility)
+    Disable { id: String },
+    /// Remove a mod directory permanently
+    Remove { id: String },
+    /// Export the unpacked Chrome/Arc/Brave Manifest V3 browser extension
+    ExportExtension {
+        /// Destination directory (defaults to ~/.local/share/world/browser-extension)
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+        /// Local bridge port (default 47832)
+        #[arg(long, default_value_t = DEFAULT_BRIDGE_PORT)]
+        port: u16,
+    },
+    /// Print the local loopback bridge token for the Chrome extension popup
+    BridgeToken,
 }
 
 #[derive(Subcommand)]
@@ -600,6 +823,44 @@ enum ServerCmd {
     },
     /// Remove the login service
     Uninstall,
+    /// Manage the server's Tailscale node (join as world-<device>, stop, rename, logout)
+    Tailscale {
+        #[command(subcommand)]
+        cmd: Option<ServerTailscaleCmd>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServerTailscaleCmd {
+    /// Serve World over your tailnet as a dedicated `world-<device>` node (or host serve if tailscaled is absent)
+    On {
+        /// Custom tailnet device hostname (defaults to world-<devicename>)
+        #[arg(long)]
+        hostname: Option<String>,
+        /// Optional mode override: auto, node, serve, or host
+        #[arg(long, default_value = "auto")]
+        mode: String,
+        /// Optional one-time Tailscale auth key file ('-' for stdin)
+        #[arg(long)]
+        auth_key_file: Option<PathBuf>,
+        /// Allow any tailnet member permitted by ACLs (default: same Tailscale owner only)
+        #[arg(long)]
+        allow_members: bool,
+        /// Do not trigger macOS permission dialogs on startup
+        #[arg(long)]
+        no_prompt: bool,
+        /// Tailnet TCP port for raw world protocol
+        #[arg(long, default_value_t = DEFAULT_PORT)]
+        port: u16,
+    },
+    /// Stop serving over Tailscale (keep local Unix socket running)
+    Off,
+    /// Show Tailscale node status and sign-in URL if pending
+    Status,
+    /// Rename the dedicated `world-<device>` Tailscale node
+    Rename { name: String },
+    /// Sign out the dedicated `world-<device>` Tailscale node and clear its state
+    Logout,
 }
 
 #[derive(Subcommand)]
@@ -926,28 +1187,25 @@ fn print_run_outcome(resp: &RunResponse, out: Option<PathBuf>, json_mode: bool) 
         }
         println!("{}", serde_json::to_string_pretty(&val)?);
     } else {
-        let status = if resp.ok { "ok" } else { "error" };
+        let badge = if resp.ok { ui::dot_ok("ok") } else { ui::dot_err("error") };
         println!(
-            "{status} steps={}/{} {}ms (settle {}ms) screen={}x{}",
-            resp.steps_done,
-            resp.results.len(),
-            resp.elapsed_ms,
-            resp.settled_ms,
-            resp.screen.0,
-            resp.screen.1,
+            "{badge} {} {} {}",
+            ui::bold(&format!("steps={}/{}", resp.steps_done, resp.results.len())),
+            ui::dim(&format!("{}ms (settle {}ms)", resp.elapsed_ms, resp.settled_ms)),
+            ui::dim(&format!("screen={}x{}", resp.screen.0, resp.screen.1)),
         );
-        println!("active:  {}", fmt_active(&resp.active));
-        println!("pointer: {}", fmt_pointer(&resp.pointer));
+        ui::kv("active", &fmt_active(&resp.active));
+        ui::kv("pointer", &fmt_pointer(&resp.pointer));
         for r in &resp.results {
             if let Some(err) = &r.error {
-                println!("  step {} [{}] FAIL: {}", r.index, r.op, err);
+                println!("  {} {} {} {}", ui::bold_red("✗"), ui::dim(&format!("step {}", r.index)), ui::cyan(&format!("[{}]", r.op)), ui::red(err));
             } else if let Some(note) = &r.note {
-                println!("  step {} [{}]: {}", r.index, r.op, note);
+                println!("  {} {} {} {note}", ui::green("✓"), ui::dim(&format!("step {}", r.index)), ui::cyan(&format!("[{}]", r.op)));
             }
         }
         if let Some(p) = &saved_path {
             let sz = resp.image_size.map(|(w, h)| format!(" ({w}x{h})")).unwrap_or_default();
-            println!("image:   {}{sz}", p.display());
+            ui::kv("image", &format!("{}{}", ui::cyan(&p.display().to_string()), ui::dim(&sz)));
         }
     }
     if !resp.ok {
@@ -991,18 +1249,28 @@ fn parse_ax_mode_flag(raw: Option<&str>) -> Result<AxMode> {
     }
 }
 
-fn main() -> Result<()> {
+fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
 
     let cli = Cli::parse();
+    ui::set_color(if cli.json { ui::ColorChoice::Never } else { cli.color });
     let timeout = Duration::from_secs(cli.timeout.clamp(1, 120));
     let autostart = !cli.no_autostart;
 
-    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
-    rt.block_on(run_cli(cli, timeout, autostart))
+    let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(rt) => rt,
+        Err(e) => {
+            ui::print_error(&e.into());
+            std::process::exit(1);
+        }
+    };
+    if let Err(err) = rt.block_on(run_cli(cli, timeout, autostart)) {
+        ui::print_error(&err);
+        std::process::exit(1);
+    }
 }
 
 async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
@@ -1033,6 +1301,37 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         Command::Mcp { with_fs } => mcp::run_stdio(cli.server, timeout, autostart, with_fs).await,
         Command::Server { cmd } => handle_server(cmd, cli.server.as_deref(), timeout, cli.json).await,
         Command::Hosts { cmd } => handle_hosts(cmd.unwrap_or(HostsCmd::List), cli.json).await,
+        Command::Events { cmd } => {
+            handle_events(
+                cmd.unwrap_or(EventsCmd::Watch { kinds: vec![], since: None, max: None, once: false }),
+                cli.server.as_deref(),
+                timeout,
+                autostart,
+                cli.json,
+            )
+            .await
+        }
+        Command::Mod { cmd } => {
+            handle_mod(cmd.unwrap_or(ModCmd::List), cli.server.as_deref(), timeout, autostart, cli.json).await
+        }
+        Command::App { url_only } => {
+            handle_app(url_only, cli.server.as_deref(), timeout, autostart, cli.json).await
+        }
+        Command::Apps { cmd } => {
+            handle_apps(cmd.unwrap_or(AppsCmd::List), cli.json)
+        }
+        Command::Webhook { cmd } => {
+            handle_webhook(cmd.unwrap_or(WebhookCmd::List), cli.json)
+        }
+        Command::Approve { action, app, detail, timeout_secs, no_wait } => {
+            handle_approve(action, app, detail, timeout_secs, no_wait, cli.server.as_deref(), timeout, autostart, cli.json).await
+        }
+        Command::Captures { limit, id, host } => {
+            handle_captures(limit, id, host, cli.json)
+        }
+        Command::BrowserFetch { url, method, body, headers, host_match, timeout_ms } => {
+            handle_browser_fetch(url, method, body, headers, host_match, timeout_ms, cli.server.as_deref(), timeout, autostart, cli.json).await
+        }
         Command::Status => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let st = c.status().await?;
@@ -1058,23 +1357,26 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                     ImageFormatKind::Png => "PNG",
                     ImageFormatKind::Jpeg => "JPEG",
                 };
-                println!(
-                    "image:   {} ({}x{} {fmt_label} | logical coords: 0..{} x 0..{}, {}ms)",
-                    path.display(), resp.width, resp.height, resp.screen.0, resp.screen.1, resp.elapsed_ms
+                ui::kv(
+                    "image",
+                    &format!(
+                        "{} {}",
+                        ui::cyan(&path.display().to_string()),
+                        ui::dim(&format!(
+                            "({}x{} {fmt_label} · coords 0..{}×0..{} · {}ms)",
+                            resp.width, resp.height, resp.screen.0, resp.screen.1, resp.elapsed_ms
+                        ))
+                    ),
                 );
-                println!("active:  {}", fmt_active(&resp.active));
-                println!("pointer: {}", fmt_pointer(&resp.pointer));
+                ui::kv("active", &fmt_active(&resp.active));
+                ui::kv("pointer", &fmt_pointer(&resp.pointer));
                 if !resp.windows.is_empty() {
-                    println!("windows ({}):", resp.windows.len());
+                    ui::kv("windows", &ui::dim(&format!("{}", resp.windows.len())));
                     for w in &resp.windows {
-                        let mark = if w.active { "*" } else { " " };
-                        println!(
-                            "  {mark} {:<8} {:<20} {:<44} {}x{}@{},{}",
-                            w.id,
-                            truncate(&w.app, 20),
-                            truncate(&w.title, 44),
-                            w.bounds.w, w.bounds.h, w.bounds.x, w.bounds.y
-                        );
+                        let mark = if w.active { ui::bold_cyan("●") } else { ui::dim("·") };
+                        let app_s = if w.active { ui::bold(&format!("{:<20}", truncate(&w.app, 20))) } else { ui::cyan(&format!("{:<20}", truncate(&w.app, 20))) };
+                        let bounds = ui::dim(&format!("{}x{}@{},{}", w.bounds.w, w.bounds.h, w.bounds.x, w.bounds.y));
+                        println!("  {mark} {:<8} {app_s} {:<44} {bounds}", ui::dim(&w.id.to_string()), truncate(&w.title, 44));
                     }
                 }
             }
@@ -1086,18 +1388,28 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
-                println!("screen:  {}x{}", resp.screen.0, resp.screen.1);
-                println!("active:  {}", fmt_active(&resp.active));
-                println!("pointer: {}", fmt_pointer(&resp.pointer));
-                for w in &resp.windows {
-                    let mark = if w.active { "*" } else { " " };
+                ui::kv("screen", &format!("{}×{}", resp.screen.0, resp.screen.1));
+                ui::kv("active", &fmt_active(&resp.active));
+                ui::kv("pointer", &fmt_pointer(&resp.pointer));
+                if !resp.windows.is_empty() {
+                    println!();
                     println!(
-                        "  {mark} {:<8} {:<20} {:<48} {}x{}@{},{}",
-                        w.id,
-                        truncate(&w.app, 20),
-                        truncate(&w.title, 48),
-                        w.bounds.w, w.bounds.h, w.bounds.x, w.bounds.y
+                        "  {} {:<8} {:<20} {:<48} {}",
+                        " ",
+                        ui::dim("ID"),
+                        ui::dim("APP"),
+                        ui::dim("TITLE"),
+                        ui::dim("BOUNDS")
                     );
+                    for w in &resp.windows {
+                        let mark = if w.active { ui::bold_cyan("●") } else { ui::dim("·") };
+                        let id_s = ui::dim(&format!("{:<8}", w.id));
+                        let app_raw = format!("{:<20}", truncate(&w.app, 20));
+                        let app_s = if w.active { ui::bold(&app_raw) } else { ui::cyan(&app_raw) };
+                        let title_s = format!("{:<48}", truncate(&w.title, 48));
+                        let bounds = ui::dim(&format!("{}x{}@{},{}", w.bounds.w, w.bounds.h, w.bounds.x, w.bounds.y));
+                        println!("  {mark} {id_s} {app_s} {title_s} {bounds}");
+                    }
                 }
             }
             Ok(())
@@ -1558,34 +1870,66 @@ fn print_status(client: &Client, st: &StatusResponse, json_mode: bool) -> Result
         println!("{}", serde_json::to_string_pretty(st)?);
         return Ok(());
     }
-    println!("endpoint:    {}", client.display_endpoint());
-    println!("host:        {} ({}, v{}, pid {})", st.hostname, st.platform, st.version, st.pid);
-    println!("screen:      {}x{}", st.screen.0, st.screen.1);
-    println!("active:      {}", fmt_active(&st.active));
-    if let Some(p) = &st.pointer {
-        let idle = p.hid_idle_ms.map(|ms| format!(" idle={}ms", ms)).unwrap_or_default();
-        println!("pointer:     ({},{}){idle}", p.x, p.y);
-    }
-    if !st.open_apps.is_empty() {
-        println!("open_apps:   {}", st.open_apps.join(", "));
-    }
-    println!("permissions: screen_recording={} accessibility={} exec={}", st.screen_recording, st.accessibility, st.exec_enabled);
-    if let Some(dns) = &st.tailscale_dns {
-        let ip = st.tailscale_ip.as_deref().unwrap_or("-");
-        let mode = st.tailscale_mode.as_deref().unwrap_or("tailnet");
-        let auth = st.auth_mode.as_deref().unwrap_or("owner");
-        println!("tailscale:   running · {} ({}, mode={}, auth={})", dns, ip, mode, auth);
-        if let Some(url) = &st.tailscale_url {
-            println!("  url:       {url}");
-        }
-    } else if let Some(auth_url) = &st.tailscale_auth_url {
-        let mode = st.tailscale_mode.as_deref().unwrap_or("node");
-        println!("tailscale:   sign-in needed ({mode}) -> {auth_url}");
+    // Apple HIG-inspired status: one crisp header, 3–4 scannable facts, one clear action only if needed.
+    // Full telemetry (pointer, pid, open_apps, unix path) stays in --json for agents and scripts.
+    let dot = if st.tailscale_auth_url.is_some() {
+        ui::yellow("◐")
     } else {
-        println!("tailscale:   off (local Unix socket only)");
+        ui::green("●")
+    };
+    let clean_host = st.hostname.strip_suffix(".local").unwrap_or(&st.hostname);
+    let subtitle = format!("{} · v{} · {}×{}", st.platform, st.version, st.screen.0, st.screen.1);
+    ui::header(&dot, clean_host, &subtitle);
+
+    if let Some(dns) = &st.tailscale_dns {
+        let url_disp = st.tailscale_url.as_deref().unwrap_or(dns);
+        ui::kv("Tailscale", &format!("{}  {}", ui::bold_cyan(url_disp), ui::dim(st.tailscale_ip.as_deref().unwrap_or(""))));
+    } else if let Some(auth_url) = &st.tailscale_auth_url {
+        ui::kv("Tailscale", &ui::yellow("Waiting for approval"));
+        ui::kv("Approve", &ui::bold_cyan(auth_url));
+    } else {
+        ui::kv("Tailscale", &ui::dim("Off  (local only)"));
     }
-    if let Some(caller) = &st.caller {
-        println!("you:         {caller}");
+
+    let perms_str = if st.screen_recording && st.accessibility {
+        format!("{} All granted", ui::green("✓"))
+    } else {
+        format!(
+            "{}   {}",
+            ui::flag("Screen", st.screen_recording),
+            ui::flag("Accessibility", st.accessibility),
+        )
+    };
+    ui::kv("Access", &perms_str);
+
+    if let Some(w) = &st.active {
+        if !w.app.is_empty() {
+            let active_disp = if w.title.is_empty() || w.title == w.app {
+                w.app.clone()
+            } else {
+                format!("{}  {}", w.app, ui::dim(&w.title))
+            };
+            ui::kv("Active", &active_disp);
+        }
+    }
+
+    if !client.display_endpoint().starts_with("unix://") {
+        ui::kv("Target", &ui::dim(&client.display_endpoint()));
+    }
+
+    // Single contextual next step — never two competing hints
+    if let Some(auth_url) = &st.tailscale_auth_url {
+        println!();
+        ui::next_step(
+            &format!("Open {} to approve this device on your tailnet", ui::bold_cyan(auth_url)),
+            "",
+        );
+    } else if st.platform == "macos" && (!st.screen_recording || !st.accessibility) {
+        println!();
+        ui::next_step(
+            &format!("Open {} to grant Screen & Accessibility in one click", ui::bold("World.app")),
+            "",
+        );
     }
     Ok(())
 }
@@ -1648,14 +1992,11 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             .await?;
             let cli = Client::local();
             let st = cli.status().await?;
+            let _ = sock;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&st)?);
             } else {
-                println!("started world server (unix://{})", sock.display());
                 print_status(&cli, &st, false)?;
-                if st.platform == "macos" && (!st.screen_recording || !st.accessibility) && !no_prompt {
-                    println!("hint:        macOS permission prompts triggered — approve in System Settings -> Privacy & Security, then re-run `world server start` if needed.");
-                }
             }
             Ok(())
         }
@@ -1664,9 +2005,9 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             if json_mode {
                 println!("{}", serde_json::json!({ "ok": true, "stopped": stopped }));
             } else if stopped {
-                println!("stopped local world server");
+                ui::ok_line("stopped local world server");
             } else {
-                println!("no detached local world server was running");
+                println!("{}", ui::dim("no detached local world server was running"));
             }
             Ok(())
         }
@@ -1736,9 +2077,157 @@ async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, timeout: Durati
             if json_mode {
                 println!("{}", serde_json::json!({ "ok": true, "message": msg }));
             } else {
-                println!("{msg}");
+                ui::ok_line(&msg);
             }
             Ok(())
+        }
+        ServerCmd::Tailscale { cmd } => {
+            let sub = cmd.unwrap_or(ServerTailscaleCmd::Status);
+            match sub {
+                ServerTailscaleCmd::Status => {
+                    let c = Client::resolve(server_arg, timeout, false).await?;
+                    let st = c.status().await?;
+                    if json_mode {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": true,
+                                "dns": st.tailscale_dns,
+                                "ip": st.tailscale_ip,
+                                "mode": st.tailscale_mode,
+                                "url": st.tailscale_url,
+                                "auth_url": st.tailscale_auth_url,
+                                "auth_mode": st.auth_mode,
+                            }))?
+                        );
+                    } else if let Some(dns) = &st.tailscale_dns {
+                        ui::header(&ui::green("●"), dns, st.tailscale_ip.as_deref().unwrap_or(""));
+                        if let Some(url) = &st.tailscale_url {
+                            ui::kv("Dashboard", &ui::cyan(url));
+                        }
+                        if let Some(mode) = &st.tailscale_mode {
+                            ui::kv("Mode", &ui::dim(mode));
+                        }
+                    } else if let Some(auth_url) = &st.tailscale_auth_url {
+                        ui::header(&ui::yellow("◐"), "Tailscale sign-in required", "");
+                        ui::kv("Approve", &ui::bold_cyan(auth_url));
+                        println!();
+                        ui::next_step("Open the link above once — World connects automatically", "");
+                    } else {
+                        ui::header(&ui::dim("○"), "Tailscale off", "local only");
+                        println!();
+                        ui::next_step(&format!("Run {}", ui::cyan("world server tailscale on")), "");
+                    }
+                    Ok(())
+                }
+                ServerTailscaleCmd::On { hostname, mode, auth_key_file, allow_members, no_prompt, port } => {
+                    let parsed_mode = TailscaleMode::parse(&mode)?;
+                    let auth_key = read_auth_key(auth_key_file)?;
+                    let _sock = server::start_background(server::ServeOptions {
+                        socket: None,
+                        tailscale: true,
+                        tailscale_mode: parsed_mode,
+                        tailscale_hostname: hostname,
+                        tailscale_auth_key: auth_key,
+                        port,
+                        allow_members,
+                        no_exec: false,
+                        no_prompt,
+                        display: None,
+                    })
+                    .await?;
+                    let cli = Client::local();
+                    let st = cli.status().await?;
+                    if json_mode {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else if let Some(auth_url) = &st.tailscale_auth_url {
+                        // Interactive approval flow: show the link front and center, wait up to 90s on a TTY so approval feels seamless!
+                        ui::header(&ui::yellow("◐"), "Approve this device on Tailscale", "");
+                        ui::kv("Link", &ui::bold_cyan(auth_url));
+                        println!();
+                        if std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+                            use std::io::Write;
+                            print!("  {} Waiting for approval… ", ui::dim("→"));
+                            let _ = std::io::stdout().flush();
+                            let mut approved = None;
+                            for _ in 0..90 {
+                                tokio::time::sleep(Duration::from_secs(1)).await;
+                                if let Ok(next) = cli.status().await {
+                                    if next.tailscale_dns.is_some() {
+                                        approved = Some(next);
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(done) = approved {
+                                println!("{}", ui::green("connected"));
+                                println!();
+                                print_status(&cli, &done, false)?;
+                            } else {
+                                println!("{}", ui::dim("still pending (continues in background)"));
+                                ui::next_step(&format!("Check later with {}", ui::cyan("world status")), "");
+                            }
+                        } else {
+                            ui::next_step("Open the link above once — World connects automatically", "");
+                        }
+                    } else {
+                        print_status(&cli, &st, false)?;
+                    }
+                    Ok(())
+                }
+                ServerTailscaleCmd::Off => {
+                    let _sock = server::start_background(server::ServeOptions {
+                        socket: None,
+                        tailscale: false,
+                        tailscale_mode: TailscaleMode::Host,
+                        tailscale_hostname: None,
+                        tailscale_auth_key: None,
+                        port: DEFAULT_PORT,
+                        allow_members: false,
+                        no_exec: false,
+                        no_prompt: true,
+                        display: None,
+                    })
+                    .await?;
+                    if json_mode {
+                        println!("{}", serde_json::json!({ "ok": true, "tailscale": false }));
+                    } else {
+                        ui::ok_line("tailscale disabled (local Unix socket still running)");
+                    }
+                    Ok(())
+                }
+                ServerTailscaleCmd::Rename { name } => {
+                    let clean = tailscale::rename_managed_node(&config::state_dir(), &name).await?;
+                    if json_mode {
+                        println!("{}", serde_json::json!({ "ok": true, "hostname": clean }));
+                    } else {
+                        ui::ok_line(&format!("renamed Tailscale node to {}", ui::bold_cyan(&clean)));
+                    }
+                    Ok(())
+                }
+                ServerTailscaleCmd::Logout => {
+                    tailscale::logout_managed_node(&config::state_dir()).await?;
+                    let _ = server::start_background(server::ServeOptions {
+                        socket: None,
+                        tailscale: false,
+                        tailscale_mode: TailscaleMode::Host,
+                        tailscale_hostname: None,
+                        tailscale_auth_key: None,
+                        port: DEFAULT_PORT,
+                        allow_members: false,
+                        no_exec: false,
+                        no_prompt: true,
+                        display: None,
+                    })
+                    .await;
+                    if json_mode {
+                        println!("{}", serde_json::json!({ "ok": true, "logged_out": true }));
+                    } else {
+                        ui::ok_line("logged out managed world-<device> node and cleared tsnet state");
+                    }
+                    Ok(())
+                }
+            }
         }
     }
 }
@@ -1752,15 +2241,20 @@ async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
                 return Ok(());
             }
             if cfg.hosts.is_empty() {
-                println!("No hosts saved yet.");
-                println!("Discover your Tailscale devices with:  world hosts discover");
-                println!("Or add one directly:                   world hosts add macbook <tailscale-name>");
+                println!("{}", ui::dim("No hosts saved yet."));
+                ui::hint_line(&format!("discover Tailscale devices: {}", ui::cyan("world hosts discover")));
+                ui::hint_line(&format!("or add one directly:        {}", ui::cyan("world hosts add mbp <tailscale-name>")));
                 return Ok(());
             }
+            println!("  {} {:<16} {:<36} {}", " ", ui::dim("LABEL"), ui::dim("ENDPOINT"), ui::dim("OS"));
             for (name, h) in &cfg.hosts {
-                let mark = if cfg.default.as_deref() == Some(name.as_str()) { "*" } else { " " };
-                let extra = h.os.as_deref().map(|o| format!("  [{o}]")).unwrap_or_default();
-                println!("{mark} {:<16} {}{}", name, h.endpoint, extra);
+                let is_def = cfg.default.as_deref() == Some(name.as_str());
+                let mark = if is_def { ui::bold_cyan("★") } else { ui::dim("·") };
+                let lbl_raw = format!("{:<16}", name);
+                let lbl = if is_def { ui::bold_cyan(&lbl_raw) } else { ui::cyan(&lbl_raw) };
+                let ep = format!("{:<36}", h.endpoint);
+                let os = ui::dim(h.os.as_deref().unwrap_or("-"));
+                println!("  {mark} {lbl} {ep} {os}");
             }
             Ok(())
         }
@@ -1791,7 +2285,7 @@ async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
             if json_mode {
                 println!("{}", serde_json::json!({ "ok": true, "label": label, "endpoint": norm }));
             } else {
-                println!("added host {label} -> {norm}");
+                ui::ok_line(&format!("added host {} → {}", ui::bold_cyan(&label), ui::cyan(&norm)));
             }
             Ok(())
         }
@@ -1805,9 +2299,9 @@ async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
             if json_mode {
                 println!("{}", serde_json::json!({ "ok": true, "removed": removed }));
             } else if removed {
-                println!("removed host {label}");
+                ui::ok_line(&format!("removed host {}", ui::cyan(&label)));
             } else {
-                println!("host {label} not found");
+                println!("{}", ui::dim(&format!("host {label} not found")));
             }
             Ok(())
         }
@@ -1816,13 +2310,13 @@ async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
             if label == "local" || label == "none" || label == "-" {
                 cfg.default = None;
                 config::save_hosts(&cfg)?;
-                println!("default target reset to local");
+                ui::ok_line("default target reset to local");
                 return Ok(());
             }
             ensure!(cfg.hosts.contains_key(&label), "unknown host {label:?} (add it with 'world hosts add')");
             cfg.default = Some(label.clone());
             config::save_hosts(&cfg)?;
-            println!("default host set to {label}");
+            ui::ok_line(&format!("default host set to {}", ui::bold_cyan(&label)));
             Ok(())
         }
         HostsCmd::Check => {
@@ -1847,10 +2341,21 @@ async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
                 } else {
                     match res {
                         Ok(st) => println!(
-                            "  ok    {:<16} {:<32} {} {}x{} (ax={} sr={})",
-                            name, h.endpoint, st.platform, st.screen.0, st.screen.1, st.accessibility, st.screen_recording
+                            "  {}  {:<16} {:<32} {} {} {}",
+                            ui::dot_ok("ok  "),
+                            ui::cyan(name),
+                            ui::dim(&h.endpoint),
+                            ui::dim(&format!("{} {}×{}", st.platform, st.screen.0, st.screen.1)),
+                            ui::flag("ax", st.accessibility),
+                            ui::flag("sr", st.screen_recording),
                         ),
-                        Err(e) => println!("  down  {:<16} {:<32} {}", name, h.endpoint, truncate(&e, 60)),
+                        Err(e) => println!(
+                            "  {}  {:<16} {:<32} {}",
+                            ui::dot_err("down"),
+                            ui::cyan(name),
+                            ui::dim(&h.endpoint),
+                            ui::red(&truncate(&e, 60))
+                        ),
                     }
                 }
             }
@@ -1901,27 +2406,709 @@ async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
                     .collect();
                 println!("{}", serde_json::to_string_pretty(&out)?);
             } else {
-                println!("this device: {} ({})", me.dns_name, me.ip);
-                println!("tailnet peers (same owner):");
+                ui::kv("this device", &format!("{} {}", ui::bold_cyan(&me.dns_name), ui::dim(&format!("({})", me.ip))));
+                println!();
+                println!(
+                    "  {:<9} {:<28} {:<15} {:<8} {}",
+                    ui::dim("STATUS"),
+                    ui::dim("DEVICE"),
+                    ui::dim("IP"),
+                    ui::dim("OS"),
+                    ui::dim("WORLD")
+                );
                 for (p, st) in &results {
-                    let net = if p.online { "online " } else { "offline" };
+                    let net = if p.online { ui::dot_ok("online ") } else { ui::dot_off("offline") };
+                    let name_raw = format!("{:<28}", truncate(&p.short_name, 28));
+                    let name_s = if p.short_name.starts_with("world-") || st.is_some() {
+                        ui::bold_cyan(&name_raw)
+                    } else if p.online {
+                        name_raw
+                    } else {
+                        ui::dim(&name_raw)
+                    };
                     let w = match st {
-                        Some(s) => format!("WORLD v{} {}x{}", s.version, s.screen.0, s.screen.1),
-                        None => "-".to_string(),
+                        Some(s) => ui::bold_green(&format!("world v{} {}×{}", s.version, s.screen.0, s.screen.1)),
+                        None => ui::dim("—"),
                     };
                     println!(
-                        "  {}  {:<28} {:<15} {:<8} {}",
-                        net,
-                        truncate(&p.short_name, 28),
-                        p.ip,
-                        p.os,
-                        w
+                        "  {net}  {name_s} {:<15} {:<8} {w}",
+                        ui::dim(&p.ip.to_string()),
+                        ui::dim(&p.os),
                     );
                 }
             }
             Ok(())
         }
     }
+}
+
+fn parse_mod_surface(s: &str) -> Result<ModSurface> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "browser" | "web" => Ok(ModSurface::Browser),
+        "event" | "os" => Ok(ModSurface::Event),
+        other => bail!("invalid surface '{other}' (expected: browser or event)"),
+    }
+}
+
+async fn handle_events(
+    cmd: EventsCmd,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let poll_timeout = timeout.max(Duration::from_secs(35));
+    let c = Client::resolve(server_arg, poll_timeout, autostart).await?;
+    match cmd {
+        EventsCmd::Watch { kinds, since, max, once } => {
+            let mut cursor = since;
+            let mut printed: usize = 0;
+            loop {
+                let resp = c
+                    .events_poll(&EventsPollRequest {
+                        since: cursor,
+                        kinds: kinds.clone(),
+                        wait_ms: if once { Some(0) } else { Some(15_000) },
+                        limit: Some(64),
+                    })
+                    .await?;
+                for ev in resp.events {
+                    cursor = Some(ev.seq);
+                    if json_mode || once {
+                        println!("{}", serde_json::to_string(&ev)?);
+                    } else {
+                        println!("{}", serde_json::to_string(&ev)?);
+                    }
+                    printed += 1;
+                    if let Some(m) = max {
+                        if printed >= m {
+                            return Ok(());
+                        }
+                    }
+                }
+                if once {
+                    return Ok(());
+                }
+                if cursor.is_none() && resp.next_seq > 0 {
+                    cursor = Some(resp.next_seq);
+                }
+            }
+        }
+        EventsCmd::Emit { kind, data, source } => {
+            let parsed: serde_json::Value =
+                serde_json::from_str(&data).context("--data must be valid JSON")?;
+            let resp = c.events_emit(&EventEmitRequest { kind, source, data: parsed }).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                ui::ok_line(&format!("emitted {} {} {}", ui::dim(&format!("#{}", resp.event.seq)), ui::bold_cyan(&resp.event.kind), ui::dim(&format!("({})", resp.event.source))));
+            }
+            Ok(())
+        }
+        EventsCmd::Wait { kinds, contains, timeout_secs } => {
+            let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+            // Seed cursor at current head so we only match new events arriving from now on
+            let init = c
+                .events_poll(&EventsPollRequest {
+                    since: None,
+                    kinds: vec![],
+                    wait_ms: Some(0),
+                    limit: Some(1),
+                })
+                .await?;
+            let mut cursor = Some(init.next_seq);
+            let needle = contains.as_deref().map(|s| s.to_lowercase());
+            loop {
+                let now = std::time::Instant::now();
+                if now >= deadline {
+                    anyhow::bail!("timed out after {timeout_secs}s waiting for event");
+                }
+                let rem_ms = (deadline - now).as_millis().min(15_000) as u64;
+                let resp = c
+                    .events_poll(&EventsPollRequest {
+                        since: cursor,
+                        kinds: kinds.clone(),
+                        wait_ms: Some(rem_ms.max(200)),
+                        limit: Some(64),
+                    })
+                    .await?;
+                for ev in resp.events {
+                    cursor = Some(ev.seq);
+                    let raw = serde_json::to_string(&ev)?;
+                    let matched = match &needle {
+                        None => true,
+                        Some(n) => raw.to_lowercase().contains(n),
+                    };
+                    if matched {
+                        println!("{raw}");
+                        return Ok(());
+                    }
+                }
+                if resp.next_seq > cursor.unwrap_or(0) {
+                    cursor = Some(resp.next_seq);
+                }
+            }
+        }
+    }
+}
+
+async fn handle_mod(
+    cmd: ModCmd,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    match cmd {
+        ModCmd::ExportExtension { out, port } => {
+            let dest = out.unwrap_or_else(|| {
+                let base = std::env::var_os("XDG_DATA_HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| {
+                        PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| ".".into()))
+                            .join(".local")
+                            .join("share")
+                    });
+                base.join("world").join("browser-extension")
+            });
+            let path = mods::export_browser_extension(&dest, port)?;
+            let token = config::load_or_create_bridge_token()?;
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "path": path.display().to_string(),
+                        "bridge_url": format!("http://127.0.0.1:{port}"),
+                        "token_path": config::bridge_token_path().display().to_string(),
+                        "token": token,
+                    }))?
+                );
+            } else {
+                ui::ok_line(&format!("exported World Browser Mods extension -> {}", path.display()));
+                ui::hint_line("1. Open chrome://extensions (or arc://extensions) and enable Developer Mode");
+                ui::hint_line(&format!("2. Click 'Load unpacked' and select: {}", path.display()));
+                ui::hint_line("3. Toggle 'Allow User Scripts' in extension details (auto-paired via config.json — no key to paste)");
+            }
+            Ok(())
+        }
+        ModCmd::BridgeToken => {
+            let token = config::load_or_create_bridge_token()?;
+            if json_mode {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "ok": true,
+                        "token": token,
+                        "path": config::bridge_token_path().display().to_string(),
+                    })
+                );
+            } else {
+                println!("{token}");
+            }
+            Ok(())
+        }
+        ModCmd::List => {
+            let c = Client::resolve(server_arg, timeout, autostart).await?;
+            let resp = c.mods_list().await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                ui::kv("mods_dir", &ui::dim(&resp.mods_dir));
+                if let Some(b) = &resp.bridge_url {
+                    ui::kv("bridge", &ui::cyan(b));
+                }
+                if resp.mods.is_empty() {
+                    println!();
+                    ui::hint_line(&format!("no mods installed — try {}", ui::cyan("world mod init my-mod --surface browser|event|hud")));
+                } else {
+                    println!();
+                    println!(
+                        "  {:<6} {:<22} {:<9} {}",
+                        ui::dim("STATE"),
+                        ui::dim("ID"),
+                        ui::dim("SURFACE"),
+                        ui::dim("NAME")
+                    );
+                    for m in &resp.mods {
+                        let badge = if m.manifest.enabled { ui::dot_ok("on ") } else { ui::dot_off("off") };
+                        let surf = format!("{:?}", m.manifest.surface).to_lowercase();
+                        let surf_pad = format!("{:<9}", surf);
+                        let surf_c = match m.manifest.surface {
+                            ModSurface::Browser => ui::magenta(&surf_pad),
+                            ModSurface::Event => ui::cyan(&surf_pad),
+                        };
+                        println!(
+                            "  {badge} {:<22} {surf_c} {} {}",
+                            ui::bold(&format!("{:<22}", m.manifest.id)),
+                            m.manifest.name,
+                            ui::dim(&format!("({})", m.files.join(", ")))
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        ModCmd::Init { id, surface, name, urls, events, app } => {
+            let surf = parse_mod_surface(&surface)?;
+            let c = Client::resolve(server_arg, timeout, autostart).await?;
+            let resp = c
+                .mods_init(&ModInitRequest { id: id.clone(), surface: surf, name, urls, events, app })
+                .await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                let p = resp.pointer("/mod/path").and_then(|v| v.as_str()).unwrap_or("");
+                ui::ok_line(&format!("created {} mod {} → {}", ui::cyan(&surface), ui::bold(&id), ui::dim(p)));
+            }
+            Ok(())
+        }
+        ModCmd::Enable { id } => {
+            let c = Client::resolve(server_arg, timeout, autostart).await?;
+            let resp = c.mods_toggle(&ModToggleRequest { id: id.clone(), enabled: true }).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                ui::ok_line(&format!("enabled mod {}", ui::bold(&id)));
+            }
+            Ok(())
+        }
+        ModCmd::Disable { id } => {
+            let c = Client::resolve(server_arg, timeout, autostart).await?;
+            let resp = c.mods_toggle(&ModToggleRequest { id: id.clone(), enabled: false }).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                ui::ok_line(&format!("disabled mod {}", ui::bold(&id)));
+            }
+            Ok(())
+        }
+        ModCmd::Remove { id } => {
+            let c = Client::resolve(server_arg, timeout, autostart).await?;
+            let resp = c.mods_remove(&id).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&resp)?);
+            } else {
+                ui::ok_line(&format!("removed mod {}", ui::bold(&id)));
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn handle_app(
+    url_only: bool,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let c = Client::resolve(server_arg, timeout, autostart).await?;
+    let st = c.status().await?;
+
+    // Prefer tailnet HTTPS URL (zero tokens); fall back to authenticated local bridge URL.
+    let url = if let Some(dns) = st.tailscale_dns.as_deref().filter(|s| !s.is_empty()) {
+        format!("https://{dns}/")
+    } else {
+        let token = std::fs::read_to_string(config::bridge_token_path())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if token.is_empty() {
+            "http://127.0.0.1:47832/".to_string()
+        } else {
+            format!("http://127.0.0.1:47832/?token={token}")
+        }
+    };
+
+    if url_only {
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "url": url }))?);
+        } else {
+            println!("{url}");
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if server_arg.is_none() && std::path::Path::new("/Applications/World.app").exists() {
+            let status = std::process::Command::new("open")
+                .args(["-a", "/Applications/World.app"])
+                .status()
+                .context("launch /Applications/World.app")?;
+            ensure!(status.success(), "failed to launch /Applications/World.app");
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "app": "/Applications/World.app", "url": url }))?);
+            } else {
+                ui::ok_line("opened World.app");
+            }
+            return Ok(());
+        }
+    }
+
+    // Linux (or remote target): open the anti-slop Surface Host in a clean chromeless app window.
+    let profile_dir = config::state_dir().join("app-profile");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let browsers = [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "brave-browser",
+    ];
+    let mut launched: Option<&str> = None;
+    for bin in browsers {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.arg(format!("--app={url}"))
+            .arg(format!("--user-data-dir={}", profile_dir.display()))
+            .arg("--class=WorldApp")
+            .arg("--window-size=1120,720")
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if cmd.spawn().is_ok() {
+            launched = Some(bin);
+            break;
+        }
+    }
+
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": launched.is_some(),
+                "browser": launched,
+                "url": url,
+            }))?
+        );
+    } else if let Some(b) = launched {
+        ui::ok_line(&format!("opened World Surface Host ({b})"));
+        ui::kv("URL", &ui::cyan(&url));
+    } else {
+        println!("{url}");
+    }
+    Ok(())
+}
+
+fn handle_apps(cmd: AppsCmd, json_mode: bool) -> Result<()> {
+    match cmd {
+        AppsCmd::Dir => {
+            let dir = apps::apps_dir();
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "dir": dir.display().to_string() }))?);
+            } else {
+                println!("{}", dir.display());
+            }
+            Ok(())
+        }
+        AppsCmd::List => {
+            let list = apps::list_apps()?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "apps_dir": apps::apps_dir().display().to_string(),
+                    "apps": list,
+                }))?);
+            } else if list.is_empty() {
+                ui::kv("Apps", &ui::dim("none"));
+                ui::next_step("Create an app", "world apps init <id>");
+            } else {
+                for a in &list {
+                    let dir = apps::app_dir(&a.id).map(|p| p.display().to_string()).unwrap_or_default();
+                    println!("  {:<22} {}  {}", ui::bold(&a.id), a.title, ui::dim(&dir));
+                }
+            }
+            Ok(())
+        }
+        AppsCmd::Init { id, title, description } => {
+            let (manifest, dir) = apps::init_app(&id, title.as_deref(), description.as_deref())?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "app": manifest, "path": dir.display().to_string() }))?);
+            } else {
+                ui::ok_line(&format!("created app {} at {}", ui::bold(&manifest.id), dir.display()));
+            }
+            Ok(())
+        }
+        AppsCmd::Fork { from, to } => {
+            let (manifest, dir) = apps::fork_app(&from, &to, None)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "app": manifest, "path": dir.display().to_string() }))?);
+            } else {
+                ui::ok_line(&format!("forked {} -> {} ({})", ui::bold(&from), ui::bold(&manifest.id), dir.display()));
+            }
+            Ok(())
+        }
+        AppsCmd::Checkpoint { id, message } => {
+            let res = apps::checkpoint_app(&id, &message)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                let commit = res.get("commit").and_then(|v| v.as_str()).unwrap_or("ok");
+                ui::ok_line(&format!("checkpoint {} ({})", ui::bold(&id), ui::dim(commit)));
+            }
+            Ok(())
+        }
+        AppsCmd::Undo { id } => {
+            let summary = apps::undo_app(&id)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                let msg = summary.get("action").and_then(|v| v.as_str()).unwrap_or("reverted");
+                ui::ok_line(&format!("undid {}: {msg}", ui::bold(&id)));
+            }
+            Ok(())
+        }
+        AppsCmd::History { id, limit } => {
+            let commits = apps::app_history(&id, limit)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "commits": commits }))?);
+            } else if commits.is_empty() {
+                ui::kv("History", &ui::dim("no commits yet"));
+            } else {
+                for c in commits {
+                    let hash = c.get("commit").and_then(|v| v.as_str()).unwrap_or("?");
+                    let msg = c.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    let ts = c.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
+                    println!("  {}  {}  {}", ui::cyan(hash), msg, ui::dim(&ts.to_string()));
+                }
+            }
+            Ok(())
+        }
+        AppsCmd::Remove { id } => {
+            let removed = apps::remove_app(&id)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "removed": removed }))?);
+            } else if removed {
+                ui::ok_line(&format!("removed app {}", ui::bold(&id)));
+            } else {
+                ui::kv("App", &ui::dim(&format!("{id} not found")));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn handle_webhook(cmd: WebhookCmd, json_mode: bool) -> Result<()> {
+    match cmd {
+        WebhookCmd::List => {
+            let list = apps::list_webhooks()?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "webhooks": list }))?);
+            } else if list.is_empty() {
+                ui::kv("Webhooks", &ui::dim("none"));
+            } else {
+                for h in list {
+                    println!("  {}  {}  {}", ui::bold(&h.id), h.url, ui::dim(&h.events.join(",")));
+                }
+            }
+            Ok(())
+        }
+        WebhookCmd::Add { url, events } => {
+            let hook = apps::add_webhook(&url, events)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "webhook": hook }))?);
+            } else {
+                ui::ok_line(&format!("registered webhook {} -> {}", ui::bold(&hook.id), hook.url));
+            }
+            Ok(())
+        }
+        WebhookCmd::Remove { id } => {
+            let removed = apps::remove_webhook(&id)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "removed": removed }))?);
+            } else if removed {
+                ui::ok_line(&format!("removed webhook {}", ui::bold(&id)));
+            } else {
+                ui::kv("Webhook", &ui::dim(&format!("{id} not found")));
+            }
+            Ok(())
+        }
+    }
+}
+
+async fn handle_approve(
+    action: String,
+    app: Option<String>,
+    detail: String,
+    timeout_secs: u64,
+    no_wait: bool,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let parsed_detail: serde_json::Value =
+        serde_json::from_str(&detail).context("--detail must be valid JSON")?;
+    let rec = apps::create_approval(app, action, parsed_detail, Some("cli".to_string()))?;
+    let poll_timeout = timeout.max(Duration::from_secs(35));
+    let c = Client::resolve(server_arg, poll_timeout, autostart).await?;
+    let _ = c
+        .events_emit(&EventEmitRequest {
+            kind: "approval_requested".to_string(),
+            source: Some("cli".to_string()),
+            data: serde_json::to_value(&rec).unwrap_or_default(),
+        })
+        .await;
+    apps::dispatch_webhooks("approval", serde_json::to_value(&rec).unwrap_or_default());
+
+    if no_wait {
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "approval": rec }))?);
+        } else {
+            ui::ok_line(&format!("approval requested {} — {}", ui::bold(&rec.id), rec.action));
+        }
+        return Ok(());
+    }
+
+    if !json_mode {
+        eprintln!("  {} waiting for approval {} ({})", ui::dim("●"), ui::bold(&rec.id), rec.action);
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let init = c
+        .events_poll(&EventsPollRequest {
+            since: None,
+            kinds: vec![],
+            wait_ms: Some(0),
+            limit: Some(1),
+        })
+        .await?;
+    let mut cursor = Some(init.next_seq);
+
+    loop {
+        // Also check disk directly in case approval happened before poll cursor
+        if let Ok(list) = apps::list_approvals(false) {
+            if let Some(found) = list.into_iter().find(|a| a.id == rec.id && a.status != "pending") {
+                if json_mode {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": found.status == "approved", "approval": found }))?);
+                } else if found.status == "approved" {
+                    ui::ok_line(&format!("approved {}", ui::bold(&found.id)));
+                } else {
+                    anyhow::bail!("denied approval {} ({})", found.id, found.action);
+                }
+                if found.status != "approved" {
+                    anyhow::bail!("approval denied");
+                }
+                return Ok(());
+            }
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            anyhow::bail!("timed out after {timeout_secs}s waiting for approval {}", rec.id);
+        }
+        let rem_ms = (deadline - now).as_millis().min(10_000) as u64;
+        let resp = c
+            .events_poll(&EventsPollRequest {
+                since: cursor,
+                kinds: vec!["approval_decided".to_string()],
+                wait_ms: Some(rem_ms.max(250)),
+                limit: Some(32),
+            })
+            .await?;
+        for ev in resp.events {
+            cursor = Some(ev.seq);
+            if ev.data.get("id").and_then(|v| v.as_str()) == Some(rec.id.as_str()) {
+                let status = ev.data.get("status").and_then(|v| v.as_str()).unwrap_or("denied");
+                if json_mode {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": status == "approved", "approval": ev.data }))?);
+                } else if status == "approved" {
+                    ui::ok_line(&format!("approved {}", ui::bold(&rec.id)));
+                }
+                if status != "approved" {
+                    anyhow::bail!("approval {} denied", rec.id);
+                }
+                return Ok(());
+            }
+        }
+        if resp.next_seq > cursor.unwrap_or(0) {
+            cursor = Some(resp.next_seq);
+        }
+    }
+}
+
+fn handle_captures(limit: usize, id: Option<String>, host: Option<String>, json_mode: bool) -> Result<()> {
+    let mut list = apps::list_api_captures(limit.max(100))?;
+    if let Some(h) = host {
+        let needle = h.to_lowercase();
+        list.retain(|c| c.host.to_lowercase().contains(&needle) || c.id.to_lowercase().contains(&needle));
+    }
+    if let Some(target) = id {
+        let needle = target.to_lowercase();
+        let found = list.into_iter().find(|c| c.id.to_lowercase() == needle || c.host.to_lowercase() == needle);
+        match found {
+            Some(cap) => {
+                println!("{}", serde_json::to_string_pretty(&cap)?);
+                return Ok(());
+            }
+            None => anyhow::bail!("capture '{target}' not found"),
+        }
+    }
+    let trimmed: Vec<_> = list.into_iter().take(limit).collect();
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "captures": trimmed }))?);
+    } else if trimmed.is_empty() {
+        ui::kv("Captures", &ui::dim("none yet — browse any site with the World Chrome extension loaded"));
+    } else {
+        for c in trimmed {
+            println!(
+                "  {}  {}  {}",
+                ui::bold(&c.id),
+                ui::bold_cyan(&c.host),
+                ui::dim(&format!("{} endpoints", c.endpoints.len()))
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn handle_browser_fetch(
+    url: String,
+    method: String,
+    body: Option<String>,
+    headers: Vec<String>,
+    host_match: Option<String>,
+    timeout_ms: u64,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let eff_timeout = timeout.max(Duration::from_millis(timeout_ms + 5000));
+    let c = Client::resolve(server_arg, eff_timeout, autostart).await?;
+    let mut hdr_map = serde_json::Map::new();
+    for h in headers {
+        if let Some((k, v)) = h.split_once(':') {
+            hdr_map.insert(k.trim().to_string(), serde_json::Value::String(v.trim().to_string()));
+        }
+    }
+    let payload = serde_json::json!({
+        "url": url,
+        "method": method.to_uppercase(),
+        "headers": hdr_map,
+        "body": body,
+        "host_match": host_match,
+        "timeout_ms": timeout_ms,
+    });
+    let resp = c.browser_fetch(&payload).await?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+    } else if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let st = resp.get("status").and_then(|v| v.as_u64()).unwrap_or(200);
+        ui::ok_line(&format!("HTTP {st} {}", ui::bold(&url)));
+        if let Some(j) = resp.get("json").filter(|v| !v.is_null()) {
+            println!("{}", serde_json::to_string_pretty(j)?);
+        } else if let Some(b) = resp.get("body").and_then(|v| v.as_str()) {
+            println!("{b}");
+        }
+    } else {
+        let err = resp.get("error").and_then(|v| v.as_str()).unwrap_or("browser fetch failed");
+        anyhow::bail!("{err}");
+    }
+    Ok(())
 }
 
 fn truncate(s: &str, max: usize) -> String {

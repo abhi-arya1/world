@@ -1,5 +1,5 @@
-import type { ExtensionAPI } from "@mariozechner/pi-coding-agent";
-import { Type } from "@sinclair/typebox";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -344,6 +344,64 @@ const RunOutputSchema = Type.Object({
   image: Type.Optional(ImageBlockSchema),
 });
 
+const WorldEventSchema = Type.Object({
+  seq: Type.Integer(),
+  ts_ms: Type.Integer(),
+  kind: Type.String(),
+  source: Type.String(),
+  data: Type.Any(),
+});
+
+const EventsOutputSchema = Type.Object({
+  ok: Type.Boolean(),
+  events: Type.Optional(Type.Array(WorldEventSchema)),
+  event: Type.Optional(WorldEventSchema),
+  next_seq: Type.Optional(Type.Integer()),
+  count: Type.Optional(Type.Integer()),
+});
+
+const ModMatchSchema = Type.Object({
+  urls: Type.Optional(Type.Array(Type.String())),
+  apps: Type.Optional(Type.Array(Type.String())),
+  titles: Type.Optional(Type.Array(Type.String())),
+  events: Type.Optional(Type.Array(Type.String())),
+});
+
+const ModManifestSchema = Type.Object({
+  id: Type.String(),
+  name: Type.String(),
+  description: Type.Optional(Type.String()),
+  enabled: Type.Boolean(),
+  surface: Type.Union([Type.Literal("browser"), Type.Literal("event")]),
+  match: Type.Optional(ModMatchSchema),
+  command: Type.Optional(Type.String()),
+  cooldown_ms: Type.Optional(Type.Integer()),
+});
+
+const ModEntrySchema = Type.Object({
+  path: Type.String(),
+  updated_ms: Type.Integer(),
+  files: Type.Array(Type.String()),
+  manifest: ModManifestSchema,
+});
+
+const ModOutputSchema = Type.Object({
+  ok: Type.Boolean(),
+  mods: Type.Optional(Type.Array(ModEntrySchema)),
+  mod: Type.Optional(ModEntrySchema),
+  mods_dir: Type.Optional(Type.String()),
+  removed: Type.Optional(Type.String()),
+  dir: Type.Optional(Type.String()),
+  files: Type.Optional(Type.Array(Type.String())),
+  bridge_url: Type.Optional(Type.String()),
+  token: Type.Optional(Type.String()),
+  note: Type.Optional(Type.String()),
+});
+
+const GenericJsonOutputSchema = Type.Object({
+  ok: Type.Boolean(),
+}, { additionalProperties: true });
+
 // ── Helpers ──
 
 function formatRegion(region?: { x: number; y: number; w: number; h: number } | string): string | undefined {
@@ -474,9 +532,9 @@ function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.2.2).
+const WORLD_INSTRUCTIONS = `Control & customize local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.6.0).
 
-ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
+ALL 16 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
 - status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
 - sh({ command, cwd?, timeout_ms?, check?, host? }) — shell command (inherits DISPLAY & AT-SPI2 a11y env). Returns { ok, exit_code, stdout, stderr, timed_out } WITHOUT throwing by default (set check:true to throw on nonzero).
 - write({ path, content, mode?, host? }) / read({ path, host? }) — direct UTF-8 file I/O (zero escaping).
@@ -488,6 +546,9 @@ ALL 13 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); ins
 - focus({ target|id, see?, cursor?, max_width?, host? }) — raise & verify frontmost window.
 - ax({ query?, press?, window?, at?: [x,y], coord_space?: "image"|"screen", limit?, text?, host? }) — macOS AX, Linux AT-SPI2, & Chromium CDP DOM/ARIA controls (with unique CSS 'selector' hints), text: true for instant page innerText, hit-test via at:[x,y], or press by ID ('ax-...' or 'cdp:N').
 - run({ steps, coord_space?: "image"|"screen", coord_width?, coord_height?, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, cursor?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (pass coord_space:"image" to use coordinates directly from the last screenshot; click/double_click/right_click; on CDP Chromium: web_fill, web_click, web_wait using unique CSS selectors from world.ax()).
+- events({ action: "watch"|"emit", kinds?, since?, max?, once?, timeout_sec?, kind?, data?, source?, host? }) — watch live OS/app/window/clipboard/idle/mod events or emit a custom event onto the World event bus.
+- mod({ action: "list"|"init"|"enable"|"disable"|"remove"|"export_extension"|"bridge_token", id?, surface?, name?, matches?, events?, app?, out_dir?, port?, host? }) — manage reversible personal OS/browser/HUD mods in ~/.config/world/mods/, export the MV3 Chrome/Arc extension, or fetch the loopback bridge token.
+- hud({ action: "status"|"show"|"hide", title?, html?, mod_id?, anchor?, width?, height?, no_launch?, host? }) — show, update, inspect, or hide the contextual floating HUD overlay anchored to the active window.
 
 OPERATING RULES (SPEED & RELIABILITY):
 1. Start with ONE tools.world.status() call to get screen [W,H], active window, open_apps, accessibility.
@@ -549,7 +610,7 @@ export default function (pi: ExtensionAPI) {
 
   const ns = {
     name: "world",
-    description: "Control local or Tailscale macOS/Linux machines: shell (sh), files (write/read/push/pull), clipboard, accessibility (ax on macOS & Linux), and batched GUI (status/windows/see/open/focus/run).",
+    description: "Control & customize local or Tailscale macOS/Linux machines: shell (sh), files (write/read/push/pull), clipboard, accessibility (ax), batched GUI (status/windows/see/open/focus/run), live OS events, reversible browser/event/HUD mods, and contextual HUD overlays.",
     instructions: WORLD_INSTRUCTIONS,
   };
 
@@ -949,6 +1010,308 @@ export default function (pi: ExtensionAPI) {
         throw err;
       }
       return okResult(data, Boolean(params.see));
+    },
+  });
+
+  pi.registerTool({
+    name: "world__events",
+    label: "world.events",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Watch live OS events (window_focused, title_changed, app_launched, app_closed, clipboard_changed, idle_changed, mod_triggered, hud_action, browser_action) or emit a custom event onto the World event bus.",
+    parameters: Type.Object({
+      action: Type.Union([Type.Literal("watch"), Type.Literal("emit")], {
+        description: "'watch' returns buffered/new events (defaults to once:true so it never hangs); 'emit' pushes a custom event.",
+      }),
+      host: Type.Optional(Type.String({ description: "Optional remote host alias (e.g. 'mbp')" })),
+      kinds: Type.Optional(
+        Type.Array(Type.String(), { description: "Event kind filters for action:'watch' (e.g. ['window_focused','clipboard_changed'])" }),
+      ),
+      since: Type.Optional(Type.Integer({ minimum: 0, description: "Only return events with seq > since (default 0)" })),
+      max: Type.Optional(Type.Integer({ minimum: 1, maximum: 256, description: "Max events to return before exiting watch (default 20)" })),
+      once: Type.Optional(Type.Boolean({ description: "When true (default for tool calls), return buffered events immediately instead of blocking for live events" })),
+      timeout_sec: Type.Optional(Type.Integer({ minimum: 1, maximum: 60, description: "Timeout seconds when once:false waiting for live events (default 15)" })),
+      kind: Type.Optional(Type.String({ description: "Event kind to emit when action:'emit' (e.g. 'deploy_done')" })),
+      data: Type.Optional(Type.Any({ description: "Arbitrary JSON payload for action:'emit'" })),
+      source: Type.Optional(Type.String({ description: "Optional event source label for action:'emit' (default 'pi')" })),
+    }),
+    outputSchema: EventsOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      if (params.action === "emit") {
+        if (!params.kind || !String(params.kind).trim()) {
+          throw new Error("world.events action:'emit' requires 'kind'");
+        }
+        const args = ["events", "emit", String(params.kind), "--source", String(params.source ?? "pi")];
+        if (params.data !== undefined) {
+          args.push("--data", typeof params.data === "string" ? params.data : JSON.stringify(params.data));
+        }
+        const data = await execWorld(args, { host });
+        return okResult(data);
+      }
+
+      // action === "watch": parse NDJSON lines from world events watch
+      const once = params.once ?? true;
+      const maxEvents = params.max ?? 20;
+      const args = ["events", "watch", "--max", String(maxEvents)];
+      if (params.since !== undefined) args.push("--since", String(params.since));
+      if (once) args.push("--once");
+      if (Array.isArray(params.kinds)) {
+        for (const k of params.kinds) {
+          if (k && String(k).trim()) args.push("-k", String(k).trim());
+        }
+      }
+      const timeoutSec = params.timeout_sec ?? 15;
+      const rawOut = await new Promise<{ stdout: string; stderr: string; code: number }>((resolve, reject) => {
+        const fullArgs: string[] = [];
+        if (host) fullArgs.push("-S", host);
+        fullArgs.push("--timeout", String(timeoutSec), ...args);
+        const child = execFile(WORLD_BIN, fullArgs, {
+          timeout: (timeoutSec + 5) * 1000,
+          maxBuffer: 10 * 1024 * 1024,
+          env: { ...process.env },
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout?.on("data", (d) => (stdout += d));
+        child.stderr?.on("data", (d) => (stderr += d));
+        child.on("error", reject);
+        child.on("close", (code) => resolve({ stdout, stderr, code: code ?? 0 }));
+        child.stdin?.end();
+      });
+      if (rawOut.code !== 0) {
+        throw new Error(rawOut.stderr.trim() || rawOut.stdout.trim() || `world events watch exited ${rawOut.code}`);
+      }
+      const events = rawOut.stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .map((l) => JSON.parse(l));
+      const next_seq = events.length > 0 ? events[events.length - 1].seq : (params.since ?? 0);
+      return okResult({ ok: true, events, count: events.length, next_seq });
+    },
+  });
+
+  pi.registerTool({
+    name: "world__mod",
+    label: "world.mod",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Manage reversible personal OS, browser, and HUD mods in ~/.config/world/mods/ (list, init, enable, disable, remove), export the Chrome/Arc MV3 browser extension, or read the loopback bridge token.",
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("list"),
+        Type.Literal("init"),
+        Type.Literal("enable"),
+        Type.Literal("disable"),
+        Type.Literal("remove"),
+        Type.Literal("export_extension"),
+        Type.Literal("bridge_token"),
+      ]),
+      host: Type.Optional(Type.String({ description: "Optional remote host alias (for list/init/enable/disable/remove)" })),
+      id: Type.Optional(Type.String({ description: "Mod slug (e.g. 'github-clean', 'clip-audit') for init/enable/disable/remove" })),
+      surface: Type.Optional(
+        Type.Union([Type.Literal("browser"), Type.Literal("event")], {
+          description: "Mod surface for action:'init' (default 'browser')",
+        }),
+      ),
+      name: Type.Optional(Type.String({ description: "Human-readable name for action:'init'" })),
+      matches: Type.Optional(Type.Array(Type.String(), { description: "URL glob patterns for browser mods (e.g. ['*://github.com/*'])" })),
+      events: Type.Optional(Type.Array(Type.String(), { description: "Event kinds for event mods (e.g. ['clipboard_changed'])" })),
+      app: Type.Optional(Type.String({ description: "Optional app glob filter for event/hud mods (e.g. '*Chrome*')" })),
+      out_dir: Type.Optional(Type.String({ description: "Output directory for action:'export_extension' (defaults to ~/.local/share/world/browser-extension)" })),
+      port: Type.Optional(Type.Integer({ minimum: 1024, maximum: 65535, description: "Bridge port for action:'export_extension' (default 47832)" })),
+    }),
+    outputSchema: ModOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      switch (params.action) {
+        case "list": {
+          const data = await execWorld(["mod", "list"], { host });
+          return okResult(data);
+        }
+        case "init": {
+          if (!params.id) throw new Error("world.mod action:'init' requires 'id'");
+          const args = ["mod", "init", String(params.id), "--surface", String(params.surface ?? "browser")];
+          if (params.name) args.push("--name", String(params.name));
+          if (Array.isArray(params.matches)) {
+            for (const m of params.matches) args.push("--url", String(m));
+          }
+          if (Array.isArray(params.events)) {
+            for (const ev of params.events) args.push("--event", String(ev));
+          }
+          if (params.app) args.push("--app", String(params.app));
+          const data = await execWorld(args, { host });
+          return okResult(data);
+        }
+        case "enable":
+        case "disable":
+        case "remove": {
+          if (!params.id) throw new Error(`world.mod action:'${params.action}' requires 'id'`);
+          const data = await execWorld(["mod", params.action, String(params.id)], { host });
+          return okResult(data);
+        }
+        case "export_extension": {
+          const args = ["mod", "export-extension"];
+          if (params.out_dir) args.push("--out", expandTilde(String(params.out_dir)));
+          if (params.port !== undefined) args.push("--port", String(params.port));
+          const data = await execWorld(args);
+          return okResult(data);
+        }
+        case "bridge_token": {
+          const data = await execWorld(["mod", "bridge-token"]);
+          return okResult(data);
+        }
+        default:
+          throw new Error(`Unknown world.mod action: ${String(params.action)}`);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "world__apps",
+    label: "world.apps",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Manage personal World apps (list, init, fork, checkpoint, undo, history, remove).",
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("list"),
+        Type.Literal("init"),
+        Type.Literal("fork"),
+        Type.Literal("checkpoint"),
+        Type.Literal("undo"),
+        Type.Literal("history"),
+        Type.Literal("remove"),
+      ]),
+      host: Type.Optional(Type.String({ description: "Optional remote host alias (e.g. 'mbp')" })),
+      id: Type.Optional(Type.String({ description: "App id" })),
+      title: Type.Optional(Type.String({ description: "App title (for init)" })),
+      description: Type.Optional(Type.String({ description: "App description (for init)" })),
+      new_id: Type.Optional(Type.String({ description: "Target app id (for fork)" })),
+      message: Type.Optional(Type.String({ description: "Checkpoint commit message" })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      switch (params.action) {
+        case "list":
+          return okResult(await execWorld(["apps", "list"], { host }));
+        case "init": {
+          if (!params.id) throw new Error("world.apps init requires id");
+          const args = ["apps", "init", String(params.id)];
+          if (params.title) args.push("--title", String(params.title));
+          if (params.description) args.push("--description", String(params.description));
+          return okResult(await execWorld(args, { host }));
+        }
+        case "fork": {
+          if (!params.id || !params.new_id) throw new Error("world.apps fork requires id and new_id");
+          return okResult(await execWorld(["apps", "fork", String(params.id), String(params.new_id)], { host }));
+        }
+        case "checkpoint": {
+          if (!params.id) throw new Error("world.apps checkpoint requires id");
+          const args = ["apps", "checkpoint", String(params.id)];
+          if (params.message) args.push("-m", String(params.message));
+          return okResult(await execWorld(args, { host }));
+        }
+        case "undo":
+        case "history":
+        case "remove": {
+          if (!params.id) throw new Error(`world.apps ${params.action} requires id`);
+          return okResult(await execWorld(["apps", params.action, String(params.id)], { host }));
+        }
+        default:
+          throw new Error(`Unknown world.apps action: ${String(params.action)}`);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "world__captures",
+    label: "world.captures",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Read passively captured browser API endpoints (including GraphQL operation names and request body keys) from the World Chrome extension.",
+    parameters: Type.Object({
+      host: Type.Optional(Type.String({ description: "Optional remote host alias (e.g. 'mbp')" })),
+      filter_host: Type.Optional(Type.String({ description: "Filter by captured domain/host substring (e.g. 'app.ashbyhq.com')" })),
+      id: Type.Optional(Type.String({ description: "Exact capture id or hostname to fetch full details" })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: "Max captures to return (default 20)" })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      const args = ["captures"];
+      if (params.filter_host) args.push("--host", String(params.filter_host));
+      if (params.id) args.push("--id", String(params.id));
+      if (params.limit !== undefined) args.push("--limit", String(params.limit));
+      return okResult(await execWorld(args, { host }));
+    },
+  });
+
+  pi.registerTool({
+    name: "world__approve",
+    label: "world.approve",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Request an inline human Approval Gate card in World and block until approved or denied (or return immediately with no_wait:true).",
+    parameters: Type.Object({
+      action: Type.String({ description: "Short description of the action requiring approval" }),
+      host: Type.Optional(Type.String({ description: "Optional remote host alias (e.g. 'mbp')" })),
+      app: Type.Optional(Type.String({ description: "Associated app id (default 'agent')" })),
+      detail: Type.Optional(Type.String({ description: "Additional details shown on the approval card" })),
+      no_wait: Type.Optional(Type.Boolean({ description: "Return immediately after creating the approval" })),
+      timeout_secs: Type.Optional(Type.Integer({ minimum: 5, maximum: 3600, description: "Wait timeout in seconds (default 300)" })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      const args = ["approve", String(params.action)];
+      if (params.app) args.push("--app", String(params.app));
+      if (params.detail) args.push("--detail", String(params.detail));
+      if (params.no_wait) args.push("--no-wait");
+      const timeoutSec = params.timeout_secs ?? 300;
+      args.push("--timeout-secs", String(timeoutSec));
+      return okResult(await execWorld(args, { host, timeoutSec: params.no_wait ? 30 : timeoutSec + 10 }));
+    },
+  });
+
+  pi.registerTool({
+    name: "world__browser_fetch",
+    label: "world.browser_fetch",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Execute an authenticated fetch() inside the user's live Chrome tab session via the World Chrome extension (reuses cookies/CSRF/session without needing raw credentials).",
+    parameters: Type.Object({
+      url: Type.String({ description: "Target URL to fetch inside the browser tab" }),
+      host: Type.Optional(Type.String({ description: "Optional remote host alias (e.g. 'mbp')" })),
+      method: Type.Optional(Type.String({ description: "HTTP method (default GET)" })),
+      body: Type.Optional(Type.String({ description: "Optional request body string (e.g. JSON/GraphQL payload)" })),
+      headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Optional request headers" })),
+      host_match: Type.Optional(Type.String({ description: "Optional tab host substring to run inside (defaults to URL host)" })),
+      timeout_ms: Type.Optional(Type.Integer({ minimum: 1000, maximum: 60000, description: "Timeout in ms (default 15000)" })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      const args = ["browser-fetch", String(params.url)];
+      if (params.method) args.push("-X", String(params.method));
+      if (params.body !== undefined) args.push("-d", String(params.body));
+      if (params.headers && typeof params.headers === "object") {
+        for (const [k, v] of Object.entries(params.headers)) {
+          args.push("-H", `${k}: ${v}`);
+        }
+      }
+      if (params.host_match) args.push("--host-match", String(params.host_match));
+      const timeoutMs = params.timeout_ms ?? 15000;
+      args.push("--timeout-ms", String(timeoutMs));
+      return okResult(await execWorld(args, { host, timeoutSec: Math.ceil(timeoutMs / 1000) + 10 }));
     },
   });
 }

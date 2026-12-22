@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --surface-subtle: #f4f4f6;
+    --border: rgba(0, 0, 0, 0.08);
+    --border-strong: rgba(0, 0, 0, 0.16);
+    --text: #111214;
+    --text-secondary: #5c606a;
+    --text-tertiary: #8c919c;
+    --accent: #0071e3;
+    --ok: #1f8a4c;
+    --warn: #b4690e;
+    --switch-off: rgba(0, 0, 0, 0.16);
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Inter", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111214;
+      --surface-subtle: #1e2025;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --text: #f2f3f5;
+      --text-secondary: #989da8;
+      --text-tertiary: #666b76;
+      --accent: #4da3ff;
+      --ok: #3fb970;
+      --warn: #e09f3e;
+      --switch-off: rgba(255, 255, 255, 0.18);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 320px;
+    background: var(--bg);
+    color: var(--text);
+    font: 13px/1.4 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Header */
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .brand-mark {
+    width: 18px;
+    height: 18px;
+    color: var(--text);
+    opacity: 0.88;
+    flex-shrink: 0;
+  }
+  .brand-title {
+    font-size: 13.5px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
+  }
+  .status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--text-tertiary);
+    flex-shrink: 0;
+  }
+  .status-dot.live { background: var(--ok); }
+  .status-dot.warn { background: var(--warn); }
+
+  /* Intent input */
+  .intent-wrap {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .intent-form {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 32px;
+    padding: 0 4px 0 10px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    transition: border-color 0.12s ease;
+  }
+  .intent-form:focus-within {
+    border-color: var(--accent);
+  }
+  .intent-input {
+    flex: 1;
+    min-width: 0;
+    border: none;
+    background: transparent;
+    color: var(--text);
+    font: 12.5px/1.3 var(--font-sans);
+    outline: none;
+    padding: 0;
+  }
+  .intent-input::placeholder {
+    color: var(--text-tertiary);
+  }
+  .intent-submit {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-tertiary);
+    cursor: pointer;
+    padding: 0;
+    flex-shrink: 0;
+    transition: color 0.12s ease, background 0.12s ease;
+  }
+  .intent-submit:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--border);
+  }
+  .intent-submit.ready {
+    color: var(--text);
+  }
+  .intent-submit:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+
+  /* Mods section */
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 16px 4px;
+  }
+  .section-title {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-tertiary);
+    letter-spacing: 0.01em;
+  }
+  .tab-host {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mods-list {
+    display: flex;
+    flex-direction: column;
+  }
+  .mod-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .mod-row:last-child {
+    border-bottom: none;
+  }
+  .mod-meta {
+    min-width: 0;
+    flex: 1;
+  }
+  .mod-name {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mod-sub {
+    font-size: 11.5px;
+    color: var(--text-secondary);
+    margin-top: 1px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mod-active-tag {
+    color: var(--accent);
+    font-weight: 500;
+  }
+
+  /* Refined macOS switch (30x17) */
+  .switch {
+    position: relative;
+    width: 30px;
+    height: 17px;
+    flex-shrink: 0;
+    border-radius: 999px;
+    background: var(--switch-off);
+    border: none;
+    cursor: pointer;
+    padding: 0;
+    transition: background 0.14s ease;
+  }
+  .switch.on {
+    background: var(--accent);
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+    transition: transform 0.14s ease;
+  }
+  .switch.on::after {
+    transform: translateX(13px);
+  }
+
+  .empty {
+    padding: 8px 16px 10px;
+    font-size: 12px;
+    color: var(--text-tertiary);
+  }
+  .other-toggle {
+    display: block;
+    width: 100%;
+    text-align: left;
+    padding: 6px 16px 10px;
+    border: none;
+    background: transparent;
+    color: var(--text-tertiary);
+    font: 500 11.5px/1.2 var(--font-sans);
+    cursor: pointer;
+    transition: color 0.12s ease;
+  }
+  .other-toggle:hover {
+    color: var(--text-secondary);
+  }
+  .other-list {
+    border-top: 1px solid var(--border);
+    opacity: 0.78;
+  }
+
+  /* Quiet feedback line */
+  .feedback {
+    display: none;
+    padding: 6px 16px;
+    border-top: 1px solid var(--border);
+    font-size: 11.5px;
+    color: var(--text-secondary);
+  }
+  .feedback.show {
+    display: block;
+  }
+
+  /* Minimal bottom utility bar */
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px;
+    border-top: 1px solid var(--border);
+  }
+  .util-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 26px;
+    padding: 0 8px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-secondary);
+    font: 500 12px/1 var(--font-sans);
+    cursor: pointer;
+    transition: color 0.12s ease, background 0.12s ease;
+  }
+  .util-btn:hover {
+    color: var(--text);
+    background: var(--surface-subtle);
+  }
+</style>
+</head>
+<body>
+  <header class="header">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <ellipse cx="12" cy="12" rx="4.2" ry="9" />
+        <line x1="3.2" y1="12" x2="20.8" y2="12" />
+      </svg>
+      <span class="brand-title">World</span>
+    </div>
+    <div class="status" id="statusWrap">
+      <span class="status-dot" id="statusDot"></span>
+      <span id="statusText">Offline</span>
+    </div>
+  </header>
+
+  <div class="intent-wrap">
+    <form class="intent-form" id="intentForm">
+      <input class="intent-input" id="intentInput" type="text" placeholder="Send page intent…" autocomplete="off" />
+      <button class="intent-submit" id="intentBtn" type="submit" title="Send intent" aria-label="Send intent">
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M13 3v5a2 2 0 0 1-2 2H3.5" />
+          <path d="M6.5 7 3.5 10l3 3" />
+        </svg>
+      </button>
+    </form>
+  </div>
+
+  <div class="section-head">
+    <span class="section-title">Page Mods</span>
+    <span class="tab-host" id="tabHost"></span>
+  </div>
+  <div class="mods-list" id="list"></div>
+
+  <div class="feedback" id="feedback" role="status" aria-live="polite"></div>
+
+  <footer class="footer">
+    <button class="util-btn" id="captureBtn" type="button" title="Always-on passive API capture (click to pause)">APIs: Auto</button>
+    <button class="util-btn" id="reloadBtn" type="button">Reload</button>
+    <button class="util-btn" id="openWorldBtn" type="button">World ↗</button>
+  </footer>
+
+  <script src="popup.js"></script>
+</body>
+</html>

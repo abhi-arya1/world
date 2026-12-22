@@ -8,10 +8,13 @@ stage=$(mktemp -d "$HOME/Temp/world-mac-kit.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
 mkdir "$stage/WorldMac"
 cp scripts/link.sh "$stage/WorldMac/install.sh"
-chmod 755 "$stage/WorldMac/install.sh"
+cp scripts/sign-macos.sh "$stage/WorldMac/sign-macos.sh"
+cp scripts/setup-local-cert.sh "$stage/WorldMac/setup-local-cert.sh"
+cp scripts/entitlements.plist "$stage/WorldMac/entitlements.plist"
+chmod 755 "$stage/WorldMac/install.sh" "$stage/WorldMac/sign-macos.sh" "$stage/WorldMac/setup-local-cert.sh"
 ar_tool=$(command -v llvm-ar || command -v llvm-ar-21 || command -v /usr/lib/llvm-21/bin/llvm-ar)
 export MACOSX_DEPLOYMENT_TARGET=13.0 CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
-for arch in aarch64 x86_64; do
+for arch in ${WORLD_KIT_ARCHES:-aarch64 x86_64}; do
     target=$arch-apple-darwin
     export WORLD_LINK_KIT="$stage/WorldMac/$arch"
     mkdir "$WORLD_LINK_KIT"

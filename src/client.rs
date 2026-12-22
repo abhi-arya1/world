@@ -54,20 +54,34 @@ impl Client {
         if chosen.is_none() || matches!(chosen.as_deref(), Some("local" | "localhost")) {
             let sock = config::default_socket_path();
             let cli = Self { endpoint: Endpoint::Unix(sock.clone()), timeout };
-            if autostart && (!sock.exists() || cli.status().await.is_err()) {
-                let _ = crate::server::start_background(crate::server::ServeOptions {
-                    socket: None,
-                    tailscale: false,
-                    tailscale_mode: crate::tailscale::TailscaleMode::Host,
-                    tailscale_hostname: None,
-                    tailscale_auth_key: None,
-                    port: DEFAULT_PORT,
-                    allow_members: false,
-                    no_exec: false,
-                    no_prompt: true,
-                    display: None,
-                })
-                .await?;
+            let env_no_autostart = std::env::var("WORLD_NO_AUTOSTART")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false);
+            if autostart && !env_no_autostart && (!sock.exists() || cli.status().await.is_err()) {
+                // Wait briefly if another server (e.g. World.app's hosted tailscale daemon) is still binding
+                let mut came_up = false;
+                for _ in 0..12 {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    if sock.exists() && cli.status().await.is_ok() {
+                        came_up = true;
+                        break;
+                    }
+                }
+                if !came_up {
+                    let _ = crate::server::start_background(crate::server::ServeOptions {
+                        socket: None,
+                        tailscale: false,
+                        tailscale_mode: crate::tailscale::TailscaleMode::Host,
+                        tailscale_hostname: None,
+                        tailscale_auth_key: None,
+                        port: DEFAULT_PORT,
+                        allow_members: false,
+                        no_exec: false,
+                        no_prompt: true,
+                        display: None,
+                    })
+                    .await?;
+                }
             }
             return Ok(cli);
         }
@@ -215,6 +229,34 @@ impl Client {
 
     pub async fn fs_write(&self, req: &FileWriteRequest) -> Result<FileWriteResponse> {
         self.request(Method::POST, "/fs/write", Some(req)).await
+    }
+
+    pub async fn events_poll(&self, req: &EventsPollRequest) -> Result<EventsPollResponse> {
+        self.request(Method::POST, "/events/poll", Some(req)).await
+    }
+
+    pub async fn events_emit(&self, req: &EventEmitRequest) -> Result<EventEmitResponse> {
+        self.request(Method::POST, "/events/emit", Some(req)).await
+    }
+
+    pub async fn mods_list(&self) -> Result<ModsListResponse> {
+        self.request::<(), _>(Method::GET, "/mods", None).await
+    }
+
+    pub async fn mods_init(&self, req: &ModInitRequest) -> Result<serde_json::Value> {
+        self.request(Method::POST, "/mods/init", Some(req)).await
+    }
+
+    pub async fn mods_toggle(&self, req: &ModToggleRequest) -> Result<serde_json::Value> {
+        self.request(Method::POST, "/mods/toggle", Some(req)).await
+    }
+
+    pub async fn mods_remove(&self, id: &str) -> Result<serde_json::Value> {
+        self.request(Method::POST, "/mods/remove", Some(&serde_json::json!({ "id": id }))).await
+    }
+
+    pub async fn browser_fetch(&self, payload: &serde_json::Value) -> Result<serde_json::Value> {
+        self.request(Method::POST, "/browser/fetch", Some(payload)).await
     }
 }
 
