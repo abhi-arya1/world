@@ -2,6 +2,8 @@ mod daemon;
 mod design;
 mod icons;
 mod inspector;
+mod settings;
+mod settings_view;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,20 +16,35 @@ use design::{
     primary_button, quiet_button, rad, raised_panel, send_orb, shortcut_badge, ty, ui_icon,
 };
 use rune::{
-    Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Key, KeyEvent, OverlayHandle,
-    OverlayPlacement, OverlaySpec, ScreenEdge, TextEdit, Titlebar, Tray, TrayEvent, TrayIcon,
-    TrayItem, TraySpec, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
+    Align, App, AppHandle, AppSpec, Color, ColorScheme, Cx, DisplayTarget, El, Key, KeyEvent,
+    OverlayHandle, OverlayPlacement, OverlaySpec, ScreenEdge, SharedWindowSpec, TextEdit,
+    Titlebar, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, Tx, Waker, WindowOptions,
+    WindowSpec, col, el, row, text, text_input,
 };
+use settings::{AppSettings, AppearanceMode};
+use settings_view::{SettingsSection, settings_view};
 use rune_psychoscript::{Data, LogLevel, Script, ScriptOptions, Sources, Val};
+
+struct PopoutSlot {
+    app_id: String,
+    title: String,
+    script: Script,
+}
 
 struct HostState {
     snap: DaemonSnapshot,
     perms: inspector::PermissionsStatus,
     perms_dismissed: bool,
+    settings: AppSettings,
+    show_settings: bool,
+    settings_section: SettingsSection,
     active_app: Option<String>,
     script: Option<Script>,
     script_dir: Option<PathBuf>,
+    popouts: [Option<PopoutSlot>; 4],
     waker: Option<Waker>,
+    self_handle: Option<AppHandle<HostState>>,
+    supervisor: Option<Arc<DaemonSupervisor>>,
     launcher: Option<AppHandle<PaletteState>>,
     home_prompt: TextEdit,
     status_note: Option<String>,
@@ -181,14 +198,21 @@ impl HostState {
     fn new() -> Self {
         let snap = daemon::fetch_snapshot();
         let perms = inspector::check_permissions();
+        let settings = AppSettings::load();
         let mut s = Self {
             snap,
             perms,
             perms_dismissed: false,
+            settings,
+            show_settings: false,
+            settings_section: SettingsSection::Themes,
             active_app: None,
             script: None,
             script_dir: None,
+            popouts: [None, None, None, None],
             waker: None,
+            self_handle: None,
+            supervisor: None,
             launcher: None,
             home_prompt: {
                 let mut t = TextEdit::new("");
@@ -208,6 +232,9 @@ impl HostState {
                     accessibility: false,
                     screen_recording: true,
                 };
+            } else if a == "--preview-settings" {
+                s.perms_dismissed = true;
+                s.show_settings = true;
             }
         }
         s
@@ -233,6 +260,7 @@ impl HostState {
                 self.script = Some(script);
                 self.script_dir = Some(dir);
                 self.active_app = Some(entry.id);
+                self.show_settings = false;
                 self.status_note = None;
                 return;
             }
@@ -240,9 +268,134 @@ impl HostState {
         self.script = None;
         self.script_dir = Some(dir);
         self.active_app = Some(entry.id);
+        self.show_settings = false;
         self.status_note = Some("This space runs in the browser.".to_string());
     }
+
+    fn open_app_window(&mut self, app_id: &str, tx: &mut Tx) {
+        let Some(entry) = self.snap.apps.iter().find(|a| a.id == app_id).cloned() else {
+            return;
+        };
+        let dir = PathBuf::from(&entry.dir);
+        if !dir.join("init.js").is_file() {
+            let url = format!("http://127.0.0.1:{}/apps/{}/", daemon::BRIDGE_PORT, entry.id);
+            open_url_detached(&url);
+            return;
+        }
+        // Pick an existing slot for this app_id, or the first empty slot, or recycle slot 3
+        let slot_idx = self
+            .popouts
+            .iter()
+            .position(|p| p.as_ref().is_some_and(|s| s.app_id == entry.id))
+            .or_else(|| self.popouts.iter().position(|p| p.is_none()))
+            .unwrap_or(3);
+
+        if let Ok(sources) = Sources::from_dir(&dir) {
+            let opts = world_script_options(entry.id.clone());
+            let script = Script::with_options(&format!("{}-win-{slot_idx}", entry.id), sources, opts);
+            if let Some(w) = &self.waker {
+                script.set_waker(w.clone());
+            }
+            let _ = script.watch(&dir);
+            self.popouts[slot_idx] = Some(PopoutSlot {
+                app_id: entry.id.clone(),
+                title: entry.title.clone(),
+                script,
+            });
+            let win_key = format!("world-space-{slot_idx}");
+            let cs = match self.settings.appearance {
+                AppearanceMode::System => ColorScheme::System,
+                AppearanceMode::Dark => ColorScheme::Dark,
+                AppearanceMode::Light => ColorScheme::Light,
+            };
+            let spec = match slot_idx {
+                0 => SharedWindowSpec::new(&win_key, &entry.title, (960.0, 680.0), popout_view_0)
+                    .on_key(popout_key_0)
+                    .on_close(|s, _| s.popouts[0] = None),
+                1 => SharedWindowSpec::new(&win_key, &entry.title, (960.0, 680.0), popout_view_1)
+                    .on_key(popout_key_1)
+                    .on_close(|s, _| s.popouts[1] = None),
+                2 => SharedWindowSpec::new(&win_key, &entry.title, (960.0, 680.0), popout_view_2)
+                    .on_key(popout_key_2)
+                    .on_close(|s, _| s.popouts[2] = None),
+                _ => SharedWindowSpec::new(&win_key, &entry.title, (960.0, 680.0), popout_view_3)
+                    .on_key(popout_key_3)
+                    .on_close(|s, _| s.popouts[3] = None),
+            }
+            .min_size((480.0, 360.0))
+            .titlebar(Titlebar::new(TITLEBAR_H).traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1))
+            .color_scheme(cs);
+            tx.open_shared_window(spec);
+        }
+    }
 }
+
+fn dispatch_script_key(script: &Script, ev: &KeyEvent) -> bool {
+    let key_name = match ev.key {
+        Key::Up => Some("ArrowUp".to_string()),
+        Key::Down => Some("ArrowDown".to_string()),
+        Key::Left => Some("ArrowLeft".to_string()),
+        Key::Right => Some("ArrowRight".to_string()),
+        Key::Enter => Some("Enter".to_string()),
+        Key::Escape => Some("Escape".to_string()),
+        Key::Backspace => Some("Backspace".to_string()),
+        Key::Tab => Some("Tab".to_string()),
+        Key::Text(ref t) => Some(t.clone()),
+        _ => None,
+    };
+    if let Some(k) = key_name {
+        if script.call("onKey", [Data::String(k.clone())]).is_ok() {
+            return true;
+        }
+        if script.fire("onKey", [Data::String(k)]) {
+            return true;
+        }
+    }
+    false
+}
+
+fn popout_view_slot(slot_idx: usize, s: &HostState, cx: &mut Cx<HostState>) -> El {
+    cx.focus_ring(0.0, 0.0, Color::TRANSPARENT);
+    let p = Palette::for_settings(&s.settings, cx.system_dark());
+    let Some(slot) = &s.popouts[slot_idx] else {
+        return el().w_full().h_full().fill(p.canvas);
+    };
+    col()
+        .key(format!("popout-root-{slot_idx}"))
+        .w_full()
+        .h_full()
+        .fill(p.canvas)
+        .child(
+            row()
+                .key(format!("popout-titlebar-{slot_idx}"))
+                .w_full()
+                .h(TITLEBAR_H)
+                .pl(84.0)
+                .pr(16.0)
+                .center_y()
+                .window_drag()
+                .child(text(slot.title.clone()).font(ty::CONTROL).color(p.ink))
+                .child(el().grow(1.0)),
+        )
+        .child(el().w_full().h(0.5).fill(p.hairline))
+        .child(el().w_full().grow(1.0).child(slot.script.view(cx)))
+}
+
+fn popout_view_0(s: &HostState, cx: &mut Cx<HostState>) -> El { popout_view_slot(0, s, cx) }
+fn popout_view_1(s: &HostState, cx: &mut Cx<HostState>) -> El { popout_view_slot(1, s, cx) }
+fn popout_view_2(s: &HostState, cx: &mut Cx<HostState>) -> El { popout_view_slot(2, s, cx) }
+fn popout_view_3(s: &HostState, cx: &mut Cx<HostState>) -> El { popout_view_slot(3, s, cx) }
+
+fn popout_key_slot(slot_idx: usize, s: &mut HostState, ev: &KeyEvent) -> bool {
+    if let Some(slot) = &s.popouts[slot_idx] {
+        return dispatch_script_key(&slot.script, ev);
+    }
+    false
+}
+fn popout_key_0(s: &mut HostState, ev: &KeyEvent, _: &mut Tx) -> bool { popout_key_slot(0, s, ev) }
+fn popout_key_1(s: &mut HostState, ev: &KeyEvent, _: &mut Tx) -> bool { popout_key_slot(1, s, ev) }
+fn popout_key_2(s: &mut HostState, ev: &KeyEvent, _: &mut Tx) -> bool { popout_key_slot(2, s, ev) }
+fn popout_key_3(s: &mut HostState, ev: &KeyEvent, _: &mut Tx) -> bool { popout_key_slot(3, s, ev) }
 
 struct PaletteState {
     query: TextEdit,
@@ -518,7 +671,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
     );
 
     // Home nav row
-    let on_home = s.active_app.is_none();
+    let on_home = s.active_app.is_none() && !s.show_settings;
     rail = rail.child(
         row()
             .key("nav-home")
@@ -535,6 +688,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .hover(if on_home { p.press } else { p.hover })
             .on_press(|s: &mut HostState, _tx: &mut Tx| {
                 s.active_app = None;
+                s.show_settings = false;
                 s.script = None;
                 s.script_dir = None;
                 s.status_note = None;
@@ -561,7 +715,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
 
         let mut list = col().key("sidebar-spaces").w_full().gap(2.0);
         for app in s.snap.apps.iter().take(12) {
-            let active = s.active_app.as_deref() == Some(app.id.as_str());
+            let active = !s.show_settings && s.active_app.as_deref() == Some(app.id.as_str());
             let id = app.id.clone();
             let title = app.title.clone();
             list = list.child(
@@ -597,6 +751,39 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
 
     rail = rail.child(el().grow(1.0));
 
+    // Settings nav row
+    let on_settings = s.show_settings;
+    rail = rail.child(
+        row()
+            .key("nav-settings")
+            .role("button")
+            .label("Settings")
+            .w_full()
+            .h(32.0)
+            .px(10.0)
+            .mb(4.0)
+            .gap(9.0)
+            .center_y()
+            .radius(rad::ROW)
+            .continuous_corners()
+            .fill(if on_settings { p.press } else { Color::TRANSPARENT })
+            .hover(if on_settings { p.press } else { p.hover })
+            .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                s.show_settings = true;
+            })
+            .child(ui_icon(
+                &icons::SETTINGS,
+                if on_settings { p.ink } else { p.ink_secondary },
+            ))
+            .child(
+                text("Settings")
+                    .font(ty::CONTROL)
+                    .color(if on_settings { p.ink } else { p.ink_secondary }),
+            )
+            .child(el().grow(1.0))
+            .child(shortcut_badge(p, &[&icons::COMMAND], Some(","))),
+    );
+
     // Quiet footer hint for OS-wide inspector
     rail = rail.child(
         row()
@@ -620,9 +807,33 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
 
 /// Deadbolt / Darkline SplitView shell: deep left rail (208pt) with traffic lights
 /// centered in the 48pt band, beside a raised rounded content panel with top-lit 0.5pt rim.
+fn header_icon_btn(
+    p: Palette,
+    key: &str,
+    label: &str,
+    ic: &'static rune::Icon,
+    on_press: impl Fn(&mut HostState, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .w(28.0)
+        .h(28.0)
+        .center()
+        .radius(rad::ROW)
+        .continuous_corners()
+        .fill(Color::TRANSPARENT)
+        .hover(p.hover)
+        .press(p.press)
+        .on_press(on_press)
+        .child(ui_icon(ic, p.ink_secondary))
+}
+
 fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
     cx.focus_ring(0.0, 0.0, Color::TRANSPARENT);
-    let p = Palette::of(cx.system_dark());
+    let p = Palette::for_settings(&s.settings, cx.system_dark());
+    let collapsed = s.settings.sidebar_collapsed;
 
     if !s.perms.all_granted() && !s.perms_dismissed {
         return col()
@@ -634,7 +845,41 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             .child(el().w_full().grow(1.0).child(setup_view(s, p)));
     }
 
-    let content_body = if let Some(script) = &s.script {
+    let header_left_pad = if collapsed { 82.0 } else { 12.0 };
+    let sidebar_btn = header_icon_btn(
+        p,
+        "toggle-sidebar-btn",
+        if collapsed { "Show Sidebar" } else { "Hide Sidebar" },
+        &icons::SIDEBAR,
+        |s: &mut HostState, _| {
+            s.settings.sidebar_collapsed = !s.settings.sidebar_collapsed;
+            s.settings.save();
+        },
+    );
+
+    let content_body = if s.show_settings {
+        col()
+            .key("settings-panel-body")
+            .w_full()
+            .h_full()
+            .child(
+                row()
+                    .key("settings-panel-header")
+                    .w_full()
+                    .h(if collapsed { TITLEBAR_H } else { 40.0 })
+                    .pl(header_left_pad)
+                    .pr(14.0)
+                    .gap(8.0)
+                    .center_y()
+                    .window_drag()
+                    .child(sidebar_btn)
+                    .child(text("Settings").font(ty::CONTROL).color(p.ink))
+                    .child(el().grow(1.0)),
+            )
+            .child(el().w_full().h(0.5).fill(p.hairline))
+            .child(el().w_full().grow(1.0).child(settings_view(s, p)))
+    } else if let Some(script) = &s.script {
+        let active_id = s.active_app.clone().unwrap_or_default();
         let active_title = s
             .active_app
             .as_ref()
@@ -650,12 +895,24 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
                 row()
                     .key("app-panel-header")
                     .w_full()
-                    .h(40.0)
-                    .px(16.0)
+                    .h(if collapsed { TITLEBAR_H } else { 40.0 })
+                    .pl(header_left_pad)
+                    .pr(12.0)
+                    .gap(8.0)
                     .center_y()
                     .window_drag()
+                    .child(sidebar_btn)
                     .child(text(active_title).font(ty::CONTROL).color(p.ink))
-                    .child(el().grow(1.0)),
+                    .child(el().grow(1.0))
+                    .child(header_icon_btn(
+                        p,
+                        "popout-space-btn",
+                        "Open in New Window",
+                        &icons::EXTERNAL_WINDOW,
+                        move |s: &mut HostState, tx: &mut Tx| {
+                            s.open_app_window(&active_id, tx);
+                        },
+                    )),
             )
             .child(el().w_full().h(0.5).fill(p.hairline))
             .child(el().w_full().grow(1.0).child(script.view(cx)))
@@ -739,7 +996,17 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             .key("home-panel-body")
             .w_full()
             .h_full()
-            .child(el().w_full().h(36.0).window_drag())
+            .child(
+                row()
+                    .w_full()
+                    .h(if collapsed { TITLEBAR_H } else { 40.0 })
+                    .pl(header_left_pad)
+                    .pr(12.0)
+                    .center_y()
+                    .window_drag()
+                    .child(sidebar_btn)
+                    .child(el().grow(1.0)),
+            )
             .child(
                 col()
                     .w_full()
@@ -750,6 +1017,15 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
                     .child(home),
             )
     };
+
+    if collapsed {
+        return el()
+            .key("world-full-shell")
+            .w_full()
+            .h_full()
+            .fill(p.canvas)
+            .child(content_body);
+    }
 
     row()
         .key("world-split-shell")
@@ -1205,8 +1481,11 @@ fn main() {
         )
     });
 
+    let initial_settings = AppSettings::load();
     let supervisor = if !headless {
-        Some(Arc::new(DaemonSupervisor::start_if_needed()))
+        Some(Arc::new(DaemonSupervisor::start_if_needed(
+            initial_settings.tailscale_enabled,
+        )))
     } else {
         None
     };
@@ -1223,13 +1502,16 @@ fn main() {
                 }
             }),
             poll: Some(|s, now, tx| {
+                let mut dirty = false;
                 if let Some(script) = &s.script {
-                    script.poll(now, tx)
-                } else {
-                    false
+                    dirty |= script.poll(now, tx);
                 }
+                for slot in s.popouts.iter().flatten() {
+                    dirty |= slot.script.poll(now, tx);
+                }
+                dirty
             }),
-            on_key: Some(|s, ev, _| {
+            on_key: Some(|s, ev, tx| {
                 if matches!(ev.key, Key::Command('k') | Key::Command('K')) {
                     if let Some(pal) = &s.launcher {
                         pal.place(
@@ -1245,21 +1527,24 @@ fn main() {
                         return true;
                     }
                 }
-                if let Some(script) = &s.script {
-                    let key_name = match ev.key {
-                        Key::Up => Some("ArrowUp".to_string()),
-                        Key::Down => Some("ArrowDown".to_string()),
-                        Key::Left => Some("ArrowLeft".to_string()),
-                        Key::Right => Some("ArrowRight".to_string()),
-                        Key::Enter => Some("Enter".to_string()),
-                        Key::Escape => Some("Escape".to_string()),
-                        Key::Backspace => Some("Backspace".to_string()),
-                        Key::Tab => Some("Tab".to_string()),
-                        Key::Text(ref t) => Some(t.clone()),
-                        _ => None,
-                    };
-                    if let Some(k) = key_name {
-                        if script.fire("onKey", [Data::String(k)]) {
+                if matches!(ev.key, Key::Command('\\')) {
+                    s.settings.sidebar_collapsed = !s.settings.sidebar_collapsed;
+                    s.settings.save();
+                    return true;
+                }
+                if matches!(ev.key, Key::Command(',')) {
+                    s.show_settings = !s.show_settings;
+                    return true;
+                }
+                if matches!(ev.key, Key::Command('o') | Key::Command('O')) && ev.mods.shift {
+                    if let Some(id) = s.active_app.clone() {
+                        s.open_app_window(&id, tx);
+                        return true;
+                    }
+                }
+                if !s.show_settings {
+                    if let Some(script) = &s.script {
+                        if dispatch_script_key(script, ev) {
                             return true;
                         }
                     }
@@ -1269,8 +1554,14 @@ fn main() {
             ..AppSpec::new("World", (980.0, 680.0), HostState::new, host_view)
         };
 
+        let initial_cs = match initial_settings.appearance {
+            AppearanceMode::System => ColorScheme::System,
+            AppearanceMode::Dark => ColorScheme::Dark,
+            AppearanceMode::Light => ColorScheme::Light,
+        };
         let mut host_app = App::new(host_spec)
             .titlebar(Titlebar::new(TITLEBAR_H).traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1))
+            .color_scheme(initial_cs)
             .keep_running();
         let host_handle = host_app.handle();
 
@@ -1369,8 +1660,12 @@ fn main() {
             });
 
         let pal_for_host = palette_handle.clone();
+        let self_for_host = host_handle.clone();
+        let sup_for_host = supervisor.clone();
         host_handle.update(move |h, _| {
             h.launcher = Some(pal_for_host);
+            h.self_handle = Some(self_for_host);
+            h.supervisor = sup_for_host;
         });
 
         if !headless {
@@ -1484,7 +1779,8 @@ fn main() {
                     "restart" => {
                         if let Some(sup) = &tray_sup {
                             let sup = sup.clone();
-                            std::thread::spawn(move || sup.restart());
+                            let ts = AppSettings::load().tailscale_enabled;
+                            std::thread::spawn(move || sup.restart(ts));
                         }
                     }
                     "quit" => tray_host.quit(),
@@ -1531,7 +1827,9 @@ fn main() {
         };
 
         let windows: Vec<rune::AnyWindowSpec> = vec![
-            WindowSpec::from_app("world", host_app).into(),
+            WindowSpec::from_app("world", host_app)
+                .options(WindowOptions::default().min_size((560.0, 420.0)))
+                .into(),
             WindowSpec::from_app("palette", palette_app)
                 .options(palette_options)
                 .into(),

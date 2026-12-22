@@ -11,6 +11,7 @@ use std::sync::OnceLock;
 use rune::{Color, El, Icon, Pixels, Shadow, SystemMaterial, Transition, col, el, icon, oklch, row, text};
 
 use crate::icons;
+use crate::settings::{AppSettings, ThemePreset};
 
 /// Calibrated palette for dark and light system appearances.
 #[allow(dead_code)]
@@ -58,6 +59,77 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn for_settings(settings: &AppSettings, system_dark: bool) -> Self {
+        let dark = settings.appearance.resolve_dark(system_dark);
+        Self::themed(dark, settings.theme)
+    }
+
+    pub fn themed(dark: bool, theme: ThemePreset) -> Self {
+        let mut p = Self::of(dark);
+        let hue = theme.accent_hue();
+        let chroma = theme.accent_chroma();
+        p.accent = if dark {
+            oklch(0.68, chroma, hue)
+        } else {
+            oklch(0.54, chroma, hue)
+        };
+        p.accent_wash = p.accent.alpha(if dark { 0.16 } else { 0.12 });
+        if dark {
+            match theme {
+                ThemePreset::Obsidian => {}
+                ThemePreset::Abyssal => {
+                    p.bg_deep = Color::srgb(0x0c_11_18);
+                    p.canvas = Color::srgb(0x10_17_22);
+                    p.surface = Color::srgb(0x16_20_2f);
+                    p.glass_frost = Color::srgb(0x12_1a_27).alpha(0.80);
+                }
+                ThemePreset::Amber => {
+                    p.bg_deep = Color::srgb(0x13_11_0e);
+                    p.canvas = Color::srgb(0x19_16_12);
+                    p.surface = Color::srgb(0x22_1e_18);
+                    p.glass_frost = Color::srgb(0x1b_17_12).alpha(0.80);
+                }
+                ThemePreset::Emerald => {
+                    p.bg_deep = Color::srgb(0x0d_13_10);
+                    p.canvas = Color::srgb(0x12_1a_16);
+                    p.surface = Color::srgb(0x18_23_1d);
+                    p.glass_frost = Color::srgb(0x13_1c_17).alpha(0.80);
+                }
+                ThemePreset::Paper => {
+                    p.bg_deep = Color::srgb(0x14_14_15);
+                    p.canvas = Color::srgb(0x1a_1a_1c);
+                    p.surface = Color::srgb(0x23_23_26);
+                    p.glass_frost = Color::srgb(0x1c_1c_1f).alpha(0.80);
+                }
+            }
+        } else {
+            match theme {
+                ThemePreset::Obsidian => {}
+                ThemePreset::Abyssal => {
+                    p.bg_deep = Color::srgb(0xec_f1_f6);
+                    p.canvas = Color::srgb(0xf6_f9_fc);
+                    p.surface = Color::WHITE;
+                }
+                ThemePreset::Amber => {
+                    p.bg_deep = Color::srgb(0xf4_f0_e8);
+                    p.canvas = Color::srgb(0xfb_f8_f2);
+                    p.surface = Color::WHITE;
+                }
+                ThemePreset::Emerald => {
+                    p.bg_deep = Color::srgb(0xed_f3_ef);
+                    p.canvas = Color::srgb(0xf7_fb_f8);
+                    p.surface = Color::WHITE;
+                }
+                ThemePreset::Paper => {
+                    p.bg_deep = Color::srgb(0xee_ee_f0);
+                    p.canvas = Color::srgb(0xf8_f8_f9);
+                    p.surface = Color::WHITE;
+                }
+            }
+        }
+        p
+    }
+
     pub fn of(dark: bool) -> Self {
         if dark {
             Self {

@@ -109,6 +109,55 @@ pub static SCREEN: Icon = Icon {
     body: r#"<rect x="3" y="4.5" width="18" height="12" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8.5 20h7M12 16.5V20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>"#,
 };
 
+/// Sidebar toggle (panel left) mark.
+pub static SIDEBAR: Icon = Icon {
+    name: "world-sidebar",
+    view: 24.0,
+    body: r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M9.5 4.5v15" fill="none" stroke="currentColor" stroke-width="1.8"/>"#,
+};
+
+/// Pop-out / open in new window mark.
+pub static EXTERNAL_WINDOW: Icon = Icon {
+    name: "world-external-window",
+    view: 24.0,
+    body: r#"<path d="M14 4.5h5.5V10M19.5 4.5l-8 8M17.5 13.5v4a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2h4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Gear / Settings mark.
+pub static SETTINGS: Icon = Icon {
+    name: "world-settings",
+    view: 24.0,
+    body: r#"<circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Palette / Themes mark.
+pub static PALETTE: Icon = Icon {
+    name: "world-palette",
+    view: 24.0,
+    body: r#"<path d="M12 3a9 9 0 0 0 0 18h1.5a2.5 2.5 0 0 0 0-5H12a2 2 0 0 1-2-2 2 2 0 0 1 2-2h5a4 4 0 0 0 4-4c0-2.76-4.03-5-9-5z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7.5" cy="11.5" r="1" fill="currentColor"/><circle cx="10.5" cy="7.5" r="1" fill="currentColor"/><circle cx="15.5" cy="7.5" r="1" fill="currentColor"/>"#,
+};
+
+/// Keyboard / Shortcuts mark.
+pub static KEYBOARD: Icon = Icon {
+    name: "world-keyboard",
+    view: 24.0,
+    body: r#"<rect x="2.5" y="5.5" width="19" height="13" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M7.5 14.5h9" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>"#,
+};
+
+/// Tailscale 3x3 dot mesh mark.
+pub static TAILSCALE: Icon = Icon {
+    name: "world-tailscale",
+    view: 24.0,
+    body: r#"<circle cx="6.5" cy="6.5" r="1.5" fill="currentColor" opacity="0.35"/><circle cx="12" cy="6.5" r="1.5" fill="currentColor" opacity="0.35"/><circle cx="17.5" cy="6.5" r="1.5" fill="currentColor" opacity="0.35"/><circle cx="6.5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="17.5" cy="12" r="1.5" fill="currentColor"/><circle cx="6.5" cy="17.5" r="1.5" fill="currentColor" opacity="0.35"/><circle cx="12" cy="17.5" r="1.5" fill="currentColor"/><circle cx="17.5" cy="17.5" r="1.5" fill="currentColor" opacity="0.35"/>"#,
+};
+
+/// Server / Daemon mark.
+pub static SERVER: Icon = Icon {
+    name: "world-server",
+    view: 24.0,
+    body: r#"<rect x="3.5" y="4.5" width="17" height="6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3.5" y="13.5" width="17" height="6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="7" cy="7.5" r="0.9" fill="currentColor"/><circle cx="7" cy="16.5" r="0.9" fill="currentColor"/>"#,
+};
+
 /// Pick the best standardized vector icon for a Space by its id.
 pub fn space_icon(app_id: &str) -> &'static Icon {
     if app_id.contains("triage") || app_id.contains("mail") || app_id.contains("inbox") {

@@ -1,0 +1,155 @@
+//! Persistent World.app preferences (appearance, color theme, shortcuts, Tailscale).
+//! Stored at `~/.local/state/world/settings.json`.
+
+use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppearanceMode {
+    System,
+    Dark,
+    Light,
+}
+
+impl Default for AppearanceMode {
+    fn default() -> Self {
+        Self::System
+    }
+}
+
+impl AppearanceMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::System => "System",
+            Self::Dark => "Dark",
+            Self::Light => "Light",
+        }
+    }
+
+    pub fn resolve_dark(self, system_dark: bool) -> bool {
+        match self {
+            Self::System => system_dark,
+            Self::Dark => true,
+            Self::Light => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemePreset {
+    Obsidian,
+    Abyssal,
+    Amber,
+    Emerald,
+    Paper,
+}
+
+impl Default for ThemePreset {
+    fn default() -> Self {
+        Self::Obsidian
+    }
+}
+
+impl ThemePreset {
+    pub const ALL: &'static [ThemePreset] = &[
+        Self::Obsidian,
+        Self::Abyssal,
+        Self::Amber,
+        Self::Emerald,
+        Self::Paper,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Obsidian => "Obsidian",
+            Self::Abyssal => "Abyssal",
+            Self::Amber => "Cathode Amber",
+            Self::Emerald => "Verdant",
+            Self::Paper => "Graphite",
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            Self::Obsidian => "Neutral studio ink & sapphire",
+            Self::Abyssal => "Deep ocean slate & cyan",
+            Self::Amber => "Warm charcoal & phosphor amber",
+            Self::Emerald => "Forest graphite & jade",
+            Self::Paper => "Monochrome Braun & tungsten",
+        }
+    }
+
+    pub fn accent_hue(self) -> f32 {
+        match self {
+            Self::Obsidian => 252.0,
+            Self::Abyssal => 218.0,
+            Self::Amber => 68.0,
+            Self::Emerald => 154.0,
+            Self::Paper => 250.0,
+        }
+    }
+
+    pub fn accent_chroma(self) -> f32 {
+        match self {
+            Self::Paper => 0.03,
+            _ => 0.16,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    pub appearance: AppearanceMode,
+    pub theme: ThemePreset,
+    pub sidebar_collapsed: bool,
+    pub tailscale_enabled: bool,
+    pub shortcut_palette: String,
+    pub shortcut_toggle_sidebar: String,
+    pub shortcut_new_window: String,
+    pub shortcut_settings: String,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            appearance: AppearanceMode::System,
+            theme: ThemePreset::Obsidian,
+            sidebar_collapsed: false,
+            tailscale_enabled: true,
+            shortcut_palette: "cmd+shift+k".to_string(),
+            shortcut_toggle_sidebar: "cmd+\\".to_string(),
+            shortcut_new_window: "cmd+shift+o".to_string(),
+            shortcut_settings: "cmd+,".to_string(),
+        }
+    }
+}
+
+pub fn settings_path() -> PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join(".local/state/world/settings.json")
+}
+
+impl AppSettings {
+    pub fn load() -> Self {
+        let p = settings_path();
+        if let Ok(raw) = std::fs::read_to_string(&p) {
+            if let Ok(parsed) = serde_json::from_str::<Self>(&raw) {
+                return parsed;
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) {
+        let p = settings_path();
+        if let Some(parent) = p.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(raw) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(&p, raw);
+        }
+    }
+}

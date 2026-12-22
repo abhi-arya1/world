@@ -41,6 +41,11 @@ pub struct DaemonSnapshot {
     pub online: bool,
     pub version: String,
     pub hostname: String,
+    pub tailscale_dns: Option<String>,
+    pub tailscale_ip: Option<String>,
+    pub tailscale_mode: Option<String>,
+    pub tailscale_url: Option<String>,
+    pub tailscale_auth_url: Option<String>,
     pub apps: Vec<WorldAppEntry>,
     pub pending_approvals: Vec<ApprovalItem>,
 }
@@ -50,20 +55,20 @@ pub struct DaemonSupervisor {
 }
 
 impl DaemonSupervisor {
-    pub fn start_if_needed() -> Self {
+    pub fn start_if_needed(tailscale: bool) -> Self {
         let sup = Self {
             child: Arc::new(Mutex::new(None)),
         };
         if http_get("/me").is_none() {
-            sup.spawn_child();
+            sup.spawn_child(tailscale);
         }
         sup
     }
 
-    pub fn restart(&self) {
+    pub fn restart(&self, tailscale: bool) {
         self.stop();
         std::thread::sleep(Duration::from_millis(250));
-        self.spawn_child();
+        self.spawn_child(tailscale);
     }
 
     pub fn stop(&self) {
@@ -73,15 +78,21 @@ impl DaemonSupervisor {
                 let _ = c.wait();
             }
         }
+        // Also stop any detached daemon listening on the local bridge
+        let _ = Command::new("pkill").args(["-f", "world server run"]).status();
     }
 
-    fn spawn_child(&self) {
+    fn spawn_child(&self, tailscale: bool) {
         let Some(bin) = find_world_binary() else {
             eprintln!("world-app: could not locate 'world' binary");
             return;
         };
+        let mut args = vec!["server", "run", "--no-prompt"];
+        if tailscale {
+            args.push("--tailscale");
+        }
         match Command::new(&bin)
-            .args(["server", "run", "--no-prompt", "--tailscale"])
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -140,6 +151,11 @@ pub fn fetch_snapshot() -> DaemonSnapshot {
                 .and_then(|x| x.as_str())
                 .unwrap_or("")
                 .to_string();
+            snap.tailscale_dns = v.get("tailscale_dns").and_then(|x| x.as_str()).map(|s| s.to_string());
+            snap.tailscale_ip = v.get("tailscale_ip").and_then(|x| x.as_str()).map(|s| s.to_string());
+            snap.tailscale_mode = v.get("tailscale_mode").and_then(|x| x.as_str()).map(|s| s.to_string());
+            snap.tailscale_url = v.get("tailscale_url").and_then(|x| x.as_str()).map(|s| s.to_string());
+            snap.tailscale_auth_url = v.get("tailscale_auth_url").and_then(|x| x.as_str()).map(|s| s.to_string());
         }
     }
     if snap.online {

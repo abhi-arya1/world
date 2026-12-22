@@ -1313,6 +1313,19 @@ async fn dispatch_v05(
 ) -> Result<Option<Response<RespBody>>> {
     match (method.clone(), path) {
         (Method::GET, "/me") => {
+            let (ts_dns, ts_ip, ts_mode, ts_url, ts_auth_url) = state
+                .ts
+                .read()
+                .map(|g| {
+                    (
+                        g.self_id.as_ref().map(|s| s.dns_name.clone()),
+                        g.self_id.as_ref().map(|s| s.ip.to_string()),
+                        g.mode.clone(),
+                        g.url.clone(),
+                        g.auth_url.clone(),
+                    )
+                })
+                .unwrap_or((None, None, None, None, None));
             return Ok(Some(json_resp(
                 StatusCode::OK,
                 &serde_json::json!({
@@ -1320,6 +1333,11 @@ async fn dispatch_v05(
                     "caller": caller,
                     "hostname": state.hostname,
                     "version": env!("CARGO_PKG_VERSION"),
+                    "tailscale_dns": ts_dns,
+                    "tailscale_ip": ts_ip,
+                    "tailscale_mode": ts_mode,
+                    "tailscale_url": ts_url,
+                    "tailscale_auth_url": ts_auth_url,
                 }),
             )));
         }
