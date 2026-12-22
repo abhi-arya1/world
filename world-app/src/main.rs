@@ -744,21 +744,31 @@ fn clamp_hud_rect(
         })
         .unwrap_or((0.0, 0.0, 1440.0, 900.0));
 
-    let x = if el_x + el_w + pad + hud_w <= dx + dw - pad {
-        el_x + el_w + pad
+    let min_x = dx + pad;
+    let max_x = (dx + dw - hud_w - pad).max(min_x);
+    let min_y = dy + pad + 28.0;
+    let max_y = (dy + dh - hud_h - pad).max(min_y);
+
+    // If inspecting a large container (e.g. AXScrollArea / window), anchor right beside the click point.
+    let (raw_x, raw_y) = if el_w > 480.0 || el_h > 240.0 {
+        let prefer_x = if target.click_x + 16.0 + hud_w <= dx + dw - pad {
+            target.click_x + 16.0
+        } else {
+            target.click_x - hud_w - 16.0
+        };
+        (prefer_x, target.click_y - hud_h * 0.5)
+    } else if el_x + el_w + pad + hud_w <= dx + dw - pad {
+        (el_x + el_w + pad, el_y + (el_h - hud_h) * 0.5)
     } else if el_x - pad - hud_w >= dx + pad {
-        el_x - pad - hud_w
+        (el_x - pad - hud_w, el_y + (el_h - hud_h) * 0.5)
+    } else if el_y + el_h + pad + hud_h <= dy + dh - pad {
+        (el_x + (el_w - hud_w) * 0.5, el_y + el_h + pad)
     } else {
-        (el_x + (el_w - hud_w) * 0.5).clamp(dx + pad, (dx + dw - hud_w - pad).max(dx + pad))
+        (el_x + (el_w - hud_w) * 0.5, el_y - pad - hud_h)
     };
 
-    let y = if el_x + el_w + pad + hud_w <= dx + dw - pad || el_x - pad - hud_w >= dx + pad {
-        el_y.clamp(dy + pad + 28.0, (dy + dh - hud_h - pad).max(dy + pad))
-    } else if el_y + el_h + pad + hud_h <= dy + dh - pad {
-        el_y + el_h + pad
-    } else {
-        (el_y - pad - hud_h).max(dy + pad + 28.0)
-    };
+    let x = raw_x.clamp(min_x, max_x);
+    let y = raw_y.clamp(min_y, max_y);
 
     (x, y, hud_w, hud_h)
 }
