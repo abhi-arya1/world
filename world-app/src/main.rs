@@ -1,4 +1,5 @@
 mod daemon;
+mod design;
 mod inspector;
 
 use std::path::PathBuf;
@@ -7,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use daemon::{ApprovalItem, DaemonSnapshot, DaemonSupervisor, WorldAppEntry};
-use rune::tok::{self, radius, space, type_};
+use design::{Palette, calm_transition, centered_stage, floating_panel, orbital_mark, primary_button, quiet_button, rad, ty};
 use rune::{
     Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Key, KeyEvent, OverlayHandle,
     OverlayPlacement, OverlaySpec, ScreenEdge, TextEdit, Tray, TrayEvent, TrayIcon, TrayItem,
@@ -17,6 +18,7 @@ use rune_psychoscript::{Data, LogLevel, Script, ScriptOptions, Sources, Val};
 
 struct HostState {
     snap: DaemonSnapshot,
+    perms: inspector::PermissionsStatus,
     active_app: Option<String>,
     script: Option<Script>,
     script_dir: Option<PathBuf>,
@@ -172,8 +174,10 @@ fn world_script_options(app_id: String) -> ScriptOptions {
 impl HostState {
     fn new() -> Self {
         let snap = daemon::fetch_snapshot();
+        let perms = inspector::check_permissions();
         let mut s = Self {
             snap,
+            perms,
             active_app: None,
             script: None,
             script_dir: None,
@@ -187,6 +191,11 @@ impl HostState {
                 if let Some(id) = args.next() {
                     s.open_app(&id);
                 }
+            } else if a == "--preview-setup" {
+                s.perms = inspector::PermissionsStatus {
+                    accessibility: false,
+                    screen_recording: true,
+                };
             }
         }
         s
@@ -219,10 +228,7 @@ impl HostState {
         self.script = None;
         self.script_dir = Some(dir);
         self.active_app = Some(entry.id);
-        self.status_note = Some(
-            "HTML app (no init.js Rune script yet — Open in Browser or ask your agent to port to @rune/ui)"
-                .to_string(),
-        );
+        self.status_note = Some("This space runs in the browser.".to_string());
     }
 }
 
@@ -256,188 +262,207 @@ fn filtered_apps<'a>(apps: &'a [WorldAppEntry], query: &str) -> Vec<&'a WorldApp
         .collect()
 }
 
+/// Calm, single-purpose permissions onboarding (Rams / Ive / Rex).
+/// Zero counters, zero "Check again" buttons, zero status slop.
+/// Shows only the single missing permission; dissolves straight into World once granted.
+fn setup_view(s: &HostState, p: Palette) -> El {
+    let need_ax = !s.perms.accessibility;
+    let (headline, subtitle, cta) = if need_ax {
+        (
+            "Enable Accessibility",
+            "Allow World to see and act across your Mac.",
+            "Open Accessibility Settings",
+        )
+    } else {
+        (
+            "Enable Screen Recording",
+            "Allow World to see the window you are working in.",
+            "Open Screen Recording Settings",
+        )
+    };
+
+    centered_stage(p, "setup-stage")
+        .transition(calm_transition())
+        .child(
+            col()
+                .key("setup-column")
+                .w(340.0)
+                .center()
+                .gap(20.0)
+                .child(orbital_mark(56.0, p.dark))
+                .child(
+                    col()
+                        .center()
+                        .gap(6.0)
+                        .child(text(headline).font(ty::DISPLAY).color(p.ink))
+                        .child(text(subtitle).font(ty::BODY).color(p.ink_secondary)),
+                )
+                .child(
+                    el().pt(4.0).child(primary_button(
+                        p,
+                        "setup-cta",
+                        cta,
+                        move |s: &mut HostState, _tx: &mut Tx| {
+                            if need_ax {
+                                inspector::open_accessibility_settings();
+                            } else {
+                                inspector::request_screen_recording_prompt();
+                                inspector::open_screen_recording_settings();
+                            }
+                            s.perms = inspector::check_permissions();
+                        },
+                    )),
+                ),
+        )
+}
+
+/// Quiet, open Home surface. No version numbers, no hostnames, no "2 apps", no clutter.
+/// Just the orbital mark, your spaces, and ⌘K.
 fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
-    let dark = cx.system_dark();
-    let t = tok::theme(dark);
+    let p = Palette::of(cx.system_dark());
+
+    if !s.perms.all_granted() {
+        return setup_view(s, p);
+    }
 
     if let Some(script) = &s.script {
-        return col()
-            .key("world-canvas-app")
+        return el()
+            .key("app-surface")
             .w_full()
             .h_full()
-            .fill(t.bg)
+            .fill(p.canvas)
             .child(script.view(cx));
     }
 
-    let accent = if dark {
-        Color { r: 0.28, g: 0.58, b: 1.0, a: 1.0 }
-    } else {
-        Color { r: 0.0, g: 0.45, b: 0.95, a: 1.0 }
-    };
-    let dot_color = if s.snap.online {
-        Color { r: 0.18, g: 0.78, b: 0.44, a: 1.0 }
-    } else {
-        Color { r: 0.92, g: 0.34, b: 0.28, a: 1.0 }
-    };
-
-    let mut root = col()
-        .key("world-bare-host")
-        .w_full()
-        .h_full()
-        .fill(t.bg)
-        .center()
-        .gap(16.0)
-        .px(space::S6);
-
-    root = root.child(
-        col()
-            .center()
-            .gap(space::S2)
-            .child(
-                row()
-                    .gap(8.0)
-                    .center()
-                    .child(el().size(8.0, 8.0).radius(4.0).fill(dot_color))
-                    .child(
-                        text(if let Some(id) = &s.active_app {
-                            id.clone()
-                        } else {
-                            "World".to_string()
-                        })
-                        .font(type_::TITLE)
-                        .color(t.text),
-                    ),
-            )
-            .child(
-                text(if let Some(note) = &s.status_note {
-                    note.clone()
-                } else if s.snap.online {
-                    format!(
-                        "{} · v{} · {} {}",
-                        s.snap.hostname,
-                        s.snap.version,
-                        s.snap.apps.len(),
-                        if s.snap.apps.len() == 1 { "app" } else { "apps" }
-                    )
-                } else {
-                    "Connecting to local World daemon…".to_string()
-                })
-                .font(type_::BODY)
-                .color(t.text_secondary),
-            ),
-    );
-
-    let mut actions = row().gap(space::S2).center();
-    actions = actions.child(
-        row()
-            .key("open-palette-btn")
-            .role("button")
-            .label("Open Command Palette")
-            .h(32.0)
-            .px(14.0)
-            .center()
-            .radius(radius::MD)
-            .fill(t.card)
-            .border(1.0, t.card_border)
-            .on_press(|s: &mut HostState, _tx: &mut Tx| {
-                if let Some(l) = &s.launcher {
-                    let apps = s.snap.apps.clone();
-                    l.update(move |p, _| {
-                        p.apps = apps;
-                        p.query.clear();
-                        p.picked = 0;
-                    });
-                    l.open();
-                }
-            })
-            .child(text("⌘K  Open App").font(type_::LABEL).color(t.text)),
-    );
-
-    if let Some(app_id) = s.active_app.clone() {
+    // Fallback for HTML-only app
+    if let Some(app_id) = &s.active_app {
         let url = format!("http://127.0.0.1:{}/apps/{}/", daemon::BRIDGE_PORT, app_id);
-        actions = actions.child(
-            row()
-                .key("open-in-browser-btn")
-                .role("button")
-                .label("Open in Browser")
-                .h(32.0)
-                .px(14.0)
-                .center()
-                .radius(radius::MD)
-                .fill(accent.alpha(0.14))
-                .border(1.0, accent.alpha(0.35))
-                .on_press(move |_s: &mut HostState, _tx: &mut Tx| {
-                    open_url_detached(&url);
-                })
-                .child(text("Open in Browser").font(type_::LABEL).color(accent)),
-        );
+        let title = s
+            .snap
+            .apps
+            .iter()
+            .find(|a| &a.id == app_id)
+            .map(|a| a.title.clone())
+            .unwrap_or_else(|| app_id.clone());
+        return centered_stage(p, "html-app-stage")
+            .transition(calm_transition())
+            .child(
+                col()
+                    .center()
+                    .gap(16.0)
+                    .child(text(title).font(ty::DISPLAY).color(p.ink))
+                    .child(
+                        row()
+                            .gap(10.0)
+                            .center()
+                            .child(primary_button(
+                                p,
+                                "open-browser-btn",
+                                "Open in Browser",
+                                move |_: &mut HostState, _| open_url_detached(&url),
+                            ))
+                            .child(quiet_button(p, "back-home-btn", "Back", |s: &mut HostState, _| {
+                                s.active_app = None;
+                                s.status_note = None;
+                            })),
+                    ),
+            );
     }
 
-    root = root.child(actions);
+    let mut stage = col()
+        .key("home-column")
+        .center()
+        .gap(28.0);
 
-    if !s.snap.apps.is_empty() && s.active_app.is_none() {
-        let mut list = row().gap(space::S2).center();
+    stage = stage.child(orbital_mark(44.0, p.dark));
+
+    if !s.snap.apps.is_empty() {
+        let mut grid = row().key("space-list").gap(10.0).center();
         for app in s.snap.apps.iter().take(6) {
             let id = app.id.clone();
             let title = app.title.clone();
-            list = list.child(
+            grid = grid.child(
                 row()
-                    .key(format!("chip-{}", app.id))
+                    .key(format!("space-{}", app.id))
                     .role("button")
                     .label(&title)
-                    .h(30.0)
-                    .px(12.0)
+                    .focusable(true)
+                    .h(40.0)
+                    .px(18.0)
                     .center()
-                    .radius(radius::MD)
-                    .fill(t.card)
-                    .border(1.0, t.card_border)
+                    .radius(rad::CONTROL)
+                    .continuous_corners()
+                    .fill(p.surface)
+                    .hover(p.hover)
+                    .press(p.press)
+                    .border(1.0, p.hairline)
                     .on_press(move |s: &mut HostState, _tx: &mut Tx| {
                         s.open_app(&id);
                     })
-                    .child(text(title).font(type_::LABEL).color(t.text)),
+                    .child(text(title).font(ty::CONTROL).color(p.ink)),
             );
         }
-        root = root.child(list);
+        stage = stage.child(grid);
     }
 
-    root
+    // Subtle ⌘K affordance at the bottom
+    let cmd_k = row()
+        .key("home-cmdk")
+        .role("button")
+        .label("Command Palette")
+        .h(28.0)
+        .px(10.0)
+        .center()
+        .radius(rad::ROW)
+        .continuous_corners()
+        .hover(p.hover)
+        .on_press(|s: &mut HostState, _tx: &mut Tx| {
+            if let Some(l) = &s.launcher {
+                let apps = s.snap.apps.clone();
+                l.update(move |p, _| {
+                    p.apps = apps;
+                    p.query.clear();
+                    p.picked = 0;
+                });
+                l.open();
+            }
+        })
+        .child(text("⌘K").font(ty::MONO).color(p.ink_tertiary));
+
+    stage = stage.child(cmd_k);
+
+    centered_stage(p, "home-stage")
+        .transition(calm_transition())
+        .child(stage)
 }
 
+/// Weightless, centered, Liquid Glass ⌘K command palette.
 fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
-    let dark = cx.system_dark();
-    let t = tok::theme(dark);
-    let accent = Color { r: 0.22, g: 0.54, b: 1.0, a: 1.0 };
-
+    let p = Palette::of(cx.system_dark());
     let matches = filtered_apps(&s.apps, &s.query.text);
 
-    let mut card = col()
-        .key("palette-card")
+    let mut content = col()
         .w_full()
         .h_full()
-        .fill(t.bg)
-        .radius(14.0)
-        .border(1.0, t.card_border)
-        .px(14.0)
-        .py(12.0)
-        .gap(10.0);
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0);
 
-    card = card.child(
+    // Borderless, calm search field
+    content = content.child(
         row()
             .w_full()
-            .h(36.0)
-            .px(10.0)
-            .radius(8.0)
-            .fill(t.card)
-            .border(1.0, t.card_border)
-            .center()
+            .h(38.0)
+            .px(8.0)
+            .center_y()
             .child(
-                text_input(&s.query, type_::BODY.lh(24.0))
+                text_input(&s.query, ty::INPUT)
                     .key("palette-input")
-                    .label("Switch app")
+                    .label("Search")
                     .single_line()
                     .grow(1.0)
-                    .color(t.text)
-                    .placeholder("Switch app or search…", t.text_secondary)
+                    .color(p.ink)
+                    .placeholder("Jump to…", p.ink_tertiary)
                     .on_edit(|s: &mut PaletteState| &mut s.query)
                     .on_input_change(|s: &mut PaletteState, _| s.picked = 0)
                     .on_input_key(|s: &mut PaletteState, ev: &KeyEvent, tx: &mut Tx| {
@@ -463,21 +488,23 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
             ),
     );
 
+    // Hairline separator
+    content = content.child(el().w_full().h(1.0).fill(p.hairline));
+
     if matches.is_empty() {
-        card = card.child(
+        content = content.child(
             col()
                 .w_full()
-                .py(16.0)
+                .py(20.0)
                 .center()
-                .child(text("No apps found").font(type_::BODY).color(t.text_secondary)),
+                .child(text("No matching spaces").font(ty::BODY).color(p.ink_tertiary)),
         );
     } else {
-        let mut rows = col().w_full().gap(4.0);
+        let mut rows = col().w_full().gap(2.0);
         for (idx, app) in matches.iter().take(6).enumerate() {
             let selected = idx == s.picked;
             let app_id = app.id.clone();
             let title = app.title.clone();
-            let desc = app.description.clone();
             rows = rows.child(
                 row()
                     .key(format!("pal-row-{idx}"))
@@ -487,13 +514,10 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                     .h(38.0)
                     .px(10.0)
                     .center_y()
-                    .radius(8.0)
-                    .fill(if selected { accent.alpha(0.16) } else { t.card })
-                    .border(
-                        1.0,
-                        if selected { accent.alpha(0.45) } else { t.card_border },
-                    )
-                    .gap(8.0)
+                    .radius(rad::ROW)
+                    .continuous_corners()
+                    .fill(if selected { p.hover } else { Color::TRANSPARENT })
+                    .hover(p.hover)
                     .on_press(move |s: &mut PaletteState, tx: &mut Tx| {
                         let id = app_id.clone();
                         s.host.update(move |h, _| h.open_app(&id));
@@ -501,26 +525,21 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                         s.query.clear();
                         tx.close_window();
                     })
-                    .child(text(title).font(type_::LABEL).color(t.text))
-                    .child(
-                        text(if desc.is_empty() { app.id.clone() } else { desc })
-                            .font(type_::LABEL)
-                            .color(t.text_secondary),
-                    ),
+                    .child(text(title).font(ty::CONTROL).color(p.ink)),
             );
         }
-        card = card.child(rows);
+        content = content.child(rows);
     }
 
-    card
+    el().w_full()
+        .h_full()
+        .padding(8.0)
+        .child(floating_panel(p, "palette-panel", rad::CARD, content))
 }
 
+/// Calm, unmistakable floating approval card.
 fn approval_overlay_view(s: &ApprovalOverlayState, cx: &mut Cx<ApprovalOverlayState>) -> El {
-    let dark = cx.system_dark();
-    let t = tok::theme(dark);
-    let approve_col = Color { r: 0.16, g: 0.76, b: 0.42, a: 1.0 };
-    let deny_col = Color { r: 0.90, g: 0.30, b: 0.26, a: 1.0 };
-
+    let p = Palette::of(cx.system_dark());
     let Some(first) = s.items.first() else {
         return el().size(1.0, 1.0);
     };
@@ -528,106 +547,86 @@ fn approval_overlay_view(s: &ApprovalOverlayState, cx: &mut Cx<ApprovalOverlaySt
     let id_approve = first.id.clone();
     let id_deny = first.id.clone();
 
-    col()
-        .key("approval-gate-card")
+    let content = col()
         .w_full()
         .h_full()
-        .fill(t.bg)
-        .radius(14.0)
-        .border(1.0, t.card_border)
-        .px(14.0)
-        .py(12.0)
-        .gap(8.0)
+        .px(16.0)
+        .py(14.0)
+        .gap(12.0)
+        .child(
+            text(first.action.clone())
+                .w_full()
+                .wrap()
+                .font(ty::BODY)
+                .color(p.ink),
+        )
         .child(
             row()
                 .w_full()
                 .gap(8.0)
-                .child(text("Approval Required").font(type_::LABEL).color(t.text))
-                .child(
-                    text(format!("· {}", first.app))
-                        .font(type_::LABEL)
-                        .color(t.text_secondary),
-                ),
-        )
-        .child(text(first.action.clone()).font(type_::BODY).color(t.text))
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    row()
-                        .key("apr-approve")
-                        .role("button")
-                        .label("Approve")
-                        .h(30.0)
-                        .px(12.0)
-                        .center()
-                        .radius(8.0)
-                        .fill(approve_col.alpha(0.18))
-                        .border(1.0, approve_col.alpha(0.5))
-                        .on_press(move |s: &mut ApprovalOverlayState, _tx: &mut Tx| {
-                            let id = id_approve.clone();
-                            let id2 = id.clone();
-                            s.items.retain(|a| a.id != id);
-                            std::thread::spawn(move || {
-                                let _ = daemon::decide_approval(&id, true);
-                            });
-                            s.host.update(move |h, _| {
-                                h.snap.pending_approvals.retain(|a| a.id != id2);
-                            });
-                        })
-                        .child(text("Approve").font(type_::LABEL).color(approve_col)),
-                )
-                .child(
-                    row()
-                        .key("apr-deny")
-                        .role("button")
-                        .label("Deny")
-                        .h(30.0)
-                        .px(12.0)
-                        .center()
-                        .radius(8.0)
-                        .fill(deny_col.alpha(0.15))
-                        .border(1.0, deny_col.alpha(0.45))
-                        .on_press(move |s: &mut ApprovalOverlayState, _tx: &mut Tx| {
-                            let id = id_deny.clone();
-                            let id2 = id.clone();
-                            s.items.retain(|a| a.id != id);
-                            std::thread::spawn(move || {
-                                let _ = daemon::decide_approval(&id, false);
-                            });
-                            s.host.update(move |h, _| {
-                                h.snap.pending_approvals.retain(|a| a.id != id2);
-                            });
-                        })
-                        .child(text("Deny").font(type_::LABEL).color(deny_col)),
-                ),
-        )
+                .child(el().grow(1.0))
+                .child(quiet_button(
+                    p,
+                    "apr-deny",
+                    "Deny",
+                    move |s: &mut ApprovalOverlayState, _| {
+                        let id = id_deny.clone();
+                        let id2 = id.clone();
+                        s.items.retain(|a| a.id != id);
+                        std::thread::spawn(move || {
+                            let _ = daemon::decide_approval(&id, false);
+                        });
+                        s.host.update(move |h, _| {
+                            h.snap.pending_approvals.retain(|a| a.id != id2);
+                        });
+                    },
+                ))
+                .child(primary_button(
+                    p,
+                    "apr-approve",
+                    "Approve",
+                    move |s: &mut ApprovalOverlayState, _| {
+                        let id = id_approve.clone();
+                        let id2 = id.clone();
+                        s.items.retain(|a| a.id != id);
+                        std::thread::spawn(move || {
+                            let _ = daemon::decide_approval(&id, true);
+                        });
+                        s.host.update(move |h, _| {
+                            h.snap.pending_approvals.retain(|a| a.id != id2);
+                        });
+                    },
+                )),
+        );
+
+    el().w_full()
+        .h_full()
+        .padding(8.0)
+        .child(floating_panel(p, "approval-panel", rad::CARD, content))
 }
 
 struct InspectRingState {
     visible: bool,
 }
 
-fn inspect_ring_view(s: &InspectRingState, _cx: &mut Cx<InspectRingState>) -> El {
+fn inspect_ring_view(s: &InspectRingState, cx: &mut Cx<InspectRingState>) -> El {
     if !s.visible {
         return el().size(1.0, 1.0);
     }
-    let accent = Color { r: 0.19, g: 0.52, b: 1.0, a: 1.0 };
-    el()
-        .key("inspect-ring")
+    let p = Palette::of(cx.system_dark());
+    el().key("inspect-ring")
         .w_full()
         .h_full()
         .radius(8.0)
-        .fill(accent.alpha(0.05))
-        .border(1.5, accent.alpha(0.85))
+        .continuous_corners()
+        .fill(p.accent.alpha(0.06))
+        .border(1.5, p.accent.alpha(0.88))
 }
 
 struct InspectHudState {
     target: inspector::InspectTarget,
     prompt: TextEdit,
     sending: bool,
-    status: Option<String>,
     me: AppHandle<InspectHudState>,
     ring: OverlayHandle<InspectRingState>,
 }
@@ -638,7 +637,6 @@ fn submit_inspect_ask(s: &mut InspectHudState, tx: &mut Tx) {
         return;
     }
     s.sending = true;
-    s.status = Some("Sending to agent…".to_string());
     let target = s.target.clone();
     let me = s.me.clone();
     let ring = s.ring.clone();
@@ -654,71 +652,37 @@ fn submit_inspect_ask(s: &mut InspectHudState, tx: &mut Tx) {
             st.sending = false;
             if ok {
                 st.prompt.clear();
-                st.status = None;
                 ring.hide();
                 tx.close_window();
-            } else {
-                st.status = Some("Daemon unreachable".to_string());
             }
         });
     });
     let _ = tx;
 }
 
+/// Minimal Liquid Glass floating pill: just a cursor and ↑.
 fn inspect_hud_view(s: &InspectHudState, cx: &mut Cx<InspectHudState>) -> El {
-    let dark = cx.system_dark();
-    let (bg, border, text_primary, text_muted, btn_bg, btn_fg) = if dark {
-        (
-            Color { r: 0.067, g: 0.075, b: 0.094, a: 0.98 }, // #111318
-            Color { r: 1.0, g: 1.0, b: 1.0, a: 0.10 },
-            Color { r: 0.95, g: 0.96, b: 0.98, a: 1.0 },
-            Color { r: 0.50, g: 0.54, b: 0.61, a: 1.0 },
-            Color { r: 0.19, g: 0.52, b: 1.0, a: 1.0 },
-            Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-        )
-    } else {
-        (
-            Color { r: 0.99, g: 0.99, b: 0.995, a: 0.98 },
-            Color { r: 0.0, g: 0.0, b: 0.0, a: 0.09 },
-            Color { r: 0.09, g: 0.10, b: 0.13, a: 1.0 },
-            Color { r: 0.48, g: 0.51, b: 0.57, a: 1.0 },
-            Color { r: 0.14, g: 0.46, b: 0.98, a: 1.0 },
-            Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
-        )
-    };
-
+    let p = Palette::of(cx.system_dark());
     let has_text = !s.prompt.text.trim().is_empty();
-    let send_bg = if s.sending {
-        btn_bg.alpha(0.5)
-    } else if has_text {
-        btn_bg
-    } else if dark {
-        Color { r: 1.0, g: 1.0, b: 1.0, a: 0.08 }
-    } else {
-        Color { r: 0.0, g: 0.0, b: 0.0, a: 0.06 }
-    };
-    let send_fg = if has_text || s.sending { btn_fg } else { text_muted };
-    let placeholder = s.status.as_deref().unwrap_or("Ask anything…");
 
-    row()
-        .key("inspect-hud-card")
+    let send_bg = if has_text { p.accent } else { p.surface };
+    let send_fg = if has_text { Color::WHITE } else { p.ink_tertiary };
+
+    let content = row()
         .w_full()
         .h_full()
-        .fill(bg)
-        .radius(26.0)
-        .border(1.0, border)
-        .pl(18.0)
-        .pr(10.0)
+        .pl(16.0)
+        .pr(7.0)
         .center_y()
-        .gap(10.0)
+        .gap(8.0)
         .child(
-            text_input(&s.prompt, type_::BODY.lh(24.0))
-                .key("inspect-prompt-input")
-                .label("Ask about this element")
+            text_input(&s.prompt, ty::INPUT)
+                .key("inspect-prompt")
+                .label("Ask")
                 .single_line()
                 .grow(1.0)
-                .color(text_primary)
-                .placeholder(placeholder, text_muted)
+                .color(p.ink)
+                .placeholder("Ask anything…", p.ink_tertiary)
                 .on_edit(|s: &mut InspectHudState| &mut s.prompt)
                 .on_input_key(|s: &mut InspectHudState, ev: &KeyEvent, tx: &mut Tx| {
                     if ev.key == Key::Escape {
@@ -737,35 +701,40 @@ fn inspect_hud_view(s: &InspectHudState, cx: &mut Cx<InspectHudState>) -> El {
                 .key("inspect-send")
                 .role("button")
                 .label("Send")
-                .w(32.0)
-                .h(32.0)
+                .w(30.0)
+                .h(30.0)
                 .center()
-                .radius(16.0)
+                .radius(rad::PILL)
                 .fill(send_bg)
+                .hover(if has_text { p.accent.alpha(0.9) } else { p.hover })
                 .on_press(|s: &mut InspectHudState, tx: &mut Tx| {
                     submit_inspect_ask(s, tx);
                 })
                 .child(
-                    text(if s.sending { "…" } else { "↑" })
-                        .font(type_::BODY)
+                    text(if s.sending { "·" } else { "↑" })
+                        .font(ty::CONTROL)
                         .color(send_fg),
                 ),
-        )
+        );
+
+    el().w_full()
+        .h_full()
+        .padding(6.0)
+        .child(floating_panel(p, "inspect-pill", 22.0, content))
 }
 
 fn clamp_hud_rect(
     target: &inspector::InspectTarget,
     displays: &[rune::Display],
 ) -> (f32, f32, f32, f32) {
-    let hud_w = 340.0_f32;
-    let hud_h = 52.0_f32;
-    let pad = 14.0_f32;
+    let hud_w = 348.0_f32;
+    let hud_h = 56.0_f32;
+    let pad = 12.0_f32;
 
     let (el_x, el_y, el_w, el_h) = target
         .frame
         .unwrap_or((target.click_x - 20.0, target.click_y - 20.0, 40.0, 40.0));
 
-    // Find display containing the click (fallback to primary or 1440x900)
     let (dx, dy, dw, dh) = displays
         .iter()
         .find(|d| {
@@ -777,10 +746,16 @@ fn clamp_hud_rect(
                 && target.click_y <= py + sh
         })
         .or_else(|| displays.first())
-        .map(|d| (d.position.0 as f32, d.position.1 as f32, d.size.0 as f32, d.size.1 as f32))
+        .map(|d| {
+            (
+                d.position.0 as f32,
+                d.position.1 as f32,
+                d.size.0 as f32,
+                d.size.1 as f32,
+            )
+        })
         .unwrap_or((0.0, 0.0, 1440.0, 900.0));
 
-    // Prefer placing beside the element (right, then left, then below, then above) so it never overlaps
     let x = if el_x + el_w + pad + hud_w <= dx + dw - pad {
         el_x + el_w + pad
     } else if el_x - pad - hud_w >= dx + pad {
@@ -824,9 +799,7 @@ fn tray_icon() -> TrayIcon {
             let dx = x as f32 - c;
             let dy = y as f32 - c;
             let dist = (dx * dx + dy * dy).sqrt();
-            // Crisp solid planet core
             let orb = (8.6 - dist).clamp(0.0, 1.0);
-            // Tilted orbital ring
             let rx = dx * ca - dy * sa;
             let ry = dx * sa + dy * ca;
             let ex = rx / ra;
@@ -835,16 +808,10 @@ fn tray_icon() -> TrayIcon {
             let grad = ((ex / ra).powi(2) + (ey / rb).powi(2)).sqrt() + 1e-6;
             let d_ring = (ed - 1.0).abs() / grad;
             let mut ring = (1.65 - d_ring).clamp(0.0, 1.0);
-            // Subtle gap where front ring crosses the orb silhouette for crisp legibility at 18pt
-            if ry >= 0.0 && dist < 10.6 && ring > 0.0 {
-                // Keep front ring bright; carve tiny halo behind it
-            }
             let orb_carved = if ry >= 0.0 && d_ring < 2.8 { 0.0 } else { orb };
-            // Back ring hidden behind orb
             if ry < 0.0 && dist < 9.5 {
                 ring = 0.0;
             }
-            // Satellite dot
             let sd = ((x as f32 - sx).powi(2) + (y as f32 - sy).powi(2)).sqrt();
             let sat = (2.6 - sd).clamp(0.0, 1.0);
 
@@ -923,19 +890,36 @@ fn main() {
                     false
                 }
             }),
+            on_key: Some(|s, ev, _| {
+                if matches!(ev.key, Key::Command('k') | Key::Command('K')) {
+                    if let Some(pal) = &s.launcher {
+                        pal.place(
+                            DisplayTarget::Primary,
+                            OverlayPlacement::Edge {
+                                edge: ScreenEdge::Top,
+                                margin: 140.0,
+                                align: Align::Center,
+                                inset: 0.0,
+                            },
+                        );
+                        pal.open();
+                        return true;
+                    }
+                }
+                false
+            }),
             ..AppSpec::new("World", (980.0, 680.0), HostState::new, host_view)
         };
 
         let mut host_app = App::new(host_spec).keep_running();
-
         let host_handle = host_app.handle();
 
         let approval_overlay: OverlayHandle<ApprovalOverlayState> = host_app.overlay(
-            OverlaySpec::new("world-approval-gate", (340.0, 128.0), approval_overlay_view)
+            OverlaySpec::new("world-approval-gate", (356.0, 134.0), approval_overlay_view)
                 .edge(ScreenEdge::Top)
-                .margin(18.0)
+                .margin(14.0)
                 .align(Align::End)
-                .inset(18.0)
+                .inset(14.0)
                 .interactive(true),
             ApprovalOverlayState {
                 items: Vec::new(),
@@ -951,7 +935,7 @@ fn main() {
 
         let inspect_spec = AppSpec::new(
             "World Inspector",
-            (340.0, 52.0),
+            (348.0, 56.0),
             || unreachable!(),
             inspect_hud_view,
         );
@@ -965,15 +949,9 @@ fn main() {
                 let mut prompt = TextEdit::new("");
                 prompt.focused = true;
                 InspectHudState {
-                    target: inspector::InspectTarget {
-                        app_name: "Chrome".to_string(),
-                        role: "AXButton".to_string(),
-                        title: "Deploy".to_string(),
-                        ..Default::default()
-                    },
+                    target: inspector::InspectTarget::default(),
                     prompt,
                     sending: false,
-                    status: None,
                     me: me_for_insp.clone(),
                     ring: ring_for_insp.clone(),
                 }
@@ -987,7 +965,7 @@ fn main() {
 
         let palette_spec = AppSpec::new(
             "World Palette",
-            (520.0, 320.0),
+            (480.0, 316.0),
             || unreachable!(),
             palette_view,
         );
@@ -1068,7 +1046,6 @@ fn main() {
                     st.prompt.clear();
                     st.prompt.focused = true;
                     st.sending = false;
-                    st.status = None;
                 });
                 insp_hud.open();
             }));
@@ -1080,12 +1057,14 @@ fn main() {
             let overlay_shown = Arc::new(AtomicBool::new(false));
             std::thread::spawn(move || loop {
                 let snap = daemon::fetch_snapshot();
+                let perms = inspector::check_permissions();
                 let has_approvals = !snap.pending_approvals.is_empty();
                 let approvals = snap.pending_approvals.clone();
                 let apps_for_tray = snap.apps.clone();
 
                 poll_host.update(move |h, _| {
                     h.snap = snap;
+                    h.perms = perms;
                 });
 
                 poll_overlay.update(move |o, _| {
@@ -1105,7 +1084,7 @@ fn main() {
                     }
                 }
 
-                std::thread::sleep(Duration::from_secs(2));
+                std::thread::sleep(Duration::from_secs(1));
             });
 
             let tray_host = host_handle.clone();
@@ -1180,7 +1159,7 @@ fn main() {
                 .borderless(true)
                 .transparent(true)
                 .resizable(false)
-                .min_size((360.0, 150.0))
+                .min_size((320.0, 52.0))
         };
 
         let windows: Vec<rune::AnyWindowSpec> = vec![

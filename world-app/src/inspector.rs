@@ -128,6 +128,57 @@ pub fn capture_screen_crop(x: f32, y: f32, frame: Option<(f32, f32, f32, f32)>) 
     None
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PermissionsStatus {
+    pub accessibility: bool,
+    pub screen_recording: bool,
+}
+
+impl PermissionsStatus {
+    pub fn all_granted(self) -> bool {
+        self.accessibility && self.screen_recording
+    }
+}
+
+pub fn check_permissions() -> PermissionsStatus {
+    #[cfg(target_os = "macos")]
+    {
+        macos::check_permissions()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        PermissionsStatus {
+            accessibility: true,
+            screen_recording: true,
+        }
+    }
+}
+
+pub fn open_accessibility_settings() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .spawn();
+    }
+}
+
+pub fn open_screen_recording_settings() {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .spawn();
+    }
+}
+
+pub fn request_screen_recording_prompt() {
+    #[cfg(target_os = "macos")]
+    {
+        macos::request_screen_recording();
+    }
+}
+
 pub struct GlobalInspector {
     enabled: Arc<AtomicBool>,
 }
@@ -228,6 +279,9 @@ mod macos {
         fn CGEventGetFlags(event: CGEventRef) -> u64;
         fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
 
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+        fn AXIsProcessTrusted() -> bool;
         fn AXUIElementCreateSystemWide() -> AXUIElementRef;
         fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
         fn AXUIElementCopyElementAtPosition(
@@ -324,6 +378,21 @@ mod macos {
         event
     }
 
+    pub fn check_permissions() -> super::PermissionsStatus {
+        unsafe {
+            super::PermissionsStatus {
+                accessibility: AXIsProcessTrusted(),
+                screen_recording: CGPreflightScreenCaptureAccess(),
+            }
+        }
+    }
+
+    pub fn request_screen_recording() {
+        unsafe {
+            let _ = CGRequestScreenCaptureAccess();
+        }
+    }
+
     pub fn spawn_event_tap(
         enabled: Arc<AtomicBool>,
         on_pick: Arc<dyn Fn(InspectTarget) + Send + Sync + 'static>,
@@ -337,19 +406,22 @@ mod macos {
             });
             let ctx_ptr = Box::into_raw(ctx);
 
-            let tap = CGEventTapCreate(
-                K_CG_HID_EVENT_TAP,
-                K_CG_HEAD_INSERT_EVENT_TAP,
-                K_CG_EVENT_TAP_OPTION_DEFAULT,
-                mask,
-                tap_callback,
-                ctx_ptr as *mut c_void,
-            );
-            if tap.is_null() {
-                eprintln!("world-app: CGEventTapCreate failed (grant Accessibility to World.app)");
-                let _ = Box::from_raw(ctx_ptr);
-                return;
-            }
+            // Retry silently until Accessibility is granted so toggling it in System Settings
+            // activates the OS-wide inspector immediately without needing a restart.
+            let tap = loop {
+                let port = CGEventTapCreate(
+                    K_CG_HID_EVENT_TAP,
+                    K_CG_HEAD_INSERT_EVENT_TAP,
+                    K_CG_EVENT_TAP_OPTION_DEFAULT,
+                    mask,
+                    tap_callback,
+                    ctx_ptr as *mut c_void,
+                );
+                if !port.is_null() {
+                    break port;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            };
 
             (*ctx_ptr)
                 .tap_port
