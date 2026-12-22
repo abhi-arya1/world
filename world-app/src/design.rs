@@ -8,7 +8,9 @@
 
 use std::sync::OnceLock;
 
-use rune::{Color, El, Pixels, Shadow, SystemMaterial, Transition, col, el, oklch, row, text};
+use rune::{Color, El, Icon, Pixels, Shadow, SystemMaterial, Transition, col, el, icon, oklch, row, text};
+
+use crate::icons;
 
 /// Calibrated palette for dark and light system appearances.
 #[allow(dead_code)]
@@ -205,11 +207,11 @@ pub fn raised_panel(p: Palette, key: &'static str, content: El) -> El {
         .child(content)
 }
 
-/// Tactile miniature keycap (Deadbolt / anomaly-rune-ui style).
-pub fn keycap(p: Palette, label: &'static str) -> El {
+fn keycap_shell(p: Palette, content: El) -> El {
     row()
-        .h(19.0)
-        .px(5.5)
+        .h(20.0)
+        .min_w(20.0)
+        .px(5.0)
         .center()
         .radius(rad::KEYCAP)
         .continuous_corners()
@@ -219,10 +221,25 @@ pub fn keycap(p: Palette, label: &'static str) -> El {
             Color::BLACK.alpha(0.05)
         })
         .border(0.5, p.hairline_strong)
-        .child(text(label).font(ty::MONO).color(p.ink_secondary))
+        .child(content)
 }
 
-/// Tactile circular send button (`↑`) shared across Home, ⌘K, and OS Inspector.
+/// Tactile miniature text keycap (e.g. "K", "Click").
+pub fn keycap_text(p: Palette, label: &'static str) -> El {
+    keycap_shell(p, text(label).font(ty::MONO).color(p.ink_secondary))
+}
+
+/// Tactile miniature vector-icon keycap (uniform 11px optical glyph).
+pub fn keycap_icon(p: Palette, ic: &'static Icon) -> El {
+    keycap_shell(p, icon(ic, 11.0).color(p.ink_secondary))
+}
+
+/// Standardized 15px UI icon helper.
+pub fn ui_icon(ic: &'static Icon, color: Color) -> El {
+    icon(ic, 15.0).color(color)
+}
+
+/// Tactile circular send button with crisp vector arrow — shared across Home, ⌘K, and OS Inspector.
 pub fn send_orb<S: 'static>(
     p: Palette,
     key: &'static str,
@@ -241,7 +258,7 @@ pub fn send_orb<S: 'static>(
         .press(if active { p.accent.alpha(0.76) } else { p.press })
         .center()
         .on_press(on_press)
-        .child(text("↑").font(ty::CONTROL).color(fg))
+        .child(icon(&icons::ARROW_UP, 15.0).color(fg))
 }
 
 /// Primary tactile button (high contrast, continuous corners).

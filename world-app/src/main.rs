@@ -1,5 +1,6 @@
 mod daemon;
 mod design;
+mod icons;
 mod inspector;
 
 use std::path::PathBuf;
@@ -9,8 +10,9 @@ use std::time::Duration;
 
 use daemon::{ApprovalItem, DaemonSnapshot, DaemonSupervisor, WorldAppEntry};
 use design::{
-    Palette, calm_transition, centered_stage, floating_panel, floating_panel_auto, keycap,
-    orbital_mark, primary_button, quiet_button, rad, raised_panel, send_orb, ty,
+    Palette, calm_transition, centered_stage, floating_panel, floating_panel_auto, keycap_icon,
+    keycap_text, orbital_mark, primary_button, quiet_button, rad, raised_panel, send_orb, ty,
+    ui_icon,
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Key, KeyEvent, OverlayHandle,
@@ -370,9 +372,17 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
                     l.open();
                 }
             })
+            .gap(7.0)
+            .child(ui_icon(&icons::SEARCH, p.ink_tertiary))
             .child(text("Ask or jump…").font(ty::LABEL).color(p.ink_tertiary))
             .child(el().grow(1.0))
-            .child(keycap(p, "⌘K")),
+            .child(
+                row()
+                    .gap(3.0)
+                    .center_y()
+                    .child(keycap_icon(p, &icons::COMMAND))
+                    .child(keycap_text(p, "K")),
+            ),
     );
 
     // Home nav row
@@ -398,7 +408,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
                 s.status_note = None;
                 s.home_prompt.focused = true;
             })
-            .child(orbital_mark(15.0, p.dark))
+            .child(ui_icon(&icons::HOME, if on_home { p.ink } else { p.ink_secondary }))
             .child(
                 text("Home")
                     .font(ty::CONTROL)
@@ -439,11 +449,10 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
                     .on_press(move |s: &mut HostState, _tx: &mut Tx| {
                         s.open_app(&id);
                     })
-                    .child(
-                        el().size(6.0, 6.0)
-                            .radius(3.0)
-                            .fill(if active { p.accent } else { p.ink_tertiary }),
-                    )
+                    .child(ui_icon(
+                        icons::space_icon(&app.id),
+                        if active { p.ink } else { p.ink_secondary },
+                    ))
                     .child(
                         text(title)
                             .font(ty::CONTROL)
@@ -464,9 +473,17 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .py(6.0)
             .center_y()
             .gap(6.0)
+            .child(ui_icon(&icons::INSPECT, p.ink_tertiary))
             .child(text("Inspect").font(ty::LABEL).color(p.ink_tertiary))
             .child(el().grow(1.0))
-            .child(keycap(p, "⌥⇧Click")),
+            .child(
+                row()
+                    .gap(3.0)
+                    .center_y()
+                    .child(keycap_icon(p, &icons::OPTION))
+                    .child(keycap_icon(p, &icons::SHIFT))
+                    .child(keycap_text(p, "Click")),
+            ),
     );
 
     rail
@@ -728,9 +745,14 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                         s.query.clear();
                         tx.close_window();
                     })
+                    .gap(9.0)
+                    .child(ui_icon(
+                        icons::space_icon(&app.id),
+                        if selected { p.ink } else { p.ink_secondary },
+                    ))
                     .child(text(title).font(ty::CONTROL).color(p.ink))
                     .child(el().grow(1.0))
-                    .child(keycap(p, "↵")),
+                    .child(keycap_icon(p, &icons::RETURN_KEY)),
             );
         }
         content = content.child(rows);
@@ -864,9 +886,6 @@ fn inspect_hud_view(s: &InspectHudState, cx: &mut Cx<InspectHudState>) -> El {
     let p = Palette::of(cx.system_dark());
     let has_text = !s.prompt.text.trim().is_empty();
 
-    let send_bg = if has_text { p.accent } else { p.surface };
-    let send_fg = if has_text { Color::WHITE } else { p.ink_tertiary };
-
     let content = row()
         .w_full()
         .h_full()
@@ -895,26 +914,14 @@ fn inspect_hud_view(s: &InspectHudState, cx: &mut Cx<InspectHudState>) -> El {
                     submit_inspect_ask(s, tx);
                 }),
         )
-        .child(
-            row()
-                .key("inspect-send")
-                .role("button")
-                .label("Send")
-                .w(30.0)
-                .h(30.0)
-                .center()
-                .radius(rad::PILL)
-                .fill(send_bg)
-                .hover(if has_text { p.accent.alpha(0.9) } else { p.hover })
-                .on_press(|s: &mut InspectHudState, tx: &mut Tx| {
-                    submit_inspect_ask(s, tx);
-                })
-                .child(
-                    text(if s.sending { "·" } else { "↑" })
-                        .font(ty::CONTROL)
-                        .color(send_fg),
-                ),
-        );
+        .child(send_orb(
+            p,
+            "inspect-send",
+            has_text && !s.sending,
+            |s: &mut InspectHudState, tx: &mut Tx| {
+                submit_inspect_ask(s, tx);
+            },
+        ));
 
     floating_panel(p, "inspect-pill", 24.0, content)
 }
@@ -1107,6 +1114,25 @@ fn main() {
                         );
                         pal.open();
                         return true;
+                    }
+                }
+                if let Some(script) = &s.script {
+                    let key_name = match ev.key {
+                        Key::Up => Some("ArrowUp".to_string()),
+                        Key::Down => Some("ArrowDown".to_string()),
+                        Key::Left => Some("ArrowLeft".to_string()),
+                        Key::Right => Some("ArrowRight".to_string()),
+                        Key::Enter => Some("Enter".to_string()),
+                        Key::Escape => Some("Escape".to_string()),
+                        Key::Backspace => Some("Backspace".to_string()),
+                        Key::Tab => Some("Tab".to_string()),
+                        Key::Text(ref t) => Some(t.clone()),
+                        _ => None,
+                    };
+                    if let Some(k) = key_name {
+                        if script.fire("onKey", [Data::String(k)]) {
+                            return true;
+                        }
                     }
                 }
                 false
