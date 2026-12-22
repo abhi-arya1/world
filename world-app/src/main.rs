@@ -8,11 +8,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use daemon::{ApprovalItem, DaemonSnapshot, DaemonSupervisor, WorldAppEntry};
-use design::{Palette, calm_transition, centered_stage, floating_panel, orbital_mark, primary_button, quiet_button, rad, ty};
+use design::{
+    Palette, calm_transition, centered_stage, floating_panel, floating_panel_auto, keycap,
+    orbital_mark, primary_button, quiet_button, rad, raised_panel, send_orb, ty,
+};
 use rune::{
     Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Key, KeyEvent, OverlayHandle,
-    OverlayPlacement, OverlaySpec, ScreenEdge, TextEdit, Tray, TrayEvent, TrayIcon, TrayItem,
-    TraySpec, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
+    OverlayPlacement, OverlaySpec, ScreenEdge, TextEdit, Titlebar, Tray, TrayEvent, TrayIcon,
+    TrayItem, TraySpec, Tx, Waker, WindowOptions, WindowSpec, col, el, row, text, text_input,
 };
 use rune_psychoscript::{Data, LogLevel, Script, ScriptOptions, Sources, Val};
 
@@ -24,6 +27,7 @@ struct HostState {
     script_dir: Option<PathBuf>,
     waker: Option<Waker>,
     launcher: Option<AppHandle<PaletteState>>,
+    home_prompt: TextEdit,
     status_note: Option<String>,
 }
 
@@ -183,6 +187,11 @@ impl HostState {
             script_dir: None,
             waker: None,
             launcher: None,
+            home_prompt: {
+                let mut t = TextEdit::new("");
+                t.focused = true;
+                t
+            },
             status_note: None,
         };
         let mut args = std::env::args().skip(1);
@@ -316,19 +325,170 @@ fn setup_view(s: &HostState, p: Palette) -> El {
         )
 }
 
-/// Quiet, open Home surface. No version numbers, no hostnames, no "2 apps", no clutter.
-/// Just the orbital mark, your spaces, and ⌘K.
+/// Deadbolt / Darkline window geometry:
+/// 48pt top band with macOS traffic lights centered at (16, 17).
+const TITLEBAR_H: f32 = 48.0;
+const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 17.0);
+const SIDEBAR_W: f32 = 208.0;
+
+fn sidebar_rail(s: &HostState, p: Palette) -> El {
+    let mut rail = col()
+        .key("sidebar-rail")
+        .w(SIDEBAR_W)
+        .h_full()
+        .px(10.0)
+        .pb(10.0);
+
+    // Top 48pt drag band — macOS traffic lights sit at (16, 17), dead center vertically
+    rail = rail.child(el().key("sidebar-drag").w_full().h(TITLEBAR_H).window_drag());
+
+    // Quick Jump / Ask trigger (Deadbolt / Anomaly Studio sidebar pill)
+    rail = rail.child(
+        row()
+            .key("sidebar-cmdk")
+            .role("button")
+            .label("Command Palette")
+            .w_full()
+            .h(32.0)
+            .px(10.0)
+            .mb(14.0)
+            .center_y()
+            .radius(rad::ROW)
+            .continuous_corners()
+            .fill(p.surface)
+            .hover(p.hover)
+            .press(p.press)
+            .border_gradient(0.5, p.rim_top, p.rim_bottom)
+            .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                if let Some(l) = &s.launcher {
+                    let apps = s.snap.apps.clone();
+                    l.update(move |p, _| {
+                        p.apps = apps;
+                        p.query.clear();
+                        p.picked = 0;
+                    });
+                    l.open();
+                }
+            })
+            .child(text("Ask or jump…").font(ty::LABEL).color(p.ink_tertiary))
+            .child(el().grow(1.0))
+            .child(keycap(p, "⌘K")),
+    );
+
+    // Home nav row
+    let on_home = s.active_app.is_none();
+    rail = rail.child(
+        row()
+            .key("nav-home")
+            .role("button")
+            .label("Home")
+            .w_full()
+            .h(32.0)
+            .px(10.0)
+            .gap(9.0)
+            .center_y()
+            .radius(rad::ROW)
+            .continuous_corners()
+            .fill(if on_home { p.press } else { Color::TRANSPARENT })
+            .hover(if on_home { p.press } else { p.hover })
+            .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                s.active_app = None;
+                s.script = None;
+                s.script_dir = None;
+                s.status_note = None;
+                s.home_prompt.focused = true;
+            })
+            .child(orbital_mark(15.0, p.dark))
+            .child(
+                text("Home")
+                    .font(ty::CONTROL)
+                    .color(if on_home { p.ink } else { p.ink_secondary }),
+            ),
+    );
+
+    // Spaces section
+    if !s.snap.apps.is_empty() {
+        rail = rail.child(
+            row()
+                .w_full()
+                .px(10.0)
+                .pt(16.0)
+                .pb(6.0)
+                .child(text("SPACES").font(ty::SECTION).color(p.ink_tertiary)),
+        );
+
+        let mut list = col().key("sidebar-spaces").w_full().gap(2.0);
+        for app in s.snap.apps.iter().take(12) {
+            let active = s.active_app.as_deref() == Some(app.id.as_str());
+            let id = app.id.clone();
+            let title = app.title.clone();
+            list = list.child(
+                row()
+                    .key(format!("nav-space-{}", app.id))
+                    .role("button")
+                    .label(&title)
+                    .w_full()
+                    .h(32.0)
+                    .px(10.0)
+                    .gap(8.0)
+                    .center_y()
+                    .radius(rad::ROW)
+                    .continuous_corners()
+                    .fill(if active { p.press } else { Color::TRANSPARENT })
+                    .hover(if active { p.press } else { p.hover })
+                    .on_press(move |s: &mut HostState, _tx: &mut Tx| {
+                        s.open_app(&id);
+                    })
+                    .child(
+                        el().size(6.0, 6.0)
+                            .radius(3.0)
+                            .fill(if active { p.accent } else { p.ink_tertiary }),
+                    )
+                    .child(
+                        text(title)
+                            .font(ty::CONTROL)
+                            .color(if active { p.ink } else { p.ink_secondary }),
+                    ),
+            );
+        }
+        rail = rail.child(list);
+    }
+
+    rail = rail.child(el().grow(1.0));
+
+    // Quiet footer hint for OS-wide inspector
+    rail = rail.child(
+        row()
+            .w_full()
+            .px(10.0)
+            .py(6.0)
+            .center_y()
+            .gap(6.0)
+            .child(text("Inspect").font(ty::LABEL).color(p.ink_tertiary))
+            .child(el().grow(1.0))
+            .child(keycap(p, "⌥⇧Click")),
+    );
+
+    rail
+}
+
+/// Deadbolt / Darkline SplitView shell: deep left rail (208pt) with traffic lights
+/// centered in the 48pt band, beside a raised rounded content panel with top-lit 0.5pt rim.
 fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
+    cx.focus_ring(0.0, 0.0, Color::TRANSPARENT);
     let p = Palette::of(cx.system_dark());
 
     if !s.perms.all_granted() {
-        return setup_view(s, p);
+        return col()
+            .key("setup-shell")
+            .w_full()
+            .h_full()
+            .fill(p.bg_deep)
+            .child(el().w_full().h(TITLEBAR_H).window_drag())
+            .child(el().w_full().grow(1.0).child(setup_view(s, p)));
     }
 
-    if let Some(script) = &s.script {
-        let insets = cx.chrome_insets();
-        let leading = insets.leading.max(76.0);
-        let trailing = insets.trailing.max(14.0);
+    let content_body = if let Some(script) = &s.script {
         let active_title = s
             .active_app
             .as_ref()
@@ -336,76 +496,24 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             .map(|a| a.title.clone())
             .unwrap_or_else(|| "Space".to_string());
 
-        let bar = row()
-            .key("app-titlebar")
-            .w_full()
-            .h(38.0)
-            .pl(leading)
-            .pr(trailing)
-            .center_y()
-            .gap(10.0)
-            .fill(p.canvas)
-            .window_drag()
-            .child(
-                row()
-                    .key("app-back-home")
-                    .role("button")
-                    .label("Home")
-                    .h(24.0)
-                    .px(8.0)
-                    .center()
-                    .radius(rad::ROW)
-                    .continuous_corners()
-                    .hover(p.hover)
-                    .press(p.press)
-                    .on_press(|s: &mut HostState, _tx: &mut Tx| {
-                        s.active_app = None;
-                        s.script = None;
-                        s.script_dir = None;
-                        s.status_note = None;
-                    })
-                    .child(text("‹").font(ty::CONTROL).color(p.ink_secondary)),
-            )
-            .child(text(active_title).font(ty::CONTROL).color(p.ink_secondary))
-            .child(el().grow(1.0))
-            .child(
-                row()
-                    .key("app-bar-cmdk")
-                    .role("button")
-                    .label("Command Palette")
-                    .h(24.0)
-                    .px(8.0)
-                    .center()
-                    .radius(rad::ROW)
-                    .continuous_corners()
-                    .hover(p.hover)
-                    .press(p.press)
-                    .on_press(|s: &mut HostState, _tx: &mut Tx| {
-                        if let Some(l) = &s.launcher {
-                            let apps = s.snap.apps.clone();
-                            l.update(move |p, _| {
-                                p.apps = apps;
-                                p.query.clear();
-                                p.picked = 0;
-                            });
-                            l.open();
-                        }
-                    })
-                    .child(text("⌘K").font(ty::MONO).color(p.ink_tertiary)),
-            );
-
-        return col()
-            .key("app-surface")
+        col()
+            .key("app-panel-body")
             .w_full()
             .h_full()
-            .fill(p.canvas)
-            .child(bar)
-            .child(el().w_full().h(1.0).fill(p.hairline))
-            .child(el().w_full().grow(1.0).child(script.view(cx)));
-    }
-
-    // Fallback for HTML-only app
-    if let Some(app_id) = &s.active_app {
+            .child(
+                row()
+                    .key("app-panel-header")
+                    .w_full()
+                    .h(40.0)
+                    .px(16.0)
+                    .center_y()
+                    .window_drag()
+                    .child(text(active_title).font(ty::CONTROL).color(p.ink))
+                    .child(el().grow(1.0)),
+            )
+            .child(el().w_full().h(0.5).fill(p.hairline))
+            .child(el().w_full().grow(1.0).child(script.view(cx)))
+    } else if let Some(app_id) = &s.active_app {
         let url = format!("http://127.0.0.1:{}/apps/{}/", daemon::BRIDGE_PORT, app_id);
         let title = s
             .snap
@@ -414,96 +522,104 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             .find(|a| &a.id == app_id)
             .map(|a| a.title.clone())
             .unwrap_or_else(|| app_id.clone());
-        return centered_stage(p, "html-app-stage")
+        centered_stage(p, "html-app-stage")
             .transition(calm_transition())
             .child(
                 col()
                     .center()
-                    .gap(16.0)
+                    .gap(14.0)
                     .child(text(title).font(ty::DISPLAY).color(p.ink))
-                    .child(
-                        row()
-                            .gap(10.0)
-                            .center()
-                            .child(primary_button(
-                                p,
-                                "open-browser-btn",
-                                "Open in Browser",
-                                move |_: &mut HostState, _| open_url_detached(&url),
-                            ))
-                            .child(quiet_button(p, "back-home-btn", "Back", |s: &mut HostState, _| {
-                                s.active_app = None;
-                                s.status_note = None;
-                            })),
-                    ),
-            );
-    }
+                    .child(primary_button(
+                        p,
+                        "open-browser-btn",
+                        "Open in Browser",
+                        move |_: &mut HostState, _| open_url_detached(&url),
+                    )),
+            )
+    } else {
+        // Quiet, intentional Home inside the raised panel
+        let has_prompt = !s.home_prompt.text.trim().is_empty();
+        let capsule = row()
+            .key("home-capsule")
+            .w(480.0)
+            .h(46.0)
+            .pl(16.0)
+            .pr(7.0)
+            .center_y()
+            .gap(8.0)
+            .radius(23.0)
+            .continuous_corners()
+            .fill(p.surface)
+            .border_gradient(0.5, p.rim_top, p.rim_bottom)
+            .child(
+                text_input(&s.home_prompt, ty::INPUT)
+                    .key("home-prompt-input")
+                    .label("Ask anything")
+                    .single_line()
+                    .grow(1.0)
+                    .color(p.ink)
+                    .placeholder("Ask anything…", p.ink_tertiary)
+                    .on_edit(|s: &mut HostState| &mut s.home_prompt)
+                    .on_submit(|s: &mut HostState, _| {
+                        let prompt = s.home_prompt.text.trim().to_string();
+                        if !prompt.is_empty() {
+                            dispatch_palette_ask(prompt);
+                            s.home_prompt.clear();
+                            s.status_note = Some("Sent to agent".to_string());
+                        }
+                    }),
+            )
+            .child(send_orb(p, "home-send", has_prompt, |s: &mut HostState, _| {
+                let prompt = s.home_prompt.text.trim().to_string();
+                if !prompt.is_empty() {
+                    dispatch_palette_ask(prompt);
+                    s.home_prompt.clear();
+                    s.status_note = Some("Sent to agent".to_string());
+                }
+            }));
 
-    let mut stage = col()
-        .key("home-column")
-        .center()
-        .gap(28.0);
+        let mut home = col()
+            .key("home-column")
+            .center()
+            .gap(18.0)
+            .child(orbital_mark(34.0, p.dark))
+            .child(capsule);
 
-    stage = stage.child(orbital_mark(44.0, p.dark));
-
-    if !s.snap.apps.is_empty() {
-        let mut grid = row().key("space-list").gap(10.0).center();
-        for app in s.snap.apps.iter().take(6) {
-            let id = app.id.clone();
-            let title = app.title.clone();
-            grid = grid.child(
-                row()
-                    .key(format!("space-{}", app.id))
-                    .role("button")
-                    .label(&title)
-                    .focusable(true)
-                    .h(40.0)
-                    .px(18.0)
-                    .center()
-                    .radius(rad::CONTROL)
-                    .continuous_corners()
-                    .fill(p.surface)
-                    .hover(p.hover)
-                    .press(p.press)
-                    .border(1.0, p.hairline)
-                    .on_press(move |s: &mut HostState, _tx: &mut Tx| {
-                        s.open_app(&id);
-                    })
-                    .child(text(title).font(ty::CONTROL).color(p.ink)),
-            );
+        if let Some(note) = &s.status_note {
+            home = home.child(text(note.clone()).font(ty::LABEL).color(p.ink_tertiary));
         }
-        stage = stage.child(grid);
-    }
 
-    // Subtle ⌘K affordance at the bottom
-    let cmd_k = row()
-        .key("home-cmdk")
-        .role("button")
-        .label("Command Palette")
-        .h(28.0)
-        .px(10.0)
-        .center()
-        .radius(rad::ROW)
-        .continuous_corners()
-        .hover(p.hover)
-        .on_press(|s: &mut HostState, _tx: &mut Tx| {
-            if let Some(l) = &s.launcher {
-                let apps = s.snap.apps.clone();
-                l.update(move |p, _| {
-                    p.apps = apps;
-                    p.query.clear();
-                    p.picked = 0;
-                });
-                l.open();
-            }
-        })
-        .child(text("⌘K").font(ty::MONO).color(p.ink_tertiary));
+        col()
+            .key("home-panel-body")
+            .w_full()
+            .h_full()
+            .child(el().w_full().h(36.0).window_drag())
+            .child(
+                col()
+                    .w_full()
+                    .grow(1.0)
+                    .pb(36.0)
+                    .center()
+                    .transition(calm_transition())
+                    .child(home),
+            )
+    };
 
-    stage = stage.child(cmd_k);
-
-    centered_stage(p, "home-stage")
-        .transition(calm_transition())
-        .child(stage)
+    row()
+        .key("world-split-shell")
+        .w_full()
+        .h_full()
+        .fill(p.bg_deep)
+        .child(sidebar_rail(s, p))
+        .child(
+            el().key("panel-well")
+                .grow(1.0)
+                .h_full()
+                .pt(8.0)
+                .pr(8.0)
+                .pb(8.0)
+                .child(raised_panel(p, "content-panel", content_body)),
+        )
 }
 
 fn dispatch_palette_ask(prompt: String) {
@@ -521,88 +637,75 @@ fn dispatch_palette_ask(prompt: String) {
     });
 }
 
-/// Weightless, centered, Liquid Glass ⌘K command palette.
-/// Lets you jump to any space OR send a direct prompt/event straight to your agent.
+/// Concentric Liquid Glass ⌘K palette (Deadbolt / Anomaly geometry:
+/// 14pt frame, 6pt pad, 8pt rows, 0.5pt top-lit rim, zero focus rings).
 fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
+    cx.focus_ring(0.0, 0.0, Color::TRANSPARENT);
     let p = Palette::of(cx.system_dark());
     let matches = filtered_apps(&s.apps, &s.query.text);
     let trimmed = s.query.text.trim().to_string();
-    let has_ask_row = !trimmed.is_empty();
+    let has_text = !trimmed.is_empty();
     let visible_apps = matches.len().min(5);
-    let total_rows = visible_apps + usize::from(has_ask_row);
 
-    let mut content = col()
+    let input_row = row()
         .w_full()
-        .h_full()
-        .px(12.0)
-        .py(10.0)
-        .gap(8.0);
+        .h(48.0)
+        .pl(16.0)
+        .pr(8.0)
+        .center_y()
+        .gap(8.0)
+        .child(
+            text_input(&s.query, ty::INPUT)
+                .key("palette-input")
+                .label("Ask anything or jump to space")
+                .single_line()
+                .grow(1.0)
+                .color(p.ink)
+                .placeholder("Ask anything…", p.ink_tertiary)
+                .on_edit(|s: &mut PaletteState| &mut s.query)
+                .on_input_change(|s: &mut PaletteState, _| s.picked = 0)
+                .on_input_key(|s: &mut PaletteState, ev: &KeyEvent, tx: &mut Tx| {
+                    let count = filtered_apps(&s.apps, &s.query.text).len().min(5);
+                    match ev.key {
+                        Key::Down if count > 0 => s.picked = (s.picked + 1) % count,
+                        Key::Up if count > 0 => s.picked = (s.picked + count - 1) % count,
+                        Key::Escape => tx.close_window(),
+                        _ => return false,
+                    }
+                    true
+                })
+                .on_submit(|s: &mut PaletteState, tx: &mut Tx| {
+                    let matches = filtered_apps(&s.apps, &s.query.text);
+                    let trimmed = s.query.text.trim().to_string();
+                    if !matches.is_empty() && s.picked < matches.len().min(5) && !trimmed.contains(' ') {
+                        let id = matches[s.picked].id.clone();
+                        s.host.update(move |h, _| h.open_app(&id));
+                        s.host.focus();
+                        s.query.clear();
+                        tx.close_window();
+                    } else if !trimmed.is_empty() {
+                        dispatch_palette_ask(trimmed);
+                        s.query.clear();
+                        tx.close_window();
+                    }
+                }),
+        )
+        .child(send_orb(p, "palette-send", has_text, |s: &mut PaletteState, tx: &mut Tx| {
+            let prompt = s.query.text.trim().to_string();
+            if !prompt.is_empty() {
+                dispatch_palette_ask(prompt);
+                s.query.clear();
+                tx.close_window();
+            }
+        }));
 
-    // Borderless, calm search & agent prompt field
-    content = content.child(
-        row()
-            .w_full()
-            .h(38.0)
-            .px(8.0)
-            .center_y()
-            .child(
-                text_input(&s.query, ty::INPUT)
-                    .key("palette-input")
-                    .label("Jump to space or ask agent")
-                    .single_line()
-                    .grow(1.0)
-                    .color(p.ink)
-                    .placeholder("Jump to space or ask agent…", p.ink_tertiary)
-                    .on_edit(|s: &mut PaletteState| &mut s.query)
-                    .on_input_change(|s: &mut PaletteState, _| s.picked = 0)
-                    .on_input_key(|s: &mut PaletteState, ev: &KeyEvent, tx: &mut Tx| {
-                        let visible_apps = filtered_apps(&s.apps, &s.query.text).len().min(5);
-                        let has_ask = !s.query.text.trim().is_empty();
-                        let count = visible_apps + usize::from(has_ask);
-                        match ev.key {
-                            Key::Down if count > 0 => s.picked = (s.picked + 1) % count,
-                            Key::Up if count > 0 => s.picked = (s.picked + count - 1) % count,
-                            Key::Escape => tx.close_window(),
-                            _ => return false,
-                        }
-                        true
-                    })
-                    .on_submit(|s: &mut PaletteState, tx: &mut Tx| {
-                        let matches = filtered_apps(&s.apps, &s.query.text);
-                        let visible_apps = matches.len().min(5);
-                        let trimmed = s.query.text.trim().to_string();
-                        if s.picked < visible_apps {
-                            if let Some(app) = matches.get(s.picked) {
-                                let id = app.id.clone();
-                                s.host.update(move |h, _| h.open_app(&id));
-                                s.host.focus();
-                                s.query.clear();
-                                tx.close_window();
-                            }
-                        } else if !trimmed.is_empty() {
-                            dispatch_palette_ask(trimmed);
-                            s.query.clear();
-                            tx.close_window();
-                        }
-                    }),
-            ),
-    );
+    let mut content = col().w_full().child(input_row);
 
-    // Hairline separator
-    content = content.child(el().w_full().h(1.0).fill(p.hairline));
-
-    if total_rows == 0 {
-        content = content.child(
-            col()
-                .w_full()
-                .py(20.0)
-                .center()
-                .child(text("Type to ask your agent").font(ty::BODY).color(p.ink_tertiary)),
-        );
-    } else {
-        let mut rows = col().w_full().gap(2.0);
+    if visible_apps > 0 {
+        content = content.child(el().w_full().h(0.5).fill(p.hairline));
+        let mut rows = col().w_full().px(6.0).py(6.0).gap(1.0);
         for (idx, app) in matches.iter().take(5).enumerate() {
-            let selected = idx == s.picked;
+            let selected = idx == s.picked && !trimmed.contains(' ');
             let app_id = app.id.clone();
             let title = app.title.clone();
             rows = rows.child(
@@ -611,7 +714,7 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                     .role("button")
                     .label(&title)
                     .w_full()
-                    .h(38.0)
+                    .h(34.0)
                     .px(10.0)
                     .center_y()
                     .radius(rad::ROW)
@@ -625,46 +728,15 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                         s.query.clear();
                         tx.close_window();
                     })
-                    .child(text(title).font(ty::CONTROL).color(p.ink)),
+                    .child(text(title).font(ty::CONTROL).color(p.ink))
+                    .child(el().grow(1.0))
+                    .child(keycap(p, "↵")),
             );
         }
-
-        if has_ask_row {
-            let ask_idx = visible_apps;
-            let selected = s.picked == ask_idx;
-            let prompt_for_press = trimmed.clone();
-            rows = rows.child(
-                row()
-                    .key("pal-row-ask-agent")
-                    .role("button")
-                    .label("Send to Agent")
-                    .w_full()
-                    .h(38.0)
-                    .px(10.0)
-                    .gap(8.0)
-                    .center_y()
-                    .radius(rad::ROW)
-                    .continuous_corners()
-                    .fill(if selected { p.hover } else { Color::TRANSPARENT })
-                    .hover(p.hover)
-                    .on_press(move |s: &mut PaletteState, tx: &mut Tx| {
-                        dispatch_palette_ask(prompt_for_press.clone());
-                        s.query.clear();
-                        tx.close_window();
-                    })
-                    .child(text("↑").font(ty::CONTROL).color(p.accent))
-                    .child(
-                        text(format!("Send to agent: {}", trimmed))
-                            .font(ty::CONTROL)
-                            .color(p.ink),
-                    ),
-            );
-        }
-
         content = content.child(rows);
     }
 
-    floating_panel(p, "palette-panel", rad::CARD, content)
+    floating_panel_auto(p, "palette-panel", rad::FRAME, content)
 }
 
 /// Calm, unmistakable floating approval card.
@@ -1042,7 +1114,9 @@ fn main() {
             ..AppSpec::new("World", (980.0, 680.0), HostState::new, host_view)
         };
 
-        let mut host_app = App::new(host_spec).keep_running();
+        let mut host_app = App::new(host_spec)
+            .titlebar(Titlebar::new(TITLEBAR_H).traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1))
+            .keep_running();
         let host_handle = host_app.handle();
 
         let approval_overlay: OverlayHandle<ApprovalOverlayState> = host_app.overlay(
@@ -1096,11 +1170,11 @@ fn main() {
 
         let palette_spec = AppSpec::new(
             "World Palette",
-            (480.0, 316.0),
+            (460.0, 140.0),
             || unreachable!(),
             palette_view,
         );
-        let palette_app = App::new(palette_spec).windowless();
+        let palette_app = App::new(palette_spec).windowless().fit_content_height();
         let palette_handle = palette_app.handle();
         let host_for_pal = host_handle.clone();
         let me_for_pal = palette_handle.clone();
@@ -1278,14 +1352,16 @@ fn main() {
         }
 
         let palette_options = if cfg!(target_os = "macos") {
-            WindowOptions::launcher_panel().macos(|m| m.corner_radius(rad::CARD))
+            WindowOptions::launcher_panel()
+                .min_size((460.0, 48.0))
+                .macos(|m| m.corner_radius(rad::FRAME))
         } else {
             WindowOptions::default()
                 .visible(false)
                 .borderless(true)
                 .transparent(true)
                 .resizable(false)
-                .min_size((420.0, 180.0))
+                .min_size((460.0, 48.0))
         };
 
         let inspect_options = if cfg!(target_os = "macos") {
