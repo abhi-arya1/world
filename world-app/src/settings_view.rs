@@ -293,15 +293,47 @@ fn themes_pane(s: &HostState, p: Palette) -> El {
 
 fn server_pane(s: &HostState, p: Palette) -> El {
     let online = s.snap.online;
+    let transition = s.daemon_transition.map(|(k, _)| k);
     let ver = if s.snap.version.is_empty() {
-        "0.6.0".to_string()
+        env!("CARGO_PKG_VERSION").to_string()
     } else {
         s.snap.version.clone()
     };
     let ts_connected = s.snap.tailscale_ip.is_some() || s.snap.tailscale_url.is_some();
     let ts_needs_auth = s.snap.tailscale_auth_url.is_some() && !ts_connected;
     let ts_enabled = s.settings.tailscale_enabled;
+    let ts_connecting = ts_enabled
+        && !ts_connected
+        && !ts_needs_auth
+        && (online || transition.is_some());
     let auth_url = s.snap.tailscale_auth_url.clone();
+    let has_node_info = s.snap.tailscale_url.is_some()
+        || s.snap.tailscale_dns.is_some()
+        || s.snap.tailscale_ip.is_some();
+
+    let (server_dot, server_status_text, server_btn_label) = match transition {
+        Some(crate::DaemonTransition::Starting) => {
+            (p.pending, "Starting World Server…".to_string(), "Starting…")
+        }
+        Some(crate::DaemonTransition::Stopping) => {
+            (p.pending, "Stopping World Server…".to_string(), "Stopping…")
+        }
+        Some(crate::DaemonTransition::SwitchingTailscale) => (
+            p.pending,
+            if ts_enabled {
+                "Starting with Tailscale…".to_string()
+            } else {
+                "Switching to local-only…".to_string()
+            },
+            "Applying…",
+        ),
+        None if online => (
+            p.live,
+            format!("Running · v{ver} · {}", s.snap.hostname),
+            "Stop",
+        ),
+        None => (p.danger, "Stopped".to_string(), "Start"),
+    };
 
     let ts_title = if !ts_enabled {
         "Tailscale is off"
@@ -309,41 +341,53 @@ fn server_pane(s: &HostState, p: Palette) -> El {
         "Connected on Tailscale"
     } else if ts_needs_auth {
         "Sign in to Tailscale"
+    } else if ts_connecting {
+        "Connecting to Tailscale…"
     } else {
         "Tailscale standby"
     };
 
+    // Always explain what Tailscale does here; node details live in the expandable Info section.
     let ts_detail = if !ts_enabled {
-        "World daemon is local-only (127.0.0.1:47832).".to_string()
-    } else if let Some(url) = &s.snap.tailscale_url {
-        let ip = s.snap.tailscale_ip.as_deref().unwrap_or("");
-        if ip.is_empty() {
-            url.clone()
-        } else {
-            format!("{url} · {ip}")
-        }
-    } else if let Some(dns) = &s.snap.tailscale_dns {
-        let ip = s.snap.tailscale_ip.as_deref().unwrap_or("");
-        if ip.is_empty() {
-            dns.clone()
-        } else {
-            format!("{dns} · {ip}")
-        }
+        "Local-only mode. Turn on to reach this Mac from other World-enabled devices on your Tailnet."
     } else if ts_needs_auth {
-        "Serve over Tailscale is enabled, but this node needs sign-in.".to_string()
+        "Sign in to expose this Mac on your Tailnet so other World-enabled devices can reach it."
     } else {
-        "Reach this Mac from other World-enabled devices on your Tailnet".to_string()
+        "Reach this Mac from other World-enabled devices on your Tailnet."
     };
 
     let mut ts_actions = row().gap(8.0).center_y();
+    if has_node_info {
+        ts_actions = ts_actions.child(quiet_button(
+            p,
+            "ts-info-btn",
+            if s.tailscale_info_open { "Hide Info" } else { "Info" },
+            |s: &mut HostState, _| {
+                s.tailscale_info_open = !s.tailscale_info_open;
+            },
+        ));
+    }
     ts_actions = ts_actions.child(quiet_button(
         p,
         "ts-toggle-btn",
-        if ts_enabled { "Turn Off" } else { "Turn On" },
+        if matches!(transition, Some(crate::DaemonTransition::SwitchingTailscale)) {
+            "Applying…"
+        } else if ts_enabled {
+            "Turn Off"
+        } else {
+            "Turn On"
+        },
         |s: &mut HostState, _| {
+            if s.daemon_transition.is_some() {
+                return;
+            }
             s.settings.tailscale_enabled = !s.settings.tailscale_enabled;
             s.settings.save();
             let ts = s.settings.tailscale_enabled;
+            s.daemon_transition = Some((
+                crate::DaemonTransition::SwitchingTailscale,
+                std::time::Instant::now(),
+            ));
             if let Some(sup) = s.supervisor.clone() {
                 std::thread::spawn(move || sup.restart(ts));
             } else {
@@ -352,11 +396,6 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                     sup.restart(ts);
                 });
             }
-            s.status_note = Some(if ts {
-                "Restarting daemon with Tailscale…".to_string()
-            } else {
-                "Restarting daemon in local-only mode…".to_string()
-            });
         },
     ));
     if let Some(url) = auth_url {
@@ -366,6 +405,120 @@ fn server_pane(s: &HostState, p: Palette) -> El {
             "Sign In",
             move |_: &mut HostState, _| crate::open_url_detached(&url),
         ));
+    }
+
+    let ts_icon_color = if ts_connected {
+        p.live
+    } else if ts_connecting {
+        p.pending
+    } else {
+        p.ink
+    };
+    let ts_badge_fill = if ts_connected {
+        p.live.alpha(0.14)
+    } else if ts_connecting {
+        p.pending.alpha(0.14)
+    } else {
+        p.bg_deep
+    };
+    let ts_badge_border = if ts_connected {
+        p.live.alpha(0.35)
+    } else if ts_connecting {
+        p.pending.alpha(0.35)
+    } else {
+        p.hairline_strong
+    };
+
+    let mut ts_card_body = col().w_full().child(
+        row()
+            .w_full()
+            .px(16.0)
+            .py(14.0)
+            .gap(12.0)
+            .center_y()
+            .child(
+                el().w(44.0)
+                    .h(44.0)
+                    .radius(12.0)
+                    .continuous_corners()
+                    .fill(ts_badge_fill)
+                    .border(0.75, ts_badge_border)
+                    .center()
+                    .child(icon(&icons::TAILSCALE, 24.0).color(ts_icon_color)),
+            )
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(ts_title).font(ty::CONTROL).color(p.ink))
+                    .child(
+                        text(ts_detail)
+                            .font(ty::LABEL)
+                            .color(p.ink_tertiary)
+                            .wrap(),
+                    ),
+            )
+            .child(ts_actions),
+    );
+
+    if s.tailscale_info_open && has_node_info {
+        let mut info_rows = col()
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(6.0);
+        if let Some(url) = &s.snap.tailscale_url {
+            info_rows = info_rows.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(text("URL").font(ty::LABEL).color(p.ink_tertiary).w(64.0))
+                    .child(
+                        text(url.clone())
+                            .font(ty::MONO)
+                            .color(p.ink_secondary)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            );
+        }
+        if let Some(dns) = &s.snap.tailscale_dns {
+            info_rows = info_rows.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(text("Node").font(ty::LABEL).color(p.ink_tertiary).w(64.0))
+                    .child(
+                        text(dns.clone())
+                            .font(ty::MONO)
+                            .color(p.ink_secondary)
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .wrap(),
+                    ),
+            );
+        }
+        if let Some(ip) = &s.snap.tailscale_ip {
+            info_rows = info_rows.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(text("Tailnet IP").font(ty::LABEL).color(p.ink_tertiary).w(64.0))
+                    .child(text(ip.clone()).font(ty::MONO).color(p.ink_secondary)),
+            );
+        }
+        if let Some(mode) = &s.snap.tailscale_mode {
+            info_rows = info_rows.child(
+                row()
+                    .w_full()
+                    .gap(12.0)
+                    .child(text("Mode").font(ty::LABEL).color(p.ink_tertiary).w(64.0))
+                    .child(text(mode.clone()).font(ty::MONO).color(p.ink_secondary)),
+            );
+        }
+        ts_card_body = ts_card_body.child(el().w_full().h(1.0).fill(p.hairline)).child(info_rows);
     }
 
     col()
@@ -387,7 +540,7 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                             el().w(9.0)
                                 .h(9.0)
                                 .radius(rad::PILL)
-                                .fill(if online { p.live } else { p.danger }),
+                                .fill(server_dot),
                         ),
                 )
                 .child(
@@ -397,14 +550,10 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                         .gap(2.0)
                         .child(text("World Server").font(ty::TITLE).color(p.ink))
                         .child(
-                            text(if online {
-                                format!("Running · v{ver} · {}", s.snap.hostname)
-                            } else {
-                                "Stopped".to_string()
-                            })
-                            .font(ty::LABEL)
-                            .color(p.ink_tertiary)
-                            .wrap(),
+                            text(server_status_text)
+                                .font(ty::LABEL)
+                                .color(p.ink_tertiary)
+                                .wrap(),
                         ),
                 )
                 .child(
@@ -413,17 +562,26 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                         .child(quiet_button(
                             p,
                             "server-toggle-btn",
-                            if online { "Stop" } else { "Start" },
+                            server_btn_label,
                             |s: &mut HostState, _| {
+                                if s.daemon_transition.is_some() {
+                                    return;
+                                }
                                 let is_online = s.snap.online;
                                 let ts = s.settings.tailscale_enabled;
                                 if let Some(sup) = s.supervisor.clone() {
                                     if is_online {
+                                        s.daemon_transition = Some((
+                                            crate::DaemonTransition::Stopping,
+                                            std::time::Instant::now(),
+                                        ));
                                         std::thread::spawn(move || sup.stop());
-                                        s.status_note = Some("Stopping World daemon…".to_string());
                                     } else {
+                                        s.daemon_transition = Some((
+                                            crate::DaemonTransition::Starting,
+                                            std::time::Instant::now(),
+                                        ));
                                         std::thread::spawn(move || sup.start(ts));
-                                        s.status_note = Some("Starting World daemon…".to_string());
                                     }
                                 }
                             },
@@ -435,55 +593,7 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                 .w_full()
                 .gap(8.0)
                 .child(text("Tailscale").font(ty::TITLE).color(p.ink))
-                .child(section_card(
-                    p,
-                    "tailscale-card",
-                    row()
-                        .w_full()
-                        .px(16.0)
-                        .py(14.0)
-                        .gap(12.0)
-                        .center_y()
-                        .child(
-                            el().w(44.0)
-                                .h(44.0)
-                                .radius(12.0)
-                                .continuous_corners()
-                                .fill(if ts_connected {
-                                    p.live.alpha(0.14)
-                                } else {
-                                    p.bg_deep
-                                })
-                                .border(
-                                    0.75,
-                                    if ts_connected {
-                                        p.live.alpha(0.35)
-                                    } else {
-                                        p.hairline_strong
-                                    },
-                                )
-                                .center()
-                                .child(icon(&icons::TAILSCALE, 24.0).color(if ts_connected {
-                                    p.live
-                                } else {
-                                    p.ink
-                                })),
-                        )
-                        .child(
-                            col()
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .gap(2.0)
-                                .child(text(ts_title).font(ty::CONTROL).color(p.ink))
-                                .child(
-                                    text(ts_detail)
-                                        .font(ty::LABEL)
-                                        .color(p.ink_tertiary)
-                                        .wrap(),
-                                ),
-                        )
-                        .child(ts_actions),
-                )),
+                .child(section_card(p, "tailscale-card", ts_card_body)),
         )
 }
 

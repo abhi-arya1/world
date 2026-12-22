@@ -16,7 +16,7 @@ Installs `world` straight onto your `PATH` (first writable directory on `PATH`, 
 
 Options:
 ```bash
-curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.2.2 sh
+curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.3.0 sh
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
 curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
 ```
@@ -86,6 +86,11 @@ Target any host on demand with `-S <host>` / `-H <host>` or `WORLD_SERVER=<host>
 | `world clipboard [--set <text>]` | Read or write the target machine's system clipboard |
 | `world hosts discover\|add\|list\|default\|check` | Manage saved target hosts |
 | `world server start\|run\|stop\|status\|install\|uninstall` | Run or manage the local/Tailscale daemon |
+| `world config path\|show\|init\|theme\|open` | Inspect or edit unified `~/.world/` & `~/.world/config.js` |
+| `world apps list\|init\|checkpoint\|fork\|undo` | Manage malleable native Spaces under `~/.world/apps/` |
+| `world mod list\|add\|toggle\|remove` | Manage browser & OS-event mods under `~/.world/mods/` |
+| `world events tail\|emit\|wait` | Stream or wait on live OS & app events |
+| `world captures` / `world browser-fetch` | Query passive browser API captures & run authenticated fetches |
 | `world skill` | Print the built-in agent skill prompt |
 
 All commands accept `--json` for structured output.
@@ -124,6 +129,24 @@ Each step expects a unique match in the top-level document. Click and fill
 wait up to two seconds for page focus and readiness, never replaying input.
 Ambiguous selectors fail rather than choosing the first match. There is no desktop input fallback.
 Keep visual settling enabled if you need a screenshot of the result.
+
+## Unified `~/.world/` & Malleable `config.js`
+
+All World state, Spaces, mods, and configuration live under `~/.world/` (override with `WORLD_HOME`):
+
+- `~/.world/config.js` — programmable user config (themes, keybinds, custom `⌘K` commands) via `require("@world/config")`
+- `~/.world/apps/` — malleable native Spaces (Rune GPU UI + `@world/api` JS runtime)
+- `~/.world/mods/` — reversible browser & OS-event mods
+- `~/.world/settings.json` — appearance, color theme, Tailscale & sidebar state
+- `~/.world/browser-extension/` — unpacked Chrome/Chromium extension (`world export-extension`)
+
+## World.app (Native GPU Desktop Host)
+
+`world-app/` is a native pure-Rust GPU desktop app built on [Rune](https://github.com/anomalyco/rune) featuring:
+- **Malleable Spaces** with live reload, multi-window pop-outs (`⌘⇧O`), collapsible sidebar (`⌘\`), and full light/dark theming
+- **Command Palette (`⌘K` / global `⌘⇧K` & `⌘⇧\`)** with instant Space switching, direct agent dispatch, and custom commands from `~/.world/config.js`
+- **Live OS-Wide Inspector (`⌥⇧+Hover` → Click)** to target any UI element on screen and send structured AX + screenshot context to an agent
+- **Built-in Settings (`⌘,`)** for World Server, Tailscale, VS Code-style Color Themes, and `~/.world/config.js` scripting
 
 ## Agent Integrations
 

@@ -1,7 +1,8 @@
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+#[allow(dead_code)]
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum InspectEvent {
     /// User is holding ⌥⇧ and hovering over an element — highlight its bounding box.

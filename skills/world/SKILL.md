@@ -3,7 +3,7 @@ name: world
 description: Control and customize local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), file read/write/transfer (write, read, push, pull), clipboard, accessibility tree & hit-testing (ax on macOS & Linux AT-SPI2), batched GUI automation (status, windows, see, open, focus, run), live OS events, browser API captures & authenticated browser_fetch, human approval gates, malleable Spaces (~/.world/apps/), and World.app scripting (~/.world/config.js).
 ---
 
-# World — Native Computer Control & Malleable OS Surface (v0.6.0)
+# World — Native Computer Control & Malleable OS Surface (v0.3.0)
 
 World gives you the whole computer — shell, filesystem, clipboard, accessibility tree, batched GUI, browser session fetch, live OS events, human-in-the-loop approvals, and malleable native Spaces — under one unified home directory: **`~/.world/`** (override with `WORLD_HOME`).
 

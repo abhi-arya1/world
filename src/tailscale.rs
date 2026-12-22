@@ -605,7 +605,7 @@ async fn wire_managed_node_serve(
     let sock_arg = format!("--socket={}", ts_sock.display());
     let http_flag = format!("--http={port}");
 
-    // 1. Standard HTTPS on :443 (just like https://rex-abhia.taildd57cd.ts.net)
+    // 1. Standard HTTPS on :443 (e.g. https://world-my-mac.tailnet.ts.net)
     let https_ok = Command::new(tailscale_cli)
         .arg(&sock_arg)
         .args(["serve", "--bg", "--yes", "--https=443", &target])
@@ -720,6 +720,13 @@ pub async fn start_managed_node(
     if let Some(helper) = find_tsnet_helper_bin() {
         let node_dir = state_dir.join("tsnet-node");
         crate::config::ensure_private_dir(&node_dir)?;
+        // Clean up any stale world-tsnet helper holding this state dir before spawning a fresh one
+        let _ = std::process::Command::new("pkill")
+            .args(["-f", "world-tsnet"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
         let status_file = node_dir.join("status.json");
         let _ = std::fs::remove_file(&status_file);
         let log_path = node_dir.join("world-tsnet.log");
@@ -747,8 +754,9 @@ pub async fn start_managed_node(
             .spawn()
             .with_context(|| format!("failed to launch {}", helper.display()))?;
 
-        // Wait up to 8s for either Running state or an interactive auth_url
-        let deadline = Instant::now() + Duration::from_secs(8);
+        // Fast non-blocking check (300ms): let the local bridge bind immediately while
+        // complete_managed_node_login watches status.json in the background.
+        let deadline = Instant::now() + Duration::from_millis(300);
         let mut identity = None;
         let mut auth_url = None;
         let mut serve_url = None;
@@ -765,7 +773,7 @@ pub async fn start_managed_node(
                     break;
                 }
             }
-            tokio::time::sleep(Duration::from_millis(120)).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
 
         return Ok(ManagedNode {

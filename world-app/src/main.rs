@@ -27,6 +27,13 @@ use settings::{AppSettings, AppearanceMode};
 use settings_view::{SettingsSection, settings_view};
 use rune_psychoscript::{Data, LogLevel, Script, ScriptOptions, Sources, Val};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum DaemonTransition {
+    Starting,
+    Stopping,
+    SwitchingTailscale,
+}
+
 struct PopoutSlot {
     app_id: String,
     title: String,
@@ -35,6 +42,8 @@ struct PopoutSlot {
 
 struct HostState {
     snap: DaemonSnapshot,
+    daemon_transition: Option<(DaemonTransition, std::time::Instant)>,
+    tailscale_info_open: bool,
     perms: inspector::PermissionsStatus,
     perms_dismissed: bool,
     settings: AppSettings,
@@ -255,8 +264,15 @@ impl HostState {
         let user_overlay = user_config::load_user_script();
         let mut settings = AppSettings::load();
         user_config::apply_overlay(&mut settings, &user_overlay);
+        let initial_transition = if !snap.online {
+            Some((DaemonTransition::Starting, std::time::Instant::now()))
+        } else {
+            None
+        };
         let mut s = Self {
             snap,
+            daemon_transition: initial_transition,
+            tailscale_info_open: false,
             perms,
             perms_dismissed: false,
             settings,
@@ -1948,6 +1964,19 @@ fn main() {
                 let apps_for_pal = snap.apps.clone();
 
                 poll_host.update(move |h, _| {
+                    if let Some((kind, since)) = h.daemon_transition {
+                        let elapsed = since.elapsed().as_secs_f32();
+                        let done = match kind {
+                            DaemonTransition::Starting => snap.online || elapsed > 12.0,
+                            DaemonTransition::Stopping => !snap.online || elapsed > 6.0,
+                            DaemonTransition::SwitchingTailscale => {
+                                (snap.online && elapsed > 0.8) || elapsed > 12.0
+                            }
+                        };
+                        if done {
+                            h.daemon_transition = None;
+                        }
+                    }
                     h.snap = snap;
                     h.perms = perms;
                 });

@@ -91,9 +91,10 @@ impl DaemonSupervisor {
                 let _ = c.wait();
             }
         }
-        // Also stop any detached daemon listening on the local bridge
+        // Also stop any detached daemon & bundled world-tsnet helper
         let _ = Command::new("pkill").args(["-f", "world server run"]).status();
-        std::thread::sleep(Duration::from_millis(150));
+        let _ = Command::new("pkill").args(["-f", "world-tsnet"]).status();
+        std::thread::sleep(Duration::from_millis(180));
     }
 
     fn spawn_child(&self, tailscale: bool) {

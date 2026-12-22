@@ -37,6 +37,7 @@ pub struct UserScriptOverlay {
     pub theme: Option<ThemePreset>,
     pub keybinds: KeybindOverrides,
     pub commands: Vec<CustomCommand>,
+    #[allow(dead_code)]
     pub loaded_from: Option<PathBuf>,
     pub error: Option<String>,
 }

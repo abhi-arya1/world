@@ -24,6 +24,8 @@ jobs:
         run: cargo test --locked
       - name: macOS arm64 compile check
         run: cargo check --locked --target aarch64-apple-darwin
+      - name: World.app (Rune GPU host) compile check
+        run: cargo check --manifest-path world-app/Cargo.toml
 
   linux-e2e-sla:
     name: Linux Xvfb + Chrome CDP E2E & p95 SLAs

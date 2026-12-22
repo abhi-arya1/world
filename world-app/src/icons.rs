@@ -89,6 +89,7 @@ pub static CHECK: Icon = Icon {
 };
 
 /// Right chevron for interactive list/permission rows.
+#[allow(dead_code)]
 pub static CHEVRON_RIGHT: Icon = Icon {
     name: "world-chevron-right",
     view: 24.0,

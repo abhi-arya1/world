@@ -89,6 +89,9 @@ jobs:
           cp "target/${{ matrix.target }}/release/world" "dist/${NAME}/world"
           cp LICENSE README.md "dist/${NAME}/"
           chmod 755 "dist/${NAME}/world"
+          if [ -d browser-extension ]; then
+            zip -rq "world-${TAG}-browser-extension.zip" browser-extension || true
+          fi
           tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
           cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
           shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
@@ -99,6 +102,7 @@ jobs:
           path: |
             world-*.tar.gz
             world-*.tar.gz.sha256
+            world-*-browser-extension.zip
 
   publish:
     name: Publish GitHub Release
@@ -125,10 +129,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          ASSETS=(artifacts/*.tar.gz artifacts/SHA256SUMS.txt)
+          if ls artifacts/*.zip >/dev/null 2>&1; then ASSETS+=(artifacts/*.zip); fi
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" artifacts/*.tar.gz artifacts/SHA256SUMS.txt --clobber
+            gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "${ASSETS[@]}" --clobber
           else
-            gh release create "$TAG" -R "$GITHUB_REPOSITORY" artifacts/*.tar.gz artifacts/SHA256SUMS.txt \
+            gh release create "$TAG" -R "$GITHUB_REPOSITORY" "${ASSETS[@]}" \
               --title "world $TAG" \
               --generate-notes
           fi
