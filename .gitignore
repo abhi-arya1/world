@@ -2,3 +2,4 @@
 *.tar.gz
 *.o
 *.a
+world-app/target/

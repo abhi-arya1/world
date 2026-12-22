@@ -1,0 +1,15 @@
+[package]
+name = "world-app"
+version = "0.6.0"
+edition = "2024"
+description = "Native cross-platform World desktop host built on Rune"
+
+[[bin]]
+name = "World"
+path = "src/main.rs"
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "107fc17f9c30a9c16755b0625291b43628a47ee0", default-features = true }
+rune-psychoscript = { git = "https://github.com/anomalyco/rune", rev = "107fc17f9c30a9c16755b0625291b43628a47ee0", features = ["watch"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
