@@ -10,9 +10,8 @@ use std::time::Duration;
 
 use daemon::{ApprovalItem, DaemonSnapshot, DaemonSupervisor, WorldAppEntry};
 use design::{
-    Palette, calm_transition, centered_stage, floating_panel, floating_panel_auto, keycap_icon,
-    keycap_text, orbital_mark, primary_button, quiet_button, rad, raised_panel, send_orb, ty,
-    ui_icon,
+    Palette, calm_transition, centered_stage, floating_panel, floating_panel_auto, orbital_mark,
+    primary_button, quiet_button, rad, raised_panel, send_orb, shortcut_badge, ty, ui_icon,
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Color, Cx, DisplayTarget, El, Key, KeyEvent, OverlayHandle,
@@ -24,6 +23,7 @@ use rune_psychoscript::{Data, LogLevel, Script, ScriptOptions, Sources, Val};
 struct HostState {
     snap: DaemonSnapshot,
     perms: inspector::PermissionsStatus,
+    perms_dismissed: bool,
     active_app: Option<String>,
     script: Option<Script>,
     script_dir: Option<PathBuf>,
@@ -184,6 +184,7 @@ impl HostState {
         let mut s = Self {
             snap,
             perms,
+            perms_dismissed: false,
             active_app: None,
             script: None,
             script_dir: None,
@@ -274,33 +275,44 @@ fn filtered_apps<'a>(apps: &'a [WorldAppEntry], query: &str) -> Vec<&'a WorldApp
 }
 
 /// Calm, single-purpose permissions onboarding (Rams / Ive / Rex).
-/// Zero counters, zero "Check again" buttons, zero status slop.
-/// Shows only the single missing permission; dissolves straight into World once granted.
+/// Seamless single-surface window (no mismatched titlebar seam), subtle listening hint,
+/// and a quiet escape hatch so you're never locked out of World.
 fn setup_view(s: &HostState, p: Palette) -> El {
     let need_ax = !s.perms.accessibility;
     let (headline, subtitle, cta) = if need_ax {
         (
             "Enable Accessibility",
-            "Allow World to see and act across your Mac.",
+            "Needed for global inspect and acting across your Mac.",
             "Open Accessibility Settings",
         )
     } else {
         (
             "Enable Screen Recording",
-            "Allow World to see the window you are working in.",
+            "Needed so World can see the window you are working in.",
             "Open Screen Recording Settings",
         )
     };
 
-    centered_stage(p, "setup-stage")
+    col()
+        .key("setup-stage")
+        .w_full()
+        .h_full()
+        .center()
+        .pb(28.0)
         .transition(calm_transition())
         .child(
             col()
-                .key("setup-column")
-                .w(340.0)
+                .key("setup-card")
+                .w(380.0)
+                .px(32.0)
+                .py(34.0)
                 .center()
                 .gap(20.0)
-                .child(orbital_mark(56.0, p.dark))
+                .radius(rad::FRAME)
+                .continuous_corners()
+                .fill(p.surface)
+                .border_gradient(0.5, p.rim_top, p.rim_bottom)
+                .child(orbital_mark(54.0, p.dark))
                 .child(
                     col()
                         .center()
@@ -309,20 +321,49 @@ fn setup_view(s: &HostState, p: Palette) -> El {
                         .child(text(subtitle).font(ty::BODY).color(p.ink_secondary)),
                 )
                 .child(
-                    el().pt(4.0).child(primary_button(
-                        p,
-                        "setup-cta",
-                        cta,
-                        move |s: &mut HostState, _tx: &mut Tx| {
-                            if need_ax {
-                                inspector::open_accessibility_settings();
-                            } else {
-                                inspector::request_screen_recording_prompt();
-                                inspector::open_screen_recording_settings();
-                            }
-                            s.perms = inspector::check_permissions();
-                        },
-                    )),
+                    col()
+                        .center()
+                        .gap(10.0)
+                        .pt(4.0)
+                        .child(primary_button(
+                            p,
+                            "setup-cta",
+                            cta,
+                            move |s: &mut HostState, _tx: &mut Tx| {
+                                if need_ax {
+                                    inspector::open_accessibility_settings();
+                                } else {
+                                    inspector::request_screen_recording_prompt();
+                                    inspector::open_screen_recording_settings();
+                                }
+                                s.perms = inspector::check_permissions();
+                            },
+                        ))
+                        .child(
+                            text("Toggle World on in Settings — continues automatically")
+                                .font(ty::LABEL)
+                                .color(p.ink_tertiary),
+                        ),
+                )
+                .child(
+                    row()
+                        .key("setup-skip")
+                        .role("button")
+                        .label("Continue without permission")
+                        .px(10.0)
+                        .py(4.0)
+                        .radius(rad::ROW)
+                        .continuous_corners()
+                        .hover(p.hover)
+                        .press(p.press)
+                        .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                            s.perms_dismissed = true;
+                        })
+                        .child(
+                            text("Not now")
+                                .font(ty::LABEL)
+                                .color(p.ink_tertiary),
+                        ),
                 ),
         )
 }
@@ -376,13 +417,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .child(ui_icon(&icons::SEARCH, p.ink_tertiary))
             .child(text("Ask or jump…").font(ty::LABEL).color(p.ink_tertiary))
             .child(el().grow(1.0))
-            .child(
-                row()
-                    .gap(3.0)
-                    .center_y()
-                    .child(keycap_icon(p, &icons::COMMAND))
-                    .child(keycap_text(p, "K")),
-            ),
+            .child(shortcut_badge(p, &[&icons::COMMAND], Some("K"))),
     );
 
     // Home nav row
@@ -476,14 +511,11 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .child(ui_icon(&icons::INSPECT, p.ink_tertiary))
             .child(text("Inspect").font(ty::LABEL).color(p.ink_tertiary))
             .child(el().grow(1.0))
-            .child(
-                row()
-                    .gap(3.0)
-                    .center_y()
-                    .child(keycap_icon(p, &icons::OPTION))
-                    .child(keycap_icon(p, &icons::SHIFT))
-                    .child(keycap_text(p, "Click")),
-            ),
+            .child(shortcut_badge(
+                p,
+                &[&icons::OPTION, &icons::SHIFT],
+                Some("Click"),
+            )),
     );
 
     rail
@@ -495,12 +527,12 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
     cx.focus_ring(0.0, 0.0, Color::TRANSPARENT);
     let p = Palette::of(cx.system_dark());
 
-    if !s.perms.all_granted() {
+    if !s.perms.all_granted() && !s.perms_dismissed {
         return col()
             .key("setup-shell")
             .w_full()
             .h_full()
-            .fill(p.bg_deep)
+            .fill(p.canvas)
             .child(el().w_full().h(TITLEBAR_H).window_drag())
             .child(el().w_full().grow(1.0).child(setup_view(s, p)));
     }
@@ -752,7 +784,7 @@ fn palette_view(s: &PaletteState, cx: &mut Cx<PaletteState>) -> El {
                     ))
                     .child(text(title).font(ty::CONTROL).color(p.ink))
                     .child(el().grow(1.0))
-                    .child(keycap_icon(p, &icons::RETURN_KEY)),
+                    .child(shortcut_badge(p, &[&icons::RETURN_KEY], None)),
             );
         }
         content = content.child(rows);

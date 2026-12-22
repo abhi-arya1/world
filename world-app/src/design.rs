@@ -207,31 +207,31 @@ pub fn raised_panel(p: Palette, key: &'static str, content: El) -> El {
         .child(content)
 }
 
-fn keycap_shell(p: Palette, content: El) -> El {
-    row()
+/// Unified keyboard shortcut badge — combines modifier icons and key label
+/// inside a single continuous capsule instead of fragmented separate boxes.
+pub fn shortcut_badge(p: Palette, icons_list: &[&'static Icon], label: Option<&'static str>) -> El {
+    let mut r = row()
         .h(20.0)
         .min_w(20.0)
-        .px(5.0)
+        .px(6.0)
+        .gap(3.0)
         .center()
         .radius(rad::KEYCAP)
         .continuous_corners()
         .fill(if p.dark {
-            Color::WHITE.alpha(0.065)
+            Color::WHITE.alpha(0.06)
         } else {
-            Color::BLACK.alpha(0.05)
+            Color::BLACK.alpha(0.045)
         })
-        .border(0.5, p.hairline_strong)
-        .child(content)
-}
+        .border(0.5, p.hairline_strong);
 
-/// Tactile miniature text keycap (e.g. "K", "Click").
-pub fn keycap_text(p: Palette, label: &'static str) -> El {
-    keycap_shell(p, text(label).font(ty::MONO).color(p.ink_secondary))
-}
-
-/// Tactile miniature vector-icon keycap (uniform 11px optical glyph).
-pub fn keycap_icon(p: Palette, ic: &'static Icon) -> El {
-    keycap_shell(p, icon(ic, 11.0).color(p.ink_secondary))
+    for ic in icons_list {
+        r = r.child(icon(*ic, 10.5).color(p.ink_secondary));
+    }
+    if let Some(txt) = label {
+        r = r.child(text(txt).font(ty::MONO).color(p.ink_secondary));
+    }
+    r
 }
 
 /// Standardized 15px UI icon helper.
