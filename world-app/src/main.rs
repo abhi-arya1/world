@@ -1,4 +1,5 @@
 mod daemon;
+mod inspector;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -604,6 +605,253 @@ fn approval_overlay_view(s: &ApprovalOverlayState, cx: &mut Cx<ApprovalOverlaySt
         )
 }
 
+struct InspectRingState {
+    visible: bool,
+}
+
+fn inspect_ring_view(s: &InspectRingState, _cx: &mut Cx<InspectRingState>) -> El {
+    if !s.visible {
+        return el().size(1.0, 1.0);
+    }
+    let accent = Color { r: 0.22, g: 0.54, b: 1.0, a: 1.0 };
+    el()
+        .key("inspect-ring")
+        .w_full()
+        .h_full()
+        .radius(6.0)
+        .fill(accent.alpha(0.08))
+        .border(2.0, accent.alpha(0.92))
+}
+
+struct InspectHudState {
+    target: inspector::InspectTarget,
+    prompt: TextEdit,
+    sending: bool,
+    status: Option<String>,
+    me: AppHandle<InspectHudState>,
+    ring: OverlayHandle<InspectRingState>,
+}
+
+fn submit_inspect_ask(s: &mut InspectHudState, tx: &mut Tx) {
+    let prompt_text = s.prompt.text.trim().to_string();
+    if prompt_text.is_empty() || s.sending {
+        return;
+    }
+    s.sending = true;
+    s.status = Some("Sending to agent…".to_string());
+    let target = s.target.clone();
+    let me = s.me.clone();
+    let ring = s.ring.clone();
+    std::thread::spawn(move || {
+        let body = serde_json::json!({
+            "app": "os-inspector",
+            "prompt": prompt_text,
+            "context": target.to_context_json(),
+        })
+        .to_string();
+        let ok = daemon::http_post_json("/ask", &body).is_some();
+        me.update(move |st, tx| {
+            st.sending = false;
+            if ok {
+                st.prompt.clear();
+                st.status = None;
+                ring.hide();
+                tx.close_window();
+            } else {
+                st.status = Some("Daemon unreachable".to_string());
+            }
+        });
+    });
+    let _ = tx;
+}
+
+fn inspect_hud_view(s: &InspectHudState, cx: &mut Cx<InspectHudState>) -> El {
+    let dark = cx.system_dark();
+    let t = tok::theme(dark);
+    let accent = Color { r: 0.22, g: 0.54, b: 1.0, a: 1.0 };
+
+    let title = s.target.display_title();
+    let subtitle = s.target.subtitle();
+
+    let mut card = col()
+        .key("inspect-hud-card")
+        .w_full()
+        .h_full()
+        .fill(t.bg)
+        .radius(14.0)
+        .border(1.0, t.card_border)
+        .px(14.0)
+        .py(12.0)
+        .gap(8.0);
+
+    // Header row: badge + app/role + dismiss
+    card = card.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(
+                row()
+                    .h(20.0)
+                    .px(7.0)
+                    .center()
+                    .radius(5.0)
+                    .fill(accent.alpha(0.16))
+                    .border(1.0, accent.alpha(0.4))
+                    .child(text("⌥⇧Click").font(type_::LABEL).color(accent)),
+            )
+            .child(
+                text(subtitle)
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                row()
+                    .key("inspect-close")
+                    .role("button")
+                    .label("Close")
+                    .h(22.0)
+                    .px(7.0)
+                    .center()
+                    .radius(6.0)
+                    .fill(t.card)
+                    .on_press(|s: &mut InspectHudState, tx: &mut Tx| {
+                        s.ring.hide();
+                        tx.close_window();
+                    })
+                    .child(text("Esc").font(type_::LABEL).color(t.text_secondary)),
+            ),
+    );
+
+    // Element title
+    card = card.child(text(title).font(type_::BODY).color(t.text));
+
+    // Prompt input
+    card = card.child(
+        row()
+            .w_full()
+            .h(36.0)
+            .px(10.0)
+            .radius(8.0)
+            .fill(t.card)
+            .border(1.0, t.card_border)
+            .center_y()
+            .child(
+                text_input(&s.prompt, type_::BODY.lh(24.0))
+                    .key("inspect-prompt-input")
+                    .label("Ask your agent about this element")
+                    .single_line()
+                    .grow(1.0)
+                    .color(t.text)
+                    .placeholder("Ask your agent about this…", t.text_secondary)
+                    .on_edit(|s: &mut InspectHudState| &mut s.prompt)
+                    .on_input_key(|s: &mut InspectHudState, ev: &KeyEvent, tx: &mut Tx| {
+                        if ev.key == Key::Escape {
+                            s.ring.hide();
+                            tx.close_window();
+                            return true;
+                        }
+                        false
+                    })
+                    .on_submit(|s: &mut InspectHudState, tx: &mut Tx| {
+                        submit_inspect_ask(s, tx);
+                    }),
+            ),
+    );
+
+    // Footer: status / crop indicator + Send button
+    let crop_label = if let Some(st) = &s.status {
+        st.clone()
+    } else if s.target.crop_path.is_some() {
+        "Crop captured · ↵ Send".to_string()
+    } else {
+        "↵ Send to agent".to_string()
+    };
+
+    card = card.child(
+        row()
+            .w_full()
+            .center_y()
+            .gap(8.0)
+            .child(
+                text(crop_label)
+                    .font(type_::LABEL)
+                    .color(t.text_secondary)
+                    .grow(1.0),
+            )
+            .child(
+                row()
+                    .key("inspect-send")
+                    .role("button")
+                    .label("Send")
+                    .h(28.0)
+                    .px(12.0)
+                    .center()
+                    .radius(7.0)
+                    .fill(accent.alpha(0.2))
+                    .border(1.0, accent.alpha(0.5))
+                    .on_press(|s: &mut InspectHudState, tx: &mut Tx| {
+                        submit_inspect_ask(s, tx);
+                    })
+                    .child(
+                        text(if s.sending { "Sending…" } else { "Send" })
+                            .font(type_::LABEL)
+                            .color(accent),
+                    ),
+            ),
+    );
+
+    card
+}
+
+fn clamp_hud_rect(
+    target: &inspector::InspectTarget,
+    displays: &[rune::Display],
+) -> (f32, f32, f32, f32) {
+    let hud_w = 380.0_f32;
+    let hud_h = 166.0_f32;
+    let pad = 14.0_f32;
+
+    let (el_x, el_y, el_w, el_h) = target
+        .frame
+        .unwrap_or((target.click_x - 20.0, target.click_y - 20.0, 40.0, 40.0));
+
+    // Find display containing the click (fallback to primary or 1440x900)
+    let (dx, dy, dw, dh) = displays
+        .iter()
+        .find(|d| {
+            let (px, py) = (d.position.0 as f32, d.position.1 as f32);
+            let (sw, sh) = (d.size.0 as f32, d.size.1 as f32);
+            target.click_x >= px
+                && target.click_x <= px + sw
+                && target.click_y >= py
+                && target.click_y <= py + sh
+        })
+        .or_else(|| displays.first())
+        .map(|d| (d.position.0 as f32, d.position.1 as f32, d.size.0 as f32, d.size.1 as f32))
+        .unwrap_or((0.0, 0.0, 1440.0, 900.0));
+
+    // Prefer placing beside the element (right, then left, then below, then above) so it never overlaps
+    let x = if el_x + el_w + pad + hud_w <= dx + dw - pad {
+        el_x + el_w + pad
+    } else if el_x - pad - hud_w >= dx + pad {
+        el_x - pad - hud_w
+    } else {
+        (el_x + (el_w - hud_w) * 0.5).clamp(dx + pad, (dx + dw - hud_w - pad).max(dx + pad))
+    };
+
+    let y = if el_x + el_w + pad + hud_w <= dx + dw - pad || el_x - pad - hud_w >= dx + pad {
+        el_y.clamp(dy + pad + 28.0, (dy + dh - hud_h - pad).max(dy + pad))
+    } else if el_y + el_h + pad + hud_h <= dy + dh - pad {
+        el_y + el_h + pad
+    } else {
+        (el_y - pad - hud_h).max(dy + pad + 28.0)
+    };
+
+    (x, y, hud_w, hud_h)
+}
+
 fn open_url_detached(url: &str) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(url).spawn();
@@ -613,28 +861,63 @@ fn open_url_detached(url: &str) {
 
 fn tray_icon() -> TrayIcon {
     const SIZE: u32 = 44;
-    let center = (SIZE as f32 - 1.0) * 0.5;
+    let c = (SIZE as f32 - 1.0) * 0.5;
+    let ang = -26.0_f32.to_radians();
+    let (ca, sa) = (ang.cos(), ang.sin());
+    let (ra, rb) = (17.5_f32, 6.4_f32);
+    let sat_a = 28.0_f32.to_radians();
+    let (sxl, syl) = (ra * sat_a.cos(), rb * sat_a.sin());
+    let sx = c + sxl * ca + syl * sa;
+    let sy = c - sxl * sa + syl * ca;
+
     let mut pixels = vec![0u8; (SIZE * SIZE * 4) as usize];
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let dx = x as f32 - center;
-            let dy = y as f32 - center;
+            let dx = x as f32 - c;
+            let dy = y as f32 - c;
             let dist = (dx * dx + dy * dy).sqrt();
-            let outer = (1.6 - (dist - 14.0).abs()).clamp(0.0, 1.0);
-            let inner = (1.2 - (dist - 7.5).abs()).clamp(0.0, 1.0) * 0.7;
-            let dot = (3.2 - dist).clamp(0.0, 1.0);
-            let alpha = (outer.max(inner).max(dot) * 255.0).round() as u8;
+            // Crisp solid planet core
+            let orb = (8.6 - dist).clamp(0.0, 1.0);
+            // Tilted orbital ring
+            let rx = dx * ca - dy * sa;
+            let ry = dx * sa + dy * ca;
+            let ex = rx / ra;
+            let ey = ry / rb;
+            let ed = (ex * ex + ey * ey).sqrt();
+            let grad = ((ex / ra).powi(2) + (ey / rb).powi(2)).sqrt() + 1e-6;
+            let d_ring = (ed - 1.0).abs() / grad;
+            let mut ring = (1.65 - d_ring).clamp(0.0, 1.0);
+            // Subtle gap where front ring crosses the orb silhouette for crisp legibility at 18pt
+            if ry >= 0.0 && dist < 10.6 && ring > 0.0 {
+                // Keep front ring bright; carve tiny halo behind it
+            }
+            let orb_carved = if ry >= 0.0 && d_ring < 2.8 { 0.0 } else { orb };
+            // Back ring hidden behind orb
+            if ry < 0.0 && dist < 9.5 {
+                ring = 0.0;
+            }
+            // Satellite dot
+            let sd = ((x as f32 - sx).powi(2) + (y as f32 - sy).powi(2)).sqrt();
+            let sat = (2.6 - sd).clamp(0.0, 1.0);
+
+            let alpha = (orb_carved.max(ring).max(sat) * 255.0).round() as u8;
             let idx = ((y * SIZE + x) * 4) as usize;
-            pixels[idx..idx + 4].copy_from_slice(&[240, 240, 240, alpha]);
+            pixels[idx..idx + 4].copy_from_slice(&[245, 245, 245, alpha]);
         }
     }
     TrayIcon::rgba(SIZE, SIZE, pixels).template(true)
 }
 
-fn build_tray_menu(apps: &[WorldAppEntry]) -> Vec<TrayItem> {
+fn build_tray_menu(apps: &[WorldAppEntry], inspector_on: bool) -> Vec<TrayItem> {
+    let insp_label = if inspector_on {
+        "OS Inspector (⌥⇧Click): On"
+    } else {
+        "OS Inspector (⌥⇧Click): Off"
+    };
     let mut items = vec![
         TrayItem::action("open", "Open World"),
         TrayItem::action("palette", "Command Palette (⌘K)"),
+        TrayItem::action("toggle_inspector", insp_label),
         TrayItem::Separator,
     ];
     for app in apps.iter().take(8) {
@@ -676,7 +959,8 @@ fn main() {
 
     let tray_slot: Arc<Mutex<Option<Tray>>> = Arc::new(Mutex::new(None));
 
-    rune::run_windows(move |_displays| {
+    rune::run_windows(move |displays| {
+        let displays_snapshot = displays.to_vec();
         let host_spec = AppSpec::<HostState> {
             setup: Some(|s, w| {
                 s.waker = Some(w.clone());
@@ -710,6 +994,48 @@ fn main() {
                 host: host_handle.clone(),
             },
         );
+
+        let inspect_ring: OverlayHandle<InspectRingState> = host_app.overlay(
+            OverlaySpec::new("world-inspect-ring", (120.0, 40.0), inspect_ring_view)
+                .interactive(false),
+            InspectRingState { visible: false },
+        );
+
+        let inspect_spec = AppSpec::new(
+            "World Inspector",
+            (380.0, 166.0),
+            || unreachable!(),
+            inspect_hud_view,
+        );
+        let inspect_app = App::new(inspect_spec).windowless();
+        let inspect_handle = inspect_app.handle();
+        let me_for_insp = inspect_handle.clone();
+        let ring_for_insp = inspect_ring.clone();
+
+        let inspect_app = inspect_app
+            .init(move || {
+                let mut prompt = TextEdit::new("");
+                prompt.focused = true;
+                InspectHudState {
+                    target: inspector::InspectTarget {
+                        app_name: "Chrome".to_string(),
+                        role: "AXButton".to_string(),
+                        title: "Inspect any element with ⌥⇧Click".to_string(),
+                        ..Default::default()
+                    },
+                    prompt,
+                    sending: false,
+                    status: None,
+                    me: me_for_insp.clone(),
+                    ring: ring_for_insp.clone(),
+                }
+            })
+            .on_focus(|s, focused, tx| {
+                if !focused {
+                    s.ring.hide();
+                    tx.close_window();
+                }
+            });
 
         let palette_spec = AppSpec::new(
             "World Palette",
@@ -762,9 +1088,47 @@ fn main() {
         });
 
         if !headless {
+            let insp_hud = inspect_handle.clone();
+            let insp_ring = inspect_ring.clone();
+            let insp_displays = displays_snapshot.clone();
+            let global_inspector = Arc::new(inspector::GlobalInspector::start(move |target| {
+                let (hx, hy, hw, hh) = clamp_hud_rect(&target, &insp_displays);
+                if let Some((fx, fy, fw, fh)) = target.frame {
+                    if fw >= 4.0 && fh >= 4.0 {
+                        insp_ring.set_display(DisplayTarget::Primary);
+                        insp_ring.set_placement(Some(OverlayPlacement::Rect {
+                            x: fx - 2.0,
+                            y: fy - 2.0,
+                            width: fw + 4.0,
+                            height: fh + 4.0,
+                        }));
+                        insp_ring.update(|r, _| r.visible = true);
+                        insp_ring.show();
+                    }
+                }
+                insp_hud.place(
+                    DisplayTarget::Primary,
+                    OverlayPlacement::Rect {
+                        x: hx,
+                        y: hy,
+                        width: hw,
+                        height: hh,
+                    },
+                );
+                insp_hud.update(move |st, _| {
+                    st.target = target;
+                    st.prompt.clear();
+                    st.prompt.focused = true;
+                    st.sending = false;
+                    st.status = None;
+                });
+                insp_hud.open();
+            }));
+
             let poll_host = host_handle.clone();
             let poll_overlay = approval_overlay.clone();
             let poll_tray = tray_slot.clone();
+            let poll_insp = global_inspector.clone();
             let overlay_shown = Arc::new(AtomicBool::new(false));
             std::thread::spawn(move || loop {
                 let snap = daemon::fetch_snapshot();
@@ -789,7 +1153,7 @@ fn main() {
 
                 if let Ok(guard) = poll_tray.lock() {
                     if let Some(tray) = guard.as_ref() {
-                        tray.set_menu(build_tray_menu(&apps_for_tray));
+                        tray.set_menu(build_tray_menu(&apps_for_tray, poll_insp.is_enabled()));
                     }
                 }
 
@@ -799,9 +1163,11 @@ fn main() {
             let tray_host = host_handle.clone();
             let tray_pal = palette_handle.clone();
             let tray_sup = supervisor.clone();
+            let tray_insp = global_inspector.clone();
+            let tray_slot_cb = tray_slot.clone();
             let spec = TraySpec::new("dev.world.app", "World", tray_icon())
                 .tooltip("World")
-                .menu(build_tray_menu(&[]));
+                .menu(build_tray_menu(&[], true));
             match Tray::new(spec, move |event| match event {
                 TrayEvent::Activate { token } => {
                     if let Some(token) = token {
@@ -813,6 +1179,15 @@ fn main() {
                 TrayEvent::Menu(id) => match id.as_str() {
                     "open" => tray_host.open(),
                     "palette" => tray_pal.open(),
+                    "toggle_inspector" => {
+                        let on = tray_insp.toggle();
+                        if let Ok(guard) = tray_slot_cb.lock() {
+                            if let Some(tray) = guard.as_ref() {
+                                let apps = daemon::fetch_snapshot().apps;
+                                tray.set_menu(build_tray_menu(&apps, on));
+                            }
+                        }
+                    }
                     "restart" => {
                         if let Some(sup) = &tray_sup {
                             let sup = sup.clone();
@@ -849,10 +1224,24 @@ fn main() {
                 .min_size((420.0, 180.0))
         };
 
+        let inspect_options = if cfg!(target_os = "macos") {
+            WindowOptions::launcher_panel()
+        } else {
+            WindowOptions::default()
+                .visible(false)
+                .borderless(true)
+                .transparent(true)
+                .resizable(false)
+                .min_size((360.0, 150.0))
+        };
+
         let windows: Vec<rune::AnyWindowSpec> = vec![
             WindowSpec::from_app("world", host_app).into(),
             WindowSpec::from_app("palette", palette_app)
                 .options(palette_options)
+                .into(),
+            WindowSpec::from_app("inspector", inspect_app)
+                .options(inspect_options)
                 .into(),
         ];
         windows

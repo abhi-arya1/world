@@ -1,0 +1,486 @@
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+#[derive(Clone, Debug, Default)]
+pub struct InspectTarget {
+    pub app_name: String,
+    pub bundle_id: String,
+    pub pid: i32,
+    pub role: String,
+    pub subrole: String,
+    pub title: String,
+    pub description: String,
+    pub value: String,
+    pub click_x: f32,
+    pub click_y: f32,
+    /// Bounding rect in global top-left screen points: (x, y, w, h)
+    pub frame: Option<(f32, f32, f32, f32)>,
+    pub crop_path: Option<String>,
+}
+
+impl InspectTarget {
+    pub fn display_title(&self) -> String {
+        for cand in [&self.title, &self.description, &self.value] {
+            let trimmed = cand.trim();
+            if !trimmed.is_empty() {
+                return truncate_chars(trimmed, 72);
+            }
+        }
+        if !self.role.is_empty() {
+            return self.role.trim_start_matches("AX").to_string();
+        }
+        "Element".to_string()
+    }
+
+    pub fn subtitle(&self) -> String {
+        let role = self.role.trim_start_matches("AX");
+        if self.app_name.is_empty() {
+            role.to_string()
+        } else if role.is_empty() {
+            self.app_name.clone()
+        } else {
+            format!("{} · {}", self.app_name, role)
+        }
+    }
+
+    pub fn to_context_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "os_inspect_element",
+            "app": self.app_name,
+            "bundle_id": self.bundle_id,
+            "pid": self.pid,
+            "role": self.role,
+            "subrole": self.subrole,
+            "title": self.title,
+            "description": self.description,
+            "value": self.value,
+            "click": { "x": self.click_x, "y": self.click_y },
+            "frame": self.frame.map(|(x, y, w, h)| serde_json::json!({
+                "x": x, "y": y, "w": w, "h": h
+            })),
+            "crop_path": self.crop_path,
+        })
+    }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    let mut out: String = s.chars().take(max).collect();
+    if s.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+#[allow(dead_code)]
+pub fn capture_screen_crop(x: f32, y: f32, frame: Option<(f32, f32, f32, f32)>) -> Option<String> {
+    let (rx, ry, rw, rh) = if let Some((fx, fy, fw, fh)) = frame {
+        if fw >= 8.0 && fh >= 8.0 && fw <= 2400.0 && fh <= 1600.0 {
+            let pad = 28.0_f32;
+            (
+                (fx - pad).max(0.0),
+                (fy - pad).max(0.0),
+                (fw + pad * 2.0).min(1600.0),
+                (fh + pad * 2.0).min(1200.0),
+            )
+        } else {
+            ((x - 180.0).max(0.0), (y - 120.0).max(0.0), 360.0, 240.0)
+        }
+    } else {
+        ((x - 180.0).max(0.0), (y - 120.0).max(0.0), 360.0, 240.0)
+    };
+
+    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+    let dir = PathBuf::from(home).join(".local/state/world/captures/screens");
+    let _ = std::fs::create_dir_all(&dir);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!("inspect-{ts}.png"));
+    let path_str = path.to_string_lossy().to_string();
+
+    #[cfg(target_os = "macos")]
+    {
+        let rect_arg = format!(
+            "{},{},{},{}",
+            rx.round() as i32,
+            ry.round() as i32,
+            rw.round().max(16.0) as i32,
+            rh.round().max(16.0) as i32
+        );
+        let status = std::process::Command::new("/usr/sbin/screencapture")
+            .args(["-x", "-R", &rect_arg, &path_str])
+            .status()
+            .ok()?;
+        if status.success() && path.is_file() {
+            return Some(path_str);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (rx, ry, rw, rh, path_str);
+    }
+
+    None
+}
+
+pub struct GlobalInspector {
+    enabled: Arc<AtomicBool>,
+}
+
+impl GlobalInspector {
+    pub fn start<F>(on_pick: F) -> Self
+    where
+        F: Fn(InspectTarget) + Send + Sync + 'static,
+    {
+        let enabled = Arc::new(AtomicBool::new(true));
+        #[cfg(target_os = "macos")]
+        {
+            macos::spawn_event_tap(enabled.clone(), Arc::new(on_pick));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = on_pick;
+        }
+        Self { enabled }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn toggle(&self) -> bool {
+        let prev = self.enabled.fetch_xor(true, Ordering::Relaxed);
+        !prev
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::{capture_screen_crop, InspectTarget};
+    use std::ffi::{c_char, c_void, CStr};
+    use std::ptr;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    type CFTypeRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFAllocatorRef = *const c_void;
+    type CFMachPortRef = *const c_void;
+    type CFRunLoopRef = *const c_void;
+    type CFRunLoopSourceRef = *const c_void;
+    type CGEventTapProxy = *const c_void;
+    type CGEventRef = *mut c_void;
+    type AXUIElementRef = *const c_void;
+    type AXValueRef = *const c_void;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, Default)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    const K_CG_HID_EVENT_TAP: u32 = 0;
+    const K_CG_HEAD_INSERT_EVENT_TAP: u32 = 0;
+    const K_CG_EVENT_TAP_OPTION_DEFAULT: u32 = 0;
+    const K_CG_EVENT_LEFT_MOUSE_DOWN: u32 = 1;
+    const K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFFFFFE;
+    const K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFFFFFF;
+    const K_CG_EVENT_FLAG_MASK_SHIFT: u64 = 0x00020000;
+    const K_CG_EVENT_FLAG_MASK_ALTERNATE: u64 = 0x00080000;
+    const K_CG_EVENT_FLAG_MASK_CONTROL: u64 = 0x00040000;
+    const K_CG_EVENT_FLAG_MASK_COMMAND: u64 = 0x00100000;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x08000100;
+    const K_AX_ERROR_SUCCESS: i32 = 0;
+    const K_AX_VALUE_CGPOINT_TYPE: u32 = 1;
+    const K_AX_VALUE_CGSIZE_TYPE: u32 = 2;
+
+    type CGEventTapCallBack = extern "C" fn(
+        proxy: CGEventTapProxy,
+        event_type: u32,
+        event: CGEventRef,
+        user_info: *mut c_void,
+    ) -> CGEventRef;
+
+    #[link(name = "ApplicationServices", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventTapCreate(
+            tap: u32,
+            place: u32,
+            options: u32,
+            events_of_interest: u64,
+            callback: CGEventTapCallBack,
+            user_info: *mut c_void,
+        ) -> CFMachPortRef;
+        fn CGEventTapEnable(tap: CFMachPortRef, enable: bool);
+        fn CGEventGetFlags(event: CGEventRef) -> u64;
+        fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+
+        fn AXUIElementCreateSystemWide() -> AXUIElementRef;
+        fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
+        fn AXUIElementCopyElementAtPosition(
+            application: AXUIElementRef,
+            x: f32,
+            y: f32,
+            element: *mut AXUIElementRef,
+        ) -> i32;
+        fn AXUIElementGetPid(element: AXUIElementRef, pid: *mut i32) -> i32;
+        fn AXUIElementCopyAttributeValue(
+            element: AXUIElementRef,
+            attribute: CFStringRef,
+            value: *mut CFTypeRef,
+        ) -> i32;
+        fn AXValueGetValue(value: AXValueRef, value_type: u32, value_ptr: *mut c_void) -> bool;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        static kCFRunLoopCommonModes: CFStringRef;
+        fn CFMachPortCreateRunLoopSource(
+            allocator: CFAllocatorRef,
+            port: CFMachPortRef,
+            order: isize,
+        ) -> CFRunLoopSourceRef;
+        fn CFRunLoopGetCurrent() -> CFRunLoopRef;
+        fn CFRunLoopAddSource(rl: CFRunLoopRef, source: CFRunLoopSourceRef, mode: CFStringRef);
+        fn CFRunLoopRun();
+        fn CFRelease(cf: CFTypeRef);
+        fn CFGetTypeID(cf: CFTypeRef) -> usize;
+        fn CFStringGetTypeID() -> usize;
+        fn CFStringCreateWithBytes(
+            alloc: CFAllocatorRef,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: bool,
+        ) -> CFStringRef;
+        fn CFStringGetCString(
+            the_string: CFStringRef,
+            buffer: *mut c_char,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> bool;
+    }
+
+    struct TapContext {
+        enabled: Arc<AtomicBool>,
+        on_pick: Arc<dyn Fn(InspectTarget) + Send + Sync + 'static>,
+        tap_port: std::sync::atomic::AtomicPtr<c_void>,
+    }
+
+    extern "C" fn tap_callback(
+        _proxy: CGEventTapProxy,
+        event_type: u32,
+        event: CGEventRef,
+        user_info: *mut c_void,
+    ) -> CGEventRef {
+        if user_info.is_null() {
+            return event;
+        }
+        let ctx = unsafe { &*(user_info as *const TapContext) };
+
+        if event_type == K_CG_EVENT_TAP_DISABLED_BY_TIMEOUT
+            || event_type == K_CG_EVENT_TAP_DISABLED_BY_USER_INPUT
+        {
+            let port = ctx.tap_port.load(Ordering::Relaxed) as CFMachPortRef;
+            if !port.is_null() {
+                unsafe { CGEventTapEnable(port, true) };
+            }
+            return event;
+        }
+
+        if event_type != K_CG_EVENT_LEFT_MOUSE_DOWN || !ctx.enabled.load(Ordering::Relaxed) {
+            return event;
+        }
+
+        let flags = unsafe { CGEventGetFlags(event) };
+        let has_alt = (flags & K_CG_EVENT_FLAG_MASK_ALTERNATE) != 0;
+        let has_shift = (flags & K_CG_EVENT_FLAG_MASK_SHIFT) != 0;
+        let has_cmd_or_ctrl = (flags & (K_CG_EVENT_FLAG_MASK_COMMAND | K_CG_EVENT_FLAG_MASK_CONTROL)) != 0;
+
+        if has_alt && has_shift && !has_cmd_or_ctrl {
+            let loc = unsafe { CGEventGetLocation(event) };
+            let on_pick = ctx.on_pick.clone();
+            std::thread::spawn(move || {
+                let target = inspect_at_point(loc.x as f32, loc.y as f32);
+                on_pick(target);
+            });
+            // Swallow the ⌥+⇧+Click so it doesn't trigger an unintended action in the target app
+            return ptr::null_mut();
+        }
+
+        event
+    }
+
+    pub fn spawn_event_tap(
+        enabled: Arc<AtomicBool>,
+        on_pick: Arc<dyn Fn(InspectTarget) + Send + Sync + 'static>,
+    ) {
+        std::thread::spawn(move || unsafe {
+            let mask: u64 = 1u64 << K_CG_EVENT_LEFT_MOUSE_DOWN;
+            let ctx = Box::new(TapContext {
+                enabled,
+                on_pick,
+                tap_port: std::sync::atomic::AtomicPtr::new(ptr::null_mut()),
+            });
+            let ctx_ptr = Box::into_raw(ctx);
+
+            let tap = CGEventTapCreate(
+                K_CG_HID_EVENT_TAP,
+                K_CG_HEAD_INSERT_EVENT_TAP,
+                K_CG_EVENT_TAP_OPTION_DEFAULT,
+                mask,
+                tap_callback,
+                ctx_ptr as *mut c_void,
+            );
+            if tap.is_null() {
+                eprintln!("world-app: CGEventTapCreate failed (grant Accessibility to World.app)");
+                let _ = Box::from_raw(ctx_ptr);
+                return;
+            }
+
+            (*ctx_ptr)
+                .tap_port
+                .store(tap as *mut c_void, Ordering::Relaxed);
+
+            let source = CFMachPortCreateRunLoopSource(ptr::null(), tap, 0);
+            if source.is_null() {
+                CFRelease(tap);
+                let _ = Box::from_raw(ctx_ptr);
+                return;
+            }
+
+            let rl = CFRunLoopGetCurrent();
+            CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes);
+            CGEventTapEnable(tap, true);
+            CFRunLoopRun();
+        });
+    }
+
+    unsafe fn cf_str(s: &str) -> CFStringRef {
+        unsafe {
+            CFStringCreateWithBytes(
+                ptr::null(),
+                s.as_ptr(),
+                s.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                false,
+            )
+        }
+    }
+
+    unsafe fn cf_to_string(cf: CFTypeRef) -> Option<String> {
+        if cf.is_null() {
+            return None;
+        }
+        unsafe {
+            if CFGetTypeID(cf) != CFStringGetTypeID() {
+                return None;
+            }
+            let mut buf = [0i8; 2048];
+            if CFStringGetCString(cf, buf.as_mut_ptr(), buf.len() as isize, K_CF_STRING_ENCODING_UTF8) {
+                return Some(CStr::from_ptr(buf.as_ptr()).to_string_lossy().into_owned());
+            }
+        }
+        None
+    }
+
+    unsafe fn ax_string(el: AXUIElementRef, attr: &str) -> String {
+        unsafe {
+            let key = cf_str(attr);
+            let mut val: CFTypeRef = ptr::null();
+            let err = AXUIElementCopyAttributeValue(el, key, &mut val);
+            CFRelease(key);
+            if err != K_AX_ERROR_SUCCESS || val.is_null() {
+                return String::new();
+            }
+            let out = cf_to_string(val).unwrap_or_default();
+            CFRelease(val);
+            out
+        }
+    }
+
+    unsafe fn ax_frame(el: AXUIElementRef) -> Option<(f32, f32, f32, f32)> {
+        unsafe {
+            let pos_key = cf_str("AXPosition");
+            let mut pos_val: CFTypeRef = ptr::null();
+            let e1 = AXUIElementCopyAttributeValue(el, pos_key, &mut pos_val);
+            CFRelease(pos_key);
+            if e1 != K_AX_ERROR_SUCCESS || pos_val.is_null() {
+                return None;
+            }
+            let mut pt = CGPoint::default();
+            let ok1 = AXValueGetValue(pos_val, K_AX_VALUE_CGPOINT_TYPE, &mut pt as *mut _ as *mut c_void);
+            CFRelease(pos_val);
+            if !ok1 {
+                return None;
+            }
+
+            let size_key = cf_str("AXSize");
+            let mut size_val: CFTypeRef = ptr::null();
+            let e2 = AXUIElementCopyAttributeValue(el, size_key, &mut size_val);
+            CFRelease(size_key);
+            if e2 != K_AX_ERROR_SUCCESS || size_val.is_null() {
+                return None;
+            }
+            let mut sz = CGSize::default();
+            let ok2 = AXValueGetValue(size_val, K_AX_VALUE_CGSIZE_TYPE, &mut sz as *mut _ as *mut c_void);
+            CFRelease(size_val);
+            if !ok2 || sz.width <= 0.0 || sz.height <= 0.0 {
+                return None;
+            }
+            Some((pt.x as f32, pt.y as f32, sz.width as f32, sz.height as f32))
+        }
+    }
+
+    fn inspect_at_point(x: f32, y: f32) -> InspectTarget {
+        let mut target = InspectTarget {
+            click_x: x,
+            click_y: y,
+            ..InspectTarget::default()
+        };
+
+        unsafe {
+            let sys = AXUIElementCreateSystemWide();
+            if !sys.is_null() {
+                let mut hit: AXUIElementRef = ptr::null();
+                let err = AXUIElementCopyElementAtPosition(sys, x, y, &mut hit);
+                CFRelease(sys);
+
+                if err == K_AX_ERROR_SUCCESS && !hit.is_null() {
+                    let mut pid: i32 = 0;
+                    if AXUIElementGetPid(hit, &mut pid) == K_AX_ERROR_SUCCESS && pid > 0 {
+                        target.pid = pid;
+                        let app_el = AXUIElementCreateApplication(pid);
+                        if !app_el.is_null() {
+                            target.app_name = ax_string(app_el, "AXTitle");
+                            CFRelease(app_el);
+                        }
+                    }
+
+                    target.role = ax_string(hit, "AXRole");
+                    target.subrole = ax_string(hit, "AXSubrole");
+                    target.title = ax_string(hit, "AXTitle");
+                    target.description = ax_string(hit, "AXDescription");
+                    target.value = ax_string(hit, "AXValue");
+                    target.frame = ax_frame(hit);
+                    CFRelease(hit);
+                }
+            }
+        }
+
+        // Capture crop BEFORE Rune shows the highlight ring / HUD so the screenshot stays completely clean
+        target.crop_path = capture_screen_crop(x, y, target.frame);
+        target
+    }
+}
