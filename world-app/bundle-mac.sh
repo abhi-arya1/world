@@ -40,6 +40,10 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-codesign --force --deep --sign - "$APP" || true
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "World Local Dev"; then
+  codesign --force --deep --sign "World Local Dev" "$APP"
+else
+  codesign --force --deep --sign - "$APP" || true
+fi
 touch "$APP"
 echo "RUNE_MAC_BUNDLE_OK: $APP"

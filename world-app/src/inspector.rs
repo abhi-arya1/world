@@ -20,6 +20,7 @@ pub struct InspectTarget {
 }
 
 impl InspectTarget {
+    #[allow(dead_code)]
     pub fn display_title(&self) -> String {
         for cand in [&self.title, &self.description, &self.value] {
             let trimmed = cand.trim();
@@ -33,6 +34,7 @@ impl InspectTarget {
         "Element".to_string()
     }
 
+    #[allow(dead_code)]
     pub fn subtitle(&self) -> String {
         let role = self.role.trim_start_matches("AX");
         if self.app_name.is_empty() {

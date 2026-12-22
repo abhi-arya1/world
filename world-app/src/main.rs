@@ -613,14 +613,14 @@ fn inspect_ring_view(s: &InspectRingState, _cx: &mut Cx<InspectRingState>) -> El
     if !s.visible {
         return el().size(1.0, 1.0);
     }
-    let accent = Color { r: 0.22, g: 0.54, b: 1.0, a: 1.0 };
+    let accent = Color { r: 0.19, g: 0.52, b: 1.0, a: 1.0 };
     el()
         .key("inspect-ring")
         .w_full()
         .h_full()
-        .radius(6.0)
-        .fill(accent.alpha(0.08))
-        .border(2.0, accent.alpha(0.92))
+        .radius(8.0)
+        .fill(accent.alpha(0.05))
+        .border(1.5, accent.alpha(0.85))
 }
 
 struct InspectHudState {
@@ -667,150 +667,98 @@ fn submit_inspect_ask(s: &mut InspectHudState, tx: &mut Tx) {
 
 fn inspect_hud_view(s: &InspectHudState, cx: &mut Cx<InspectHudState>) -> El {
     let dark = cx.system_dark();
-    let t = tok::theme(dark);
-    let accent = Color { r: 0.22, g: 0.54, b: 1.0, a: 1.0 };
+    let (bg, border, text_primary, text_muted, btn_bg, btn_fg) = if dark {
+        (
+            Color { r: 0.067, g: 0.075, b: 0.094, a: 0.98 }, // #111318
+            Color { r: 1.0, g: 1.0, b: 1.0, a: 0.10 },
+            Color { r: 0.95, g: 0.96, b: 0.98, a: 1.0 },
+            Color { r: 0.50, g: 0.54, b: 0.61, a: 1.0 },
+            Color { r: 0.19, g: 0.52, b: 1.0, a: 1.0 },
+            Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+        )
+    } else {
+        (
+            Color { r: 0.99, g: 0.99, b: 0.995, a: 0.98 },
+            Color { r: 0.0, g: 0.0, b: 0.0, a: 0.09 },
+            Color { r: 0.09, g: 0.10, b: 0.13, a: 1.0 },
+            Color { r: 0.48, g: 0.51, b: 0.57, a: 1.0 },
+            Color { r: 0.14, g: 0.46, b: 0.98, a: 1.0 },
+            Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 },
+        )
+    };
 
-    let title = s.target.display_title();
-    let subtitle = s.target.subtitle();
+    let has_text = !s.prompt.text.trim().is_empty();
+    let send_bg = if s.sending {
+        btn_bg.alpha(0.5)
+    } else if has_text {
+        btn_bg
+    } else if dark {
+        Color { r: 1.0, g: 1.0, b: 1.0, a: 0.08 }
+    } else {
+        Color { r: 0.0, g: 0.0, b: 0.0, a: 0.06 }
+    };
+    let send_fg = if has_text || s.sending { btn_fg } else { text_muted };
+    let placeholder = s.status.as_deref().unwrap_or("Ask anything…");
 
-    let mut card = col()
+    row()
         .key("inspect-hud-card")
         .w_full()
         .h_full()
-        .fill(t.bg)
-        .radius(14.0)
-        .border(1.0, t.card_border)
-        .px(14.0)
-        .py(12.0)
-        .gap(8.0);
-
-    // Header row: badge + app/role + dismiss
-    card = card.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(
-                row()
-                    .h(20.0)
-                    .px(7.0)
-                    .center()
-                    .radius(5.0)
-                    .fill(accent.alpha(0.16))
-                    .border(1.0, accent.alpha(0.4))
-                    .child(text("⌥⇧Click").font(type_::LABEL).color(accent)),
-            )
-            .child(
-                text(subtitle)
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .grow(1.0),
-            )
-            .child(
-                row()
-                    .key("inspect-close")
-                    .role("button")
-                    .label("Close")
-                    .h(22.0)
-                    .px(7.0)
-                    .center()
-                    .radius(6.0)
-                    .fill(t.card)
-                    .on_press(|s: &mut InspectHudState, tx: &mut Tx| {
+        .fill(bg)
+        .radius(26.0)
+        .border(1.0, border)
+        .pl(18.0)
+        .pr(10.0)
+        .center_y()
+        .gap(10.0)
+        .child(
+            text_input(&s.prompt, type_::BODY.lh(24.0))
+                .key("inspect-prompt-input")
+                .label("Ask about this element")
+                .single_line()
+                .grow(1.0)
+                .color(text_primary)
+                .placeholder(placeholder, text_muted)
+                .on_edit(|s: &mut InspectHudState| &mut s.prompt)
+                .on_input_key(|s: &mut InspectHudState, ev: &KeyEvent, tx: &mut Tx| {
+                    if ev.key == Key::Escape {
                         s.ring.hide();
                         tx.close_window();
-                    })
-                    .child(text("Esc").font(type_::LABEL).color(t.text_secondary)),
-            ),
-    );
-
-    // Element title
-    card = card.child(text(title).font(type_::BODY).color(t.text));
-
-    // Prompt input
-    card = card.child(
-        row()
-            .w_full()
-            .h(36.0)
-            .px(10.0)
-            .radius(8.0)
-            .fill(t.card)
-            .border(1.0, t.card_border)
-            .center_y()
-            .child(
-                text_input(&s.prompt, type_::BODY.lh(24.0))
-                    .key("inspect-prompt-input")
-                    .label("Ask your agent about this element")
-                    .single_line()
-                    .grow(1.0)
-                    .color(t.text)
-                    .placeholder("Ask your agent about this…", t.text_secondary)
-                    .on_edit(|s: &mut InspectHudState| &mut s.prompt)
-                    .on_input_key(|s: &mut InspectHudState, ev: &KeyEvent, tx: &mut Tx| {
-                        if ev.key == Key::Escape {
-                            s.ring.hide();
-                            tx.close_window();
-                            return true;
-                        }
-                        false
-                    })
-                    .on_submit(|s: &mut InspectHudState, tx: &mut Tx| {
-                        submit_inspect_ask(s, tx);
-                    }),
-            ),
-    );
-
-    // Footer: status / crop indicator + Send button
-    let crop_label = if let Some(st) = &s.status {
-        st.clone()
-    } else if s.target.crop_path.is_some() {
-        "Crop captured · ↵ Send".to_string()
-    } else {
-        "↵ Send to agent".to_string()
-    };
-
-    card = card.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.0)
-            .child(
-                text(crop_label)
-                    .font(type_::LABEL)
-                    .color(t.text_secondary)
-                    .grow(1.0),
-            )
-            .child(
-                row()
-                    .key("inspect-send")
-                    .role("button")
-                    .label("Send")
-                    .h(28.0)
-                    .px(12.0)
-                    .center()
-                    .radius(7.0)
-                    .fill(accent.alpha(0.2))
-                    .border(1.0, accent.alpha(0.5))
-                    .on_press(|s: &mut InspectHudState, tx: &mut Tx| {
-                        submit_inspect_ask(s, tx);
-                    })
-                    .child(
-                        text(if s.sending { "Sending…" } else { "Send" })
-                            .font(type_::LABEL)
-                            .color(accent),
-                    ),
-            ),
-    );
-
-    card
+                        return true;
+                    }
+                    false
+                })
+                .on_submit(|s: &mut InspectHudState, tx: &mut Tx| {
+                    submit_inspect_ask(s, tx);
+                }),
+        )
+        .child(
+            row()
+                .key("inspect-send")
+                .role("button")
+                .label("Send")
+                .w(32.0)
+                .h(32.0)
+                .center()
+                .radius(16.0)
+                .fill(send_bg)
+                .on_press(|s: &mut InspectHudState, tx: &mut Tx| {
+                    submit_inspect_ask(s, tx);
+                })
+                .child(
+                    text(if s.sending { "…" } else { "↑" })
+                        .font(type_::BODY)
+                        .color(send_fg),
+                ),
+        )
 }
 
 fn clamp_hud_rect(
     target: &inspector::InspectTarget,
     displays: &[rune::Display],
 ) -> (f32, f32, f32, f32) {
-    let hud_w = 380.0_f32;
-    let hud_h = 166.0_f32;
+    let hud_w = 340.0_f32;
+    let hud_h = 52.0_f32;
     let pad = 14.0_f32;
 
     let (el_x, el_y, el_w, el_h) = target
@@ -1003,7 +951,7 @@ fn main() {
 
         let inspect_spec = AppSpec::new(
             "World Inspector",
-            (380.0, 166.0),
+            (340.0, 52.0),
             || unreachable!(),
             inspect_hud_view,
         );
@@ -1020,7 +968,7 @@ fn main() {
                     target: inspector::InspectTarget {
                         app_name: "Chrome".to_string(),
                         role: "AXButton".to_string(),
-                        title: "Inspect any element with ⌥⇧Click".to_string(),
+                        title: "Deploy".to_string(),
                         ..Default::default()
                     },
                     prompt,
