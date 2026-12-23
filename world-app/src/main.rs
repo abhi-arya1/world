@@ -199,6 +199,7 @@ fn main() {
                 }
                 false
             }),
+            min_size: Some((840.0, 560.0)),
             ..AppSpec::new("World", (980.0, 680.0), HostState::new, host_view::host_view)
         };
 
@@ -532,7 +533,7 @@ fn main() {
 
         let windows: Vec<rune::AnyWindowSpec> = vec![
             WindowSpec::from_app("world", host_app)
-                .options(WindowOptions::default().min_size((560.0, 420.0)))
+                .options(WindowOptions::default().min_size((840.0, 560.0)))
                 .into(),
             WindowSpec::from_app("palette", palette_app)
                 .options(palette_options)
