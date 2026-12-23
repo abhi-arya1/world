@@ -260,6 +260,7 @@ unsafe extern "C" {
     fn CGEventSetFlags(event: CGEventRef, flags: CGEventFlags);
     fn CGEventSetIntegerValueField(event: CGEventRef, field: CGEventField, value: i64);
     fn CGEventPost(tap: CGEventTapLocation, event: CGEventRef);
+    fn CGEventPostToPid(pid: i32, event: CGEventRef);
     fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventSourceSecondsSinceLastEventType(
@@ -398,6 +399,9 @@ impl CgEvent {
     }
     fn post(&self) {
         unsafe { CGEventPost(K_CG_HID_EVENT_TAP, self.0) };
+    }
+    fn post_to_pid(&self, pid: i32) {
+        unsafe { CGEventPostToPid(pid, self.0) };
     }
 }
 impl Drop for CgEvent {
@@ -2500,4 +2504,187 @@ pub(crate) fn drag_global(
     post_mouse(&src, spec.up, end, spec.cg_button, guard.flags, Some(1))?;
     guard.release_all();
     Ok(())
+}
+
+/// Send a key combo directly to a specific macOS process via CGEventPostToPid so keystrokes
+/// inside a virtual display never leak into the user's main focused browser or editor.
+pub(crate) fn key_to_pid(pid: u32, combo: &str, count: u8) -> Result<()> {
+    ensure_ax()?;
+    let (mods, keys) = parse_combo(combo)?;
+    let src = EventSource::create()?;
+    let pid_i32 = pid as i32;
+    let mut flags: CGEventFlags = 0;
+    for m in &mods {
+        flags |= m.flag;
+    }
+    let n = count.clamp(1, 50);
+    for i in 0..n {
+        for m in &mods {
+            let ev = CgEvent::wrap(
+                unsafe { CGEventCreateKeyboardEvent(src.0, m.keycode, true) },
+                "CGEventCreateKeyboardEvent(mod down)",
+            )?;
+            ev.set_flags(flags);
+            ev.post_to_pid(pid_i32);
+            thread::sleep(Duration::from_millis(6));
+        }
+        for &kc in &keys {
+            let ev = CgEvent::wrap(
+                unsafe { CGEventCreateKeyboardEvent(src.0, kc, true) },
+                "CGEventCreateKeyboardEvent(down)",
+            )?;
+            ev.set_flags(flags);
+            ev.post_to_pid(pid_i32);
+            thread::sleep(Duration::from_millis(10));
+        }
+        for &kc in keys.iter().rev() {
+            let ev = CgEvent::wrap(
+                unsafe { CGEventCreateKeyboardEvent(src.0, kc, false) },
+                "CGEventCreateKeyboardEvent(up)",
+            )?;
+            ev.set_flags(flags);
+            ev.post_to_pid(pid_i32);
+            thread::sleep(Duration::from_millis(6));
+        }
+        for m in mods.iter().rev() {
+            let ev = CgEvent::wrap(
+                unsafe { CGEventCreateKeyboardEvent(src.0, m.keycode, false) },
+                "CGEventCreateKeyboardEvent(mod up)",
+            )?;
+            ev.set_flags(0);
+            ev.post_to_pid(pid_i32);
+            thread::sleep(Duration::from_millis(4));
+        }
+        if i + 1 < n {
+            thread::sleep(Duration::from_millis(18));
+        }
+    }
+    Ok(())
+}
+
+/// Hold a key directly on a specific macOS process via CGEventPostToPid.
+pub(crate) fn key_hold_to_pid(pid: u32, key: &str, ms: u64) -> Result<()> {
+    ensure_ax()?;
+    let (mods, keys) = parse_combo(key)?;
+    let kc = keys.first().copied().context("key_hold requires a non-modifier key")?;
+    let src = EventSource::create()?;
+    let pid_i32 = pid as i32;
+    let mut flags: CGEventFlags = 0;
+    for m in &mods {
+        flags |= m.flag;
+    }
+    let down = CgEvent::wrap(
+        unsafe { CGEventCreateKeyboardEvent(src.0, kc, true) },
+        "CGEventCreateKeyboardEvent(hold down)",
+    )?;
+    down.set_flags(flags);
+    down.post_to_pid(pid_i32);
+    thread::sleep(Duration::from_millis(ms.clamp(20, 5000)));
+    let up = CgEvent::wrap(
+        unsafe { CGEventCreateKeyboardEvent(src.0, kc, false) },
+        "CGEventCreateKeyboardEvent(hold up)",
+    )?;
+    up.set_flags(flags);
+    up.post_to_pid(pid_i32);
+    Ok(())
+}
+
+/// Type unicode text directly to a specific macOS process via CGEventPostToPid so typing
+/// inside a virtual display never lands in the user's main browser or terminal.
+pub(crate) fn type_text_to_pid(pid: u32, text: &str, enter: bool) -> Result<()> {
+    ensure_ax()?;
+    let src = EventSource::create()?;
+    let pid_i32 = pid as i32;
+    let post_vk = |kc: CGKeyCode, down: bool| -> Result<()> {
+        let ev = CgEvent::wrap(
+            unsafe { CGEventCreateKeyboardEvent(src.0, kc, down) },
+            "CGEventCreateKeyboardEvent",
+        )?;
+        ev.set_flags(0);
+        ev.post_to_pid(pid_i32);
+        Ok(())
+    };
+    for ch in text.chars() {
+        match ch {
+            '\n' | '\r' => {
+                post_vk(K_VK_RETURN, true)?;
+                thread::sleep(Duration::from_millis(6));
+                post_vk(K_VK_RETURN, false)?;
+            }
+            '\t' => {
+                post_vk(K_VK_TAB, true)?;
+                thread::sleep(Duration::from_millis(6));
+                post_vk(K_VK_TAB, false)?;
+            }
+            other => {
+                let mut buf = [0u16; 2];
+                let u16s = other.encode_utf16(&mut buf);
+                let down = CgEvent::wrap(
+                    unsafe { CGEventCreateKeyboardEvent(src.0, 0, true) },
+                    "CGEventCreateKeyboardEvent(unicode down)",
+                )?;
+                down.set_flags(0);
+                down.set_unicode(u16s);
+                let up = CgEvent::wrap(
+                    unsafe { CGEventCreateKeyboardEvent(src.0, 0, false) },
+                    "CGEventCreateKeyboardEvent(unicode up)",
+                )?;
+                up.set_flags(0);
+                up.set_unicode(u16s);
+                down.post_to_pid(pid_i32);
+                thread::sleep(Duration::from_millis(2));
+                up.post_to_pid(pid_i32);
+            }
+        }
+        thread::sleep(Duration::from_millis(4));
+    }
+    if enter {
+        thread::sleep(Duration::from_millis(12));
+        post_vk(K_VK_RETURN, true)?;
+        thread::sleep(Duration::from_millis(8));
+        post_vk(K_VK_RETURN, false)?;
+    }
+    Ok(())
+}
+
+/// Move and resize a specific process's topmost window onto the given global rect.
+pub(crate) fn move_pid_window_to_rect(pid: u32, x: i32, y: i32, w: u32, h: u32) -> bool {
+    let Some(app) = CfOwned::new(unsafe { AXUIElementCreateApplication(pid as i32) }) else {
+        return false;
+    };
+    let win = ax_copy_attr(app.as_ptr(), "AXFocusedWindow")
+        .or_else(|| ax_copy_attr(app.as_ptr(), "AXMainWindow"))
+        .or_else(|| {
+            let arr = ax_copy_attr(app.as_ptr(), "AXWindows")?;
+            if unsafe { CFGetTypeID(arr.as_ptr()) != CFArrayGetTypeID() } {
+                return None;
+            }
+            if unsafe { CFArrayGetCount(arr.as_ptr()) } <= 0 {
+                return None;
+            }
+            let raw = unsafe { CFArrayGetValueAtIndex(arr.as_ptr(), 0) };
+            if raw.is_null() {
+                return None;
+            }
+            unsafe { CFRetain(raw) };
+            CfOwned::new(raw)
+        });
+    let Some(win) = win else {
+        return false;
+    };
+    let pt = CGPoint { x: f64::from(x), y: f64::from(y) };
+    let sz = CGSize { width: f64::from(w), height: f64::from(h) };
+    let Some(pos_val) = CfOwned::new(unsafe { AXValueCreate(1, ptr::addr_of!(pt).cast()) }) else {
+        return false;
+    };
+    let Some(size_val) = CfOwned::new(unsafe { AXValueCreate(2, ptr::addr_of!(sz).cast()) }) else {
+        return false;
+    };
+    let Ok(pos_attr) = cf_string("AXPosition") else { return false };
+    let Ok(size_attr) = cf_string("AXSize") else { return false };
+    unsafe {
+        let e1 = AXUIElementSetAttributeValue(win.as_ptr(), pos_attr.as_ptr(), pos_val.as_ptr());
+        let e2 = AXUIElementSetAttributeValue(win.as_ptr(), size_attr.as_ptr(), size_val.as_ptr());
+        e1 == K_AX_ERROR_SUCCESS || e2 == K_AX_ERROR_SUCCESS
+    }
 }

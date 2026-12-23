@@ -475,6 +475,12 @@ impl DisplayManager {
                         .context("failed to spawn Chrome on virtual display")?;
                     let pid = child.id();
                     g.spawned_pids.push(pid);
+                    for _ in 0..10 {
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        if crate::platform::move_pid_window_to_rect(pid, ox, oy, rw, rh) {
+                            break;
+                        }
+                    }
                     g.info.last_activity_ms = now_unix_ms();
                     g.info.last_action = Some(format!("open:{target}"));
                     return Ok(serde_json::json!({
@@ -576,11 +582,23 @@ impl DisplayManager {
             "type" => {
                 let text = req.text.as_deref().unwrap_or("");
                 ensure!(!text.is_empty(), "type requires non-empty text");
+                #[cfg(target_os = "macos")]
+                {
+                    let pid = DisplayDriver::mac_target_pid(&g)?;
+                    crate::platform::type_text_to_pid(pid, text, false)?;
+                }
+                #[cfg(not(target_os = "macos"))]
                 g.driver.type_text(text, false)?;
             }
             "key" => {
                 let key = req.key.as_deref().unwrap_or("");
                 ensure!(!key.is_empty(), "key requires non-empty key");
+                #[cfg(target_os = "macos")]
+                {
+                    let pid = DisplayDriver::mac_target_pid(&g)?;
+                    crate::platform::key_to_pid(pid, key, 1)?;
+                }
+                #[cfg(not(target_os = "macos"))]
                 g.driver.key(key, 1)?;
             }
             "scroll" => {
@@ -687,6 +705,28 @@ impl DisplayDriver {
             return None;
         };
         foc.map(|w| w.id).or_else(|| wins.first().map(|w| w.id))
+    }
+
+    /// Resolve the PID of the active/topmost window living inside this virtual display so
+    /// keyboard events can be delivered directly to it via CGEventPostToPid without ever
+    /// leaking into the user's main browser or focused app on the physical display.
+    #[cfg(target_os = "macos")]
+    fn mac_target_pid(g: &DisplayInstance) -> Result<u32> {
+        if let Ok((foc, wins)) = Self::mac_windows_in_display(g) {
+            if let Some(w) = foc {
+                return Ok(w.pid);
+            }
+            if let Some(w) = wins.first() {
+                return Ok(w.pid);
+            }
+        }
+        if let Some(&pid) = g.spawned_pids.last() {
+            return Ok(pid);
+        }
+        bail!(
+            "no window is open inside virtual display {} — open an app/URL inside the display first",
+            g.info.id
+        )
     }
 }
 
@@ -796,11 +836,14 @@ impl DesktopDriver for DisplayDriver {
             } else {
                 None
             };
-            let focused = if target_id.is_some() {
-                g.driver.focus(target_id, None)?
-            } else {
-                g.driver.focus(None, query)?
+            // Never fall back to focusing a window outside this virtual display!
+            let Some(wid) = target_id else {
+                bail!(
+                    "no matching window inside virtual display {} (refusing to focus main desktop windows)",
+                    g.info.id
+                );
             };
+            let focused = g.driver.focus(Some(wid), None)?;
             Ok(focused.map(|mut w| {
                 w.bounds.x -= ox;
                 w.bounds.y -= oy;
@@ -888,6 +931,14 @@ impl DesktopDriver for DisplayDriver {
                         .context("failed to spawn Chrome on virtual display")?;
                     let pid = child.id();
                     g.spawned_pids.push(pid);
+                    // Wait briefly and force-place the spawned browser window onto the virtual display
+                    // in case Chrome ignored --window-position on macOS.
+                    for _ in 0..10 {
+                        std::thread::sleep(std::time::Duration::from_millis(120));
+                        if crate::platform::move_pid_window_to_rect(pid, ox, oy, rw, rh) {
+                            break;
+                        }
+                    }
                     Self::note_action(&mut g, &format!("open:{target}"));
                     return Ok(format!("opened {target} in display {} (pid {pid})", g.info.id));
                 }
@@ -977,6 +1028,12 @@ impl DesktopDriver for DisplayDriver {
         let mut g = self.inst.lock().unwrap();
         Self::ensure_agent_control(&g)?;
         Self::note_action(&mut g, "key");
+        #[cfg(target_os = "macos")]
+        {
+            let pid = Self::mac_target_pid(&g)?;
+            crate::platform::key_to_pid(pid, combo, count)
+        }
+        #[cfg(not(target_os = "macos"))]
         g.driver.key(combo, count)
     }
 
@@ -984,6 +1041,12 @@ impl DesktopDriver for DisplayDriver {
         let mut g = self.inst.lock().unwrap();
         Self::ensure_agent_control(&g)?;
         Self::note_action(&mut g, "key_hold");
+        #[cfg(target_os = "macos")]
+        {
+            let pid = Self::mac_target_pid(&g)?;
+            crate::platform::key_hold_to_pid(pid, key, ms)
+        }
+        #[cfg(not(target_os = "macos"))]
         g.driver.key_hold(key, ms)
     }
 
@@ -991,6 +1054,12 @@ impl DesktopDriver for DisplayDriver {
         let mut g = self.inst.lock().unwrap();
         Self::ensure_agent_control(&g)?;
         Self::note_action(&mut g, "type");
+        #[cfg(target_os = "macos")]
+        {
+            let pid = Self::mac_target_pid(&g)?;
+            crate::platform::type_text_to_pid(pid, text, enter)
+        }
+        #[cfg(not(target_os = "macos"))]
         g.driver.type_text(text, enter)
     }
 
@@ -998,6 +1067,18 @@ impl DesktopDriver for DisplayDriver {
         let mut g = self.inst.lock().unwrap();
         Self::ensure_agent_control(&g)?;
         Self::note_action(&mut g, "paste");
+        #[cfg(target_os = "macos")]
+        {
+            let pid = Self::mac_target_pid(&g)?;
+            g.driver.clipboard_set(text)?;
+            crate::platform::key_to_pid(pid, "cmd+v", 1)?;
+            if enter {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                crate::platform::key_to_pid(pid, "return", 1)?;
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
         g.driver.paste_text(text, enter)
     }
 
