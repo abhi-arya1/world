@@ -6,7 +6,7 @@ pub mod cdp;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{capture_display_image, click_global, move_cursor_global, move_focused_window_to_rect, scroll_global};
+pub(crate) use macos::{capture_display_image, capture_display_luma, click_global, drag_global, move_cursor_global, move_focused_window_to_rect, scroll_global};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

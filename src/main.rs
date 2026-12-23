@@ -62,6 +62,10 @@ struct Cli {
     )]
     server: Option<String>,
 
+    /// Target an isolated virtual display ID (e.g. disp-xxxxxx) for all CUA & shell commands
+    #[arg(short = 'D', long = "display", env = "WORLD_DISPLAY", global = true)]
+    display: Option<String>,
+
     /// Output machine-readable JSON
     #[arg(long, global = true)]
     json: bool,
@@ -990,6 +994,12 @@ fn main() {
         .init();
 
     let cli = Cli::parse();
+    if let Some(ref disp) = cli.display {
+        if !disp.trim().is_empty() {
+            // Propagate to Client::resolve so every CUA / shell / MCP command honors -D/--display uniformly.
+            unsafe { std::env::set_var("WORLD_DISPLAY", disp.trim()) };
+        }
+    }
     ui::set_color(if cli.json { ui::ColorChoice::Never } else { cli.color });
     let timeout = Duration::from_secs(cli.timeout.clamp(1, 120));
     let autostart = !cli.no_autostart;

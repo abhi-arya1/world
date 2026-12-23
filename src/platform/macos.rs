@@ -890,7 +890,9 @@ pub(crate) fn capture_display_image(display: CGDirectDisplayID, max_width: u32, 
     let scale_y = (src_h as f32) / (out_h.max(1) as f32);
     if draw_cursor {
         if let Some(p) = read_pointer_info() {
-            super::draw_cursor_overlay(&mut img, (p.x, p.y), actual_crop, scale_x, scale_y);
+            let local_x = p.x - (b.origin.x.round() as i32);
+            let local_y = p.y - (b.origin.y.round() as i32);
+            super::draw_cursor_overlay(&mut img, (local_x, local_y), actual_crop, scale_x, scale_y);
         }
     }
     let mut buf = Vec::with_capacity(64 * 1024);
@@ -917,11 +919,19 @@ pub(crate) fn capture_display_image(display: CGDirectDisplayID, max_width: u32, 
 }
 
 fn capture_luma() -> Result<Option<LumaSample>> {
+    let display = unsafe { CGMainDisplayID() };
+    capture_display_luma(display)
+}
+
+pub(crate) fn capture_display_luma(display: CGDirectDisplayID) -> Result<Option<LumaSample>> {
     if !unsafe { CGPreflightScreenCaptureAccess() } {
         return Ok(None);
     }
-    let display = unsafe { CGMainDisplayID() };
-    let (sw, sh) = display_dimensions()?;
+    let b = unsafe { CGDisplayBounds(display) };
+    if !b.size.width.is_finite() || !b.size.height.is_finite() || b.size.width < 1.0 || b.size.height < 1.0 {
+        return Ok(None);
+    }
+    let (sw, sh) = (b.size.width.round() as u16, b.size.height.round() as u16);
     let w = (u32::from(sw)).div_ceil(LUMA_STEP).max(1);
     let h = (u32::from(sh)).div_ceil(LUMA_STEP).max(1);
     let cg = capture_cgimage(display, None)?;
@@ -2450,6 +2460,44 @@ pub(crate) fn scroll_global(x: i32, y: i32, dx: i32, dy: i32, modifiers: &[Strin
             thread::sleep(Duration::from_millis(8));
         }
     }
+    guard.release_all();
+    Ok(())
+}
+
+/// Drag between global Quartz coordinates (supports secondary & virtual displays).
+pub(crate) fn drag_global(
+    x1: i32,
+    y1: i32,
+    x2: i32,
+    y2: i32,
+    button: u8,
+    ms: u32,
+    modifiers: &[String],
+) -> Result<()> {
+    ensure_ax()?;
+    let start = CGPoint { x: f64::from(x1), y: f64::from(y1) };
+    let end = CGPoint { x: f64::from(x2), y: f64::from(y2) };
+    let spec = mouse_spec(button)?;
+    let mods = resolve_mods(modifiers)?;
+    let src = EventSource::create()?;
+    let guard = ModGuard::acquire(&src, &mods)?;
+    glide_to(&src, start, guard.flags, false)?;
+    thread::sleep(Duration::from_millis(10));
+    post_mouse(&src, spec.down, start, spec.cg_button, guard.flags, Some(1))?;
+    thread::sleep(Duration::from_millis(12));
+    let steps = (ms / 10).clamp(8, 120);
+    let delay = u64::from(ms.clamp(40, 3000)) / u64::from(steps);
+    for i in 1..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        let ease = if t < 0.5 { 2.0 * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(2) / 2.0 };
+        let pt = CGPoint {
+            x: (start.x + (end.x - start.x) * ease).round(),
+            y: (start.y + (end.y - start.y) * ease).round(),
+        };
+        let _ = post_mouse(&src, spec.dragged, pt, spec.cg_button, guard.flags, None);
+        thread::sleep(Duration::from_millis(delay.max(4)));
+    }
+    post_mouse(&src, spec.up, end, spec.cg_button, guard.flags, Some(1))?;
     guard.release_all();
     Ok(())
 }

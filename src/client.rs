@@ -23,6 +23,7 @@ pub enum Endpoint {
 pub struct Client {
     endpoint: Endpoint,
     timeout: Duration,
+    display: Option<String>,
 }
 
 impl Client {
@@ -30,7 +31,17 @@ impl Client {
         Self {
             endpoint: Endpoint::Unix(config::default_socket_path()),
             timeout: Duration::from_secs(15),
+            display: None,
         }
+    }
+
+    /// Scope all CUA / shell requests made by this client to a virtual display ID.
+    pub fn with_display(mut self, display: Option<String>) -> Self {
+        self.display = display.and_then(|s| {
+            let t = s.trim().to_string();
+            if t.is_empty() { None } else { Some(t) }
+        });
+        self
     }
 
     pub fn display_endpoint(&self) -> String {
@@ -51,9 +62,14 @@ impl Client {
             .or_else(|| std::env::var("WORLD_HOST").ok().filter(|s| !s.is_empty()))
             .or(cfg.default.clone());
 
+        let default_display = std::env::var("WORLD_DISPLAY")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
         if chosen.is_none() || matches!(chosen.as_deref(), Some("local" | "localhost")) {
             let sock = config::default_socket_path();
-            let cli = Self { endpoint: Endpoint::Unix(sock.clone()), timeout };
+            let cli = Self { endpoint: Endpoint::Unix(sock.clone()), timeout, display: default_display };
             let env_no_autostart = std::env::var("WORLD_NO_AUTOSTART")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false);
@@ -95,10 +111,10 @@ impl Client {
             .unwrap_or(raw);
 
         if let Some(path) = expanded.strip_prefix("unix://") {
-            return Ok(Self { endpoint: Endpoint::Unix(PathBuf::from(path)), timeout });
+            return Ok(Self { endpoint: Endpoint::Unix(PathBuf::from(path)), timeout, display: default_display });
         }
         if expanded.starts_with('/') {
-            return Ok(Self { endpoint: Endpoint::Unix(PathBuf::from(expanded)), timeout });
+            return Ok(Self { endpoint: Endpoint::Unix(PathBuf::from(expanded)), timeout, display: default_display });
         }
 
         let clean = expanded
@@ -126,6 +142,7 @@ impl Client {
             return Ok(Self {
                 endpoint: Endpoint::Tcp { addr, host_header, display: format!("tailnet://{addr}") },
                 timeout,
+                display: default_display,
             });
         }
 
@@ -146,6 +163,7 @@ impl Client {
         Ok(Self {
             endpoint: Endpoint::Tcp { addr, host_header, display: disp },
             timeout,
+            display: default_display,
         })
     }
 
@@ -160,13 +178,14 @@ impl Client {
             None => Bytes::new(),
         };
 
+        let disp_hdr = self.display.as_deref();
         let (status, resp_bytes) = match &self.endpoint {
             Endpoint::Unix(sock) => {
                 let stream = tokio::time::timeout(self.timeout, UnixStream::connect(sock))
                     .await
                     .with_context(|| format!("timed out connecting to {}", sock.display()))?
                     .with_context(|| format!("cannot connect to local world server at {} (run 'world server start')", sock.display()))?;
-                send_http1(TokioIo::new(stream), "localhost", method, path, payload, self.timeout).await?
+                send_http1(TokioIo::new(stream), "localhost", method, path, payload, disp_hdr, self.timeout).await?
             }
             Endpoint::Tcp { addr, host_header, display } => {
                 let stream = tokio::time::timeout(self.timeout, TcpStream::connect(addr))
@@ -174,7 +193,7 @@ impl Client {
                     .with_context(|| format!("timed out connecting to {display}"))?
                     .with_context(|| format!("cannot reach world server at {display} (is 'world server start --tailscale' running there?)"))?;
                 let _ = stream.set_nodelay(true);
-                send_http1(TokioIo::new(stream), host_header, method, path, payload, self.timeout).await?
+                send_http1(TokioIo::new(stream), host_header, method, path, payload, disp_hdr, self.timeout).await?
             }
         };
 
@@ -270,6 +289,7 @@ async fn send_http1<T>(
     method: Method,
     path: &str,
     payload: Bytes,
+    display: Option<&str>,
     timeout: Duration,
 ) -> Result<(hyper::StatusCode, Bytes)>
 where
@@ -279,13 +299,16 @@ where
     tokio::spawn(async move {
         let _ = conn.await;
     });
-    let req = Request::builder()
+    let mut builder = Request::builder()
         .method(method)
         .uri(path)
         .header("host", host)
         .header("content-type", "application/json")
-        .header(NATIVE_HEADER, "1")
-        .body(Full::new(payload))?;
+        .header(NATIVE_HEADER, "1");
+    if let Some(d) = display {
+        builder = builder.header(DISPLAY_HEADER, d);
+    }
+    let req = builder.body(Full::new(payload))?;
     let resp = tokio::time::timeout(timeout, sender.send_request(req))
         .await
         .context("world server request timed out")??;

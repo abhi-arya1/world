@@ -19,19 +19,25 @@ In **World app → Displays**, every active display shows a live feed:
 3. **Hand Back** — returns control to the agent so it picks up right where it left off.
 4. **Float** — pops the display into an always-on-top Picture-in-Picture tile so you can keep an eye on it while doing other work.
 
-## CLI commands
+## Every World CUA command works inside a display
+
+Pass `-D <id>` (or `--display <id>`, or `WORLD_DISPLAY=<id>`) to any World command — `see`, `run`, `ax`, `windows`, `focus`, `open`, `clipboard`, `sh` — and it runs directly inside that isolated display instead of your main desktop. Over MCP, pass `display: "<id>"` on any tool call.
 
 ```bash
 # Create a 1280x800 display
 world displays create --name "Work" --width 1280 --height 800
 
-# Open a URL or app inside that display
-world displays open disp-abc123 "https://linear.app"
+# Open an app or URL inside that display
+world -D disp-abc123 open "https://linear.app"
 
-# Take a screenshot
-world displays see disp-abc123 --out shot.jpg
+# Run full batched CUA (semantic clicks, UI settle detection, trailing screenshot)
+world -D disp-abc123 run -s "click 420 260" -s "type hello" --see --cursor
 
-# Pause the agent / hand back control
+# Inspect native AX / CDP controls or windows scoped to the display
+world -D disp-abc123 ax --query "Sign in"
+world -D disp-abc123 windows
+
+# Pause the agent / hand back control (blocks all agent -D commands while taken over)
 world displays takeover disp-abc123
 world displays handback disp-abc123
 

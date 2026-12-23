@@ -10,8 +10,8 @@
 //!   or drivers are needed. Retains the `CGVirtualDisplay` object for the lifetime
 //!   of the display and captures / targets that display's `CGDirectDisplayID`.
 
-use crate::platform::{CapturedImage, DesktopDriver};
-use crate::types::{ImageFormatKind, WindowInfo};
+use crate::platform::{CapturedImage, DesktopDriver, LumaSample, PlatformStatus};
+use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -604,6 +604,486 @@ impl DisplayManager {
             "op": req.op,
             "control": g.info.control,
         }))
+    }
+
+    /// Return a `DesktopDriver` adapter scoped to the given virtual display so every CUA
+    /// operation (`see`, `windows`, `focus`, `open`, `ax`, `run`, `clipboard`) works
+    /// identically inside a display while respecting Human Takeover.
+    pub fn driver_for(&self, id: &str) -> Result<Arc<dyn DesktopDriver>> {
+        let inst = self.get_instance(id)?;
+        Ok(Arc::new(DisplayDriver { inst }))
+    }
+
+    /// Return the OS display string (e.g. `:90` on Linux) for `world sh --display`.
+    pub fn display_ref_for(&self, id: &str) -> Result<String> {
+        let inst = self.get_instance(id)?;
+        let g = inst.lock().unwrap();
+        Ok(g.info.display_ref.clone())
+    }
+}
+
+/// Full `DesktopDriver` implementation scoped to a single virtual display.
+///
+/// - On **Linux**, every operation runs directly against the display's isolated Xvfb `Platform` driver.
+/// - On **macOS**, captures, luma sampling, pointer coordinates, window listing, and AX hit-testing
+///   are scoped to the display's `CGDirectDisplayID` and translated between display-local and global
+///   Quartz coordinates automatically.
+/// - All mutating agent actions are blocked when `DisplayControl::Human` (Take Over) is active.
+struct DisplayDriver {
+    inst: Arc<Mutex<DisplayInstance>>,
+}
+
+impl DisplayDriver {
+    fn ensure_agent_control(g: &DisplayInstance) -> Result<()> {
+        if g.info.control == DisplayControl::Human {
+            bail!(
+                "display {} is currently under human takeover; hand control back before running agent actions",
+                g.info.id
+            );
+        }
+        Ok(())
+    }
+
+    fn note_action(g: &mut DisplayInstance, label: &str) {
+        g.info.last_activity_ms = now_unix_ms();
+        g.info.last_action = Some(format!("agent:{label}"));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_bounds(g: &DisplayInstance) -> (i32, i32, u32, u32) {
+        macos_virtual::display_bounds(g.mac_virtual.display_id()).unwrap_or((
+            g.info.origin_x.unwrap_or(0),
+            g.info.origin_y.unwrap_or(0),
+            g.info.width,
+            g.info.height,
+        ))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_windows_in_display(g: &DisplayInstance) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)> {
+        let (focused, all) = g.driver.windows()?;
+        let (ox, oy, rw, rh) = Self::mac_bounds(g);
+        let in_disp = |w: &WindowInfo| -> bool {
+            let cx = w.bounds.x + w.bounds.w / 2;
+            let cy = w.bounds.y + w.bounds.h / 2;
+            cx >= ox && cx < ox + rw as i32 && cy >= oy && cy < oy + rh as i32
+        };
+        let to_local = |mut w: WindowInfo| -> WindowInfo {
+            w.bounds.x -= ox;
+            w.bounds.y -= oy;
+            w
+        };
+        let filtered: Vec<WindowInfo> = all.into_iter().filter(|w| in_disp(w)).map(to_local).collect();
+        let foc = focused.filter(|w| in_disp(w)).map(to_local);
+        Ok((foc, filtered))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn mac_default_window_id(g: &DisplayInstance, requested: Option<u32>) -> Option<u32> {
+        if requested.is_some() {
+            return requested;
+        }
+        let Ok((foc, wins)) = Self::mac_windows_in_display(g) else {
+            return None;
+        };
+        foc.map(|w| w.id).or_else(|| wins.first().map(|w| w.id))
+    }
+}
+
+impl DesktopDriver for DisplayDriver {
+    fn status(&self) -> Result<PlatformStatus> {
+        let g = self.inst.lock().unwrap();
+        let mut st = g.driver.status()?;
+        #[cfg(target_os = "macos")]
+        {
+            let (_, _, rw, rh) = Self::mac_bounds(&g);
+            st.screen = (rw.min(u16::MAX as u32) as u16, rh.min(u16::MAX as u32) as u16);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            st.screen = (
+                g.info.width.min(u16::MAX as u32) as u16,
+                g.info.height.min(u16::MAX as u32) as u16,
+            );
+        }
+        Ok(st)
+    }
+
+    fn capture(
+        &self,
+        max_width: u32,
+        quality: u8,
+        format: ImageFormatKind,
+        region: Option<Rect>,
+        draw_cursor: bool,
+    ) -> Result<CapturedImage> {
+        let g = self.inst.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.capture(max_width, quality, format, region, draw_cursor)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let cg_id = g.mac_virtual.display_id();
+            crate::platform::capture_display_image(cg_id, max_width, quality, format, region, draw_cursor)
+        }
+    }
+
+    fn sample_luma(&self) -> Result<Option<LumaSample>> {
+        let g = self.inst.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.sample_luma()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let cg_id = g.mac_virtual.display_id();
+            crate::platform::capture_display_luma(cg_id)
+        }
+    }
+
+    fn windows(&self) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)> {
+        let g = self.inst.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.windows()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            Self::mac_windows_in_display(&g)
+        }
+    }
+
+    fn pointer(&self) -> Option<PointerInfo> {
+        let g = self.inst.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.pointer()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, _, _) = Self::mac_bounds(&g);
+            g.driver.pointer().map(|mut p| {
+                p.x -= ox;
+                p.y -= oy;
+                p
+            })
+        }
+    }
+
+    fn focus(&self, id: Option<u32>, query: Option<&str>) -> Result<Option<WindowInfo>> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "focus");
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.focus(id, query)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, _, _) = Self::mac_bounds(&g);
+            let target_id = if let Some(explicit) = id {
+                Some(explicit)
+            } else if let Some(q) = query {
+                let q_lc = q.to_ascii_lowercase();
+                let (_, wins) = Self::mac_windows_in_display(&g)?;
+                wins.into_iter()
+                    .find(|w| {
+                        w.title.to_ascii_lowercase().contains(&q_lc)
+                            || w.app.to_ascii_lowercase().contains(&q_lc)
+                    })
+                    .map(|w| w.id)
+            } else {
+                None
+            };
+            let focused = if target_id.is_some() {
+                g.driver.focus(target_id, None)?
+            } else {
+                g.driver.focus(None, query)?
+            };
+            Ok(focused.map(|mut w| {
+                w.bounds.x -= ox;
+                w.bounds.y -= oy;
+                w
+            }))
+        }
+    }
+
+    fn open(&self, target: &str) -> Result<String> {
+        let target = target.trim();
+        ensure!(!target.is_empty(), "open target cannot be empty");
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        let display_ref = g.info.display_ref.clone();
+        let w = g.info.width;
+        let h = g.info.height;
+
+        #[cfg(target_os = "linux")]
+        {
+            let is_url = target.starts_with("http://") || target.starts_with("https://");
+            let mut cmd = if is_url {
+                let browser = which_bin("google-chrome")
+                    .or_else(|| which_bin("chromium"))
+                    .or_else(|| which_bin("chromium-browser"))
+                    .or_else(|| which_bin("firefox"))
+                    .ok_or_else(|| anyhow!("no browser binary found in PATH"))?;
+                let mut c = Command::new(&browser);
+                if browser.contains("chrome") || browser.contains("chromium") {
+                    let profile = format!("/tmp/world-display-{}", g.info.id);
+                    c.args([
+                        &format!("--user-data-dir={profile}"),
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--disable-gpu",
+                        "--disable-dev-shm-usage",
+                        "--disable-software-rasterizer",
+                        "--window-position=0,0",
+                        &format!("--window-size={w},{h}"),
+                        "--new-window",
+                        target,
+                    ]);
+                } else {
+                    c.arg(target);
+                }
+                c
+            } else {
+                let mut c = Command::new("sh");
+                c.args(["-c", target]);
+                c
+            };
+            cmd.env("DISPLAY", &display_ref)
+                .env_remove("WAYLAND_DISPLAY")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let child = cmd
+                .spawn()
+                .with_context(|| format!("failed to open {target:?} in {display_ref}"))?;
+            let pid = child.id();
+            g.spawned_pids.push(pid);
+            Self::note_action(&mut g, &format!("open:{target}"));
+            Ok(format!("opened {target} in display {} (pid {pid})", g.info.id))
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, rw, rh) = Self::mac_bounds(&g);
+            let is_url = target.starts_with("http://") || target.starts_with("https://");
+            if is_url {
+                let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+                if std::path::Path::new(chrome).exists() {
+                    let profile = format!("/tmp/world-display-{}", g.info.id);
+                    let child = Command::new(chrome)
+                        .args([
+                            &format!("--user-data-dir={profile}"),
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                            &format!("--window-position={ox},{oy}"),
+                            &format!("--window-size={rw},{rh}"),
+                            "--new-window",
+                            target,
+                        ])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .context("failed to spawn Chrome on virtual display")?;
+                    let pid = child.id();
+                    g.spawned_pids.push(pid);
+                    Self::note_action(&mut g, &format!("open:{target}"));
+                    return Ok(format!("opened {target} in display {} (pid {pid})", g.info.id));
+                }
+            }
+            let msg = g.driver.open(target)?;
+            for _ in 0..8 {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                if crate::platform::move_focused_window_to_rect(ox, oy, rw, rh) {
+                    break;
+                }
+            }
+            Self::note_action(&mut g, &format!("open:{target}"));
+            Ok(msg)
+        }
+    }
+
+    fn click(&self, x: i32, y: i32, button: u8, clicks: u8, modifiers: &[String]) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "click");
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.click(x, y, button, clicks, modifiers)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, _, _) = Self::mac_bounds(&g);
+            crate::platform::click_global(ox + x, oy + y, button, clicks, modifiers)
+        }
+    }
+
+    fn move_cursor(&self, x: i32, y: i32, instant: bool) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "move");
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.move_cursor(x, y, instant)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, _, _) = Self::mac_bounds(&g);
+            crate::platform::move_cursor_global(ox + x, oy + y, instant)
+        }
+    }
+
+    fn drag(
+        &self,
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        button: u8,
+        ms: u32,
+        modifiers: &[String],
+    ) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "drag");
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.drag(x1, y1, x2, y2, button, ms, modifiers)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, _, _) = Self::mac_bounds(&g);
+            crate::platform::drag_global(ox + x1, oy + y1, ox + x2, oy + y2, button, ms, modifiers)
+        }
+    }
+
+    fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: &[String]) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "scroll");
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.scroll(x, y, dx, dy, modifiers)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, _, _) = Self::mac_bounds(&g);
+            crate::platform::scroll_global(ox + x, oy + y, dx, dy, modifiers)
+        }
+    }
+
+    fn key(&self, combo: &str, count: u8) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "key");
+        g.driver.key(combo, count)
+    }
+
+    fn key_hold(&self, key: &str, ms: u64) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "key_hold");
+        g.driver.key_hold(key, ms)
+    }
+
+    fn type_text(&self, text: &str, enter: bool) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "type");
+        g.driver.type_text(text, enter)
+    }
+
+    fn paste_text(&self, text: &str, enter: bool) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "paste");
+        g.driver.paste_text(text, enter)
+    }
+
+    fn clipboard_get(&self) -> Result<String> {
+        let g = self.inst.lock().unwrap();
+        g.driver.clipboard_get()
+    }
+
+    fn clipboard_set(&self, text: &str) -> Result<()> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "clipboard");
+        g.driver.clipboard_set(text)
+    }
+
+    fn ax_controls(
+        &self,
+        query: Option<&str>,
+        window_id: Option<u32>,
+    ) -> Result<(Option<WindowInfo>, Vec<ControlInfo>, Option<String>)> {
+        let g = self.inst.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.ax_controls(query, window_id)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, _, _) = Self::mac_bounds(&g);
+            let wid = Self::mac_default_window_id(&g, window_id);
+            let (active, mut controls, note) = g.driver.ax_controls(query, wid)?;
+            let active = active.map(|mut w| {
+                w.bounds.x -= ox;
+                w.bounds.y -= oy;
+                w
+            });
+            for c in &mut controls {
+                if let Some(ref mut b) = c.bounds {
+                    b.x -= ox;
+                    b.y -= oy;
+                }
+            }
+            Ok((active, controls, note))
+        }
+    }
+
+    fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "ax_press");
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.ax_press(id, window_id)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let wid = Self::mac_default_window_id(&g, window_id);
+            g.driver.ax_press(id, wid)
+        }
+    }
+
+    fn ax_fill(&self, id: &str, text: &str, enter: bool, window_id: Option<u32>) -> Result<String> {
+        let mut g = self.inst.lock().unwrap();
+        Self::ensure_agent_control(&g)?;
+        Self::note_action(&mut g, "ax_fill");
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.ax_fill(id, text, enter, window_id)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let wid = Self::mac_default_window_id(&g, window_id);
+            g.driver.ax_fill(id, text, enter, wid)
+        }
+    }
+
+    fn ax_text(&self, window_id: Option<u32>, max_chars: usize) -> Result<Option<String>> {
+        let g = self.inst.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.ax_text(window_id, max_chars)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let wid = Self::mac_default_window_id(&g, window_id);
+            g.driver.ax_text(wid, max_chars)
+        }
     }
 }
 

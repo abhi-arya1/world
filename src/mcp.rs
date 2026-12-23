@@ -169,6 +169,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "host": { "type": "string", "description": "Optional remote host label, Tailscale DNS, or 100.x IP" },
+                    "display": { "type": "string", "description": "Optional virtual display ID (e.g. disp-xxxxxx) to scope this screenshot & AX capture to an isolated display" },
                     "max_width": { "type": "integer", "description": "Max output width px (default 1024; 0 = native)" },
                     "quality": { "type": "integer", "description": "JPEG quality 30..95 (default 78)" },
                     "format": { "type": "string", "enum": ["jpeg", "png"], "description": "Image format (default jpeg)" },
@@ -197,6 +198,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "host": { "type": "string" },
+                    "display": { "type": "string", "description": "Optional virtual display ID (e.g. disp-xxxxxx) to run the entire batch inside an isolated display" },
                     "steps": {
                         "type": "array",
                         "description": "Ordered step objects: click({id}|{selector}|{text}|{x,y}), fill({id|selector|query,text,enter?}) (alias: value; sets native AT-SPI/AX or CDP field directly, or focused paste if untargeted), paste({text: string|string[], enter?}), type({text,enter?}), key({combo,count?,ms?}), move({x,y}), drag({x1,y1,x2,y2,ms?}), scroll({x?,y?,dy,dx?}), open({target,wait?}), focus({target}), wait({window?|ax?|selector?|ms?,timeout_ms?}), expect({window?,app?}), sleep({ms}), settle({max_ms?}).",
@@ -243,6 +245,7 @@ fn tool_definitions(expose_fs: bool) -> Value {
                 "type": "object",
                 "properties": {
                     "host": { "type": "string" },
+                    "display": { "type": "string", "description": "Optional virtual display ID to scope AX/CDP inspection" },
                     "query": { "type": "string", "description": "Filter controls by label/role substring" },
                     "press": { "type": "string", "description": "Exact control ID (ax-... or cdp:N) to press natively" },
                     "window": { "type": "integer", "description": "Optional window ID (inspect/press without stealing focus)" },
@@ -267,7 +270,8 @@ fn tool_definitions(expose_fs: bool) -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "host": { "type": "string" }
+                    "host": { "type": "string" },
+                    "display": { "type": "string", "description": "Optional virtual display ID to list windows inside that display" }
                 }
             }
         }),
@@ -607,6 +611,12 @@ async fn call_tool(
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .or(default_server);
+    let display_arg = args
+        .get("display")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
 
     match name {
         "world_status" => {
@@ -615,7 +625,7 @@ async fn call_tool(
             Ok(ToolOutput::text(serde_json::to_string(&st)?))
         }
         "world_windows" => {
-            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let c = Client::resolve(host_arg, timeout, autostart).await?.with_display(display_arg);
             let resp = c.windows().await?;
             Ok(ToolOutput::text(serde_json::to_string(&compact_windows_resp(&resp))?))
         }
@@ -630,7 +640,7 @@ async fn call_tool(
                 ax: parse_ax_mode_arg(&args, AxMode::Diff)?,
                 ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(48)),
             };
-            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let c = Client::resolve(host_arg, timeout, autostart).await?.with_display(display_arg);
             let resp = c.see(&req).await?;
             let meta = compact_see_meta(&resp);
             Ok(ToolOutput::ok(vec![
@@ -672,12 +682,12 @@ async fn call_tool(
                     ax: parse_ax_mode_arg(&args, AxMode::Diff)?,
                     ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(48)),
                 };
-                let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart).await?;
+                let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart).await?.with_display(display_arg);
                 let resp = c.run(&req).await?;
                 return run_resp_to_mcp(resp);
             }
             let open_req = OpenRequest { target, wait, app, timeout_ms };
-            let c = Client::resolve(host_arg, timeout.max(open_req.estimated_timeout()), autostart).await?;
+            let c = Client::resolve(host_arg, timeout.max(open_req.estimated_timeout()), autostart).await?.with_display(display_arg);
             let resp = c.open(&open_req).await?;
             Ok(ToolOutput::text(serde_json::to_string(&resp)?))
         }
@@ -691,7 +701,7 @@ async fn call_tool(
                 _ => return Err(anyhow!("world_focus requires 'target'")),
             };
             let see = args.get("see").and_then(|v| v.as_bool()).unwrap_or(false);
-            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let c = Client::resolve(host_arg, timeout, autostart).await?.with_display(display_arg);
             if see {
                 let req = RunRequest {
                     steps: vec![Step::Focus { id, query }],
@@ -738,7 +748,7 @@ async fn call_tool(
                 limit: args.get("limit").and_then(|v| v.as_u64()).map(|v| v as usize),
                 text: args.get("text").and_then(|v| v.as_bool()).unwrap_or(false),
             };
-            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let c = Client::resolve(host_arg, timeout, autostart).await?.with_display(display_arg);
             let resp = c.ax(&req).await?;
             Ok(ToolOutput::text(serde_json::to_string(&compact_ax_resp(&resp))?))
         }
@@ -779,13 +789,13 @@ async fn call_tool(
                 ax: parse_ax_mode_arg(&args, AxMode::Diff)?,
                 ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(48)),
             };
-            let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart).await?;
+            let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart).await?.with_display(display_arg);
             let resp = c.run(&req).await?;
             run_resp_to_mcp(resp)
         }
         "world_clipboard" => {
             let text = args.get("set").and_then(|v| v.as_str()).map(str::to_string);
-            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let c = Client::resolve(host_arg, timeout, autostart).await?.with_display(display_arg);
             let resp = c.clipboard(&ClipboardRequest { text }).await?;
             Ok(ToolOutput::text(serde_json::to_string(&resp)?))
         }
@@ -798,7 +808,7 @@ async fn call_tool(
             let cwd = args.get("cwd").and_then(|v| v.as_str()).map(str::to_string);
             let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(30_000);
             let req_timeout = Duration::from_millis(timeout_ms.clamp(1000, 300_000) + 5000);
-            let c = Client::resolve(host_arg, timeout.max(req_timeout), autostart).await?;
+            let c = Client::resolve(host_arg, timeout.max(req_timeout), autostart).await?.with_display(display_arg);
             let resp = c.exec(&ExecRequest { command, cwd, timeout_ms, stdin: None }).await?;
             Ok(ToolOutput::text(serde_json::to_string(&resp)?))
         }

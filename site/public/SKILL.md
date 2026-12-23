@@ -60,13 +60,14 @@ If the user wants you to reach another Mac or Linux desktop:
 ```sh
 world status                                      # Check daemon & permissions
 world displays create --name "Browser"            # Spin up an isolated virtual screen
-world displays open <id> "https://github.com"     # Open a URL or app inside that screen
-world displays see <id>                           # Capture the display
+world -D <id> open "https://github.com"           # Open a URL or app inside that screen
+world -D <id> see --cursor                        # Capture the display + inline AX controls
+world -D <id> run -s "click 420 260" --see        # Full batched CUA inside the display
+world -D <id> ax --query "Sign in"                # Inspect native UI elements inside the display
+world -D <id> windows                             # List windows inside the display
 world displays takeover <id>                      # Pause agent input so human takes over
 world displays handback <id>                      # Return control to the agent
 world displays destroy <id>                       # Tear down the display
-world ax --query "Sign in"                        # Inspect native UI elements (AX / AT-SPI2)
-world windows                                     # List open windows
 world config path                                 # Show resolved ~/.world/ paths
 ```
 

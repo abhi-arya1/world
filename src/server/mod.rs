@@ -408,6 +408,12 @@ async fn handle_request(
     // Handle browser origins on Tailscale Serve: allow same-origin (dashboard served at https://<world-device>.ts.net/)
     // and chrome-extension:// / moz-extension:// origins; block unrelated third-party sites.
     let origin = headers.get("origin").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let target_display = headers
+        .get(DISPLAY_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let host_hdr = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
     let is_ext_origin = origin
         .as_deref()
@@ -579,7 +585,7 @@ async fn handle_request(
         None
     };
 
-    let res = dispatch(state, method, &path, body_bytes, effective_caller).await;
+    let res = dispatch(state, method, &path, body_bytes, effective_caller, target_display).await;
     let mut out = match res {
         Ok(r) => r,
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
@@ -788,7 +794,7 @@ async fn handle_bridge_request_authed(
         }
         (Method::GET, "/status" | "/mods")
         | (Method::POST, "/mods/init" | "/mods/toggle" | "/mods/remove" | "/events/poll" | "/events/emit") => {
-            match dispatch(state.clone(), method, path, body, "local-bridge".into()).await {
+            match dispatch(state.clone(), method, path, body, "local-bridge".into(), None).await {
                 Ok(r) => r,
                 Err(e) => bridge_json(StatusCode::INTERNAL_SERVER_ERROR, &ErrorResponse { ok: false, error: format!("{e:#}") }),
             }
@@ -854,8 +860,19 @@ async fn dispatch(
     path: &str,
     body: Bytes,
     caller: String,
+    target_display: Option<String>,
 ) -> Result<Response<RespBody>> {
-    let driver = state.driver.clone();
+    let (driver, exec_display_override): (Arc<dyn DesktopDriver>, Option<String>) =
+        if let Some(ref disp_id) = target_display {
+            let d = match state.displays.driver_for(disp_id) {
+                Ok(d) => d,
+                Err(e) => return Ok(err_resp(StatusCode::NOT_FOUND, format!("{e:#}"))),
+            };
+            let dref = state.displays.display_ref_for(disp_id).ok();
+            (d, dref)
+        } else {
+            (state.driver.clone(), state.display.clone())
+        };
     match (method, path) {
         (Method::GET, "/status" | "/health") => {
             let (st, active, open_apps, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
@@ -1069,7 +1086,7 @@ async fn dispatch(
                 return Ok(err_resp(StatusCode::FORBIDDEN, "shell execution is disabled on this server (--no-exec)"));
             }
             let req: ExecRequest = serde_json::from_slice(&body).context("invalid ExecRequest")?;
-            let resp = execute_shell(req, state.display.as_deref()).await?;
+            let resp = execute_shell(req, exec_display_override.as_deref()).await?;
             Ok(json_resp(StatusCode::OK, &resp))
         }
         (Method::POST, "/fs/read") => {
