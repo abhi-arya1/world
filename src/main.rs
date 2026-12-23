@@ -18,7 +18,7 @@ mod tailscale;
 mod types;
 mod ui;
 mod update;
-mod vad;
+mod displays;
 mod web_ui;
 
 use cli_parse::*;
@@ -600,15 +600,15 @@ enum Command {
         cmd: Option<ConfigCmd>,
     },
 
-    /// Virtual Agent Displays (isolated offscreen displays + 1-click human PiP takeover)
-    Vad {
+    /// Isolated Displays (isolated offscreen displays + 1-click human PiP takeover)
+    Displays {
         #[command(subcommand)]
-        cmd: VadCmd,
+        cmd: DisplaysCmd,
     },
 }
 
 #[derive(Subcommand)]
-pub(crate) enum VadCmd {
+pub(crate) enum DisplaysCmd {
     /// List active virtual agent displays
     List,
     /// Create a new virtual agent display (Xvfb on Linux, CGVirtualDisplay on macOS)
@@ -1067,7 +1067,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             handle_browser_fetch(url, method, body, headers, host_match, timeout_ms, cli.server.as_deref(), timeout, autostart, cli.json).await
         }
         Command::Config { cmd } => handle_config(cmd, cli.json),
-        Command::Vad { cmd } => handle_vad(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
+        Command::Displays { cmd } => handle_displays(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
         Command::Status => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let st = c.status().await?;

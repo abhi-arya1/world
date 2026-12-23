@@ -5,6 +5,8 @@ use anyhow::Result;
 pub mod cdp;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{capture_display_image, click_global, move_cursor_global, scroll_global};
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

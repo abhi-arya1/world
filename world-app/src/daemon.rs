@@ -36,6 +36,26 @@ pub struct ApprovalItem {
     pub created_ms: u64,
 }
 
+#[allow(dead_code)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DisplayEntry {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub backend: String,
+    #[serde(default)]
+    pub display_ref: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    #[serde(default)]
+    pub control: String,
+    #[serde(default)]
+    pub last_action: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct DaemonSnapshot {
     pub online: bool,
@@ -47,6 +67,7 @@ pub struct DaemonSnapshot {
     pub tailscale_url: Option<String>,
     pub tailscale_auth_url: Option<String>,
     pub apps: Vec<WorldAppEntry>,
+    pub displays: Vec<DisplayEntry>,
     pub pending_approvals: Vec<ApprovalItem>,
 }
 
@@ -261,6 +282,17 @@ pub fn fetch_snapshot() -> DaemonSnapshot {
                 });
             }
         }
+        if let Some(disp_body) = http_get("/displays") {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&disp_body) {
+                if let Some(arr) = v.get("displays").and_then(|x| x.as_array()) {
+                    for item in arr {
+                        if let Ok(d) = serde_json::from_value::<DisplayEntry>(item.clone()) {
+                            snap.displays.push(d);
+                        }
+                    }
+                }
+            }
+        }
         if let Some(apr_body) = http_get("/approvals?pending=1") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&apr_body) {
                 if let Some(arr) = v.get("approvals").and_then(|x| x.as_array()) {
@@ -276,6 +308,62 @@ pub fn fetch_snapshot() -> DaemonSnapshot {
         }
     }
     snap
+}
+
+pub fn create_display(name: &str, width: u32, height: u32) -> Option<DisplayEntry> {
+    let body = serde_json::json!({ "name": name, "width": width, "height": height }).to_string();
+    let resp = http_post_json("/displays", &body)?;
+    let v: serde_json::Value = serde_json::from_str(&resp).ok()?;
+    serde_json::from_value(v.get("display")?.clone()).ok()
+}
+
+pub fn destroy_display(id: &str) -> bool {
+    http_request("DELETE", &format!("/displays/{id}"), None).is_some()
+}
+
+pub fn set_display_control(id: &str, human: bool) -> bool {
+    let sub = if human { "takeover" } else { "handback" };
+    http_post_json(&format!("/displays/{id}/{sub}"), "{}").is_some()
+}
+
+pub fn send_display_input(id: &str, payload: serde_json::Value) -> bool {
+    http_post_json(&format!("/displays/{id}/input"), &payload.to_string()).is_some()
+}
+
+/// Fetches a raw RGBA frame from /displays/:id/frame.rgba for zero-dependency Rune GPU rendering.
+pub fn fetch_display_frame_rgba(id: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let addr: SocketAddr = format!("127.0.0.1:{BRIDGE_PORT}").parse().ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let req = format!(
+        "GET /displays/{id}/frame.rgba HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).ok()?;
+    let mut raw = Vec::new();
+    let _ = stream.read_to_end(&mut raw);
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let headers = String::from_utf8_lossy(&raw[..sep]);
+    let status_line = headers.lines().next().unwrap_or("");
+    if !status_line.contains(" 200 ") {
+        return None;
+    }
+    let mut w: u32 = 0;
+    let mut h: u32 = 0;
+    for line in headers.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            match k.trim().to_ascii_lowercase().as_str() {
+                "x-display-width" => w = v.trim().parse().unwrap_or(0),
+                "x-display-height" => h = v.trim().parse().unwrap_or(0),
+                _ => {}
+            }
+        }
+    }
+    let body = raw[sep + 4..].to_vec();
+    if w == 0 || h == 0 || body.len() != (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    Some((w, h, body))
 }
 
 pub fn decide_approval(id: &str, approve: bool) -> bool {

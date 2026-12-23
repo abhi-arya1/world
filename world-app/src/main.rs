@@ -1,6 +1,7 @@
 mod bridge;
 mod daemon;
 mod design;
+mod displays_ui;
 mod icons;
 mod inspector;
 mod settings;
@@ -28,7 +29,7 @@ use design::{
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Color, ColorScheme, Cx, DisplayTarget, El, Key, KeyEvent,
-    OverlayHandle, OverlayPlacement, OverlaySpec, ScreenEdge, SharedWindowSpec, TextEdit,
+    OverlayHandle, OverlayPlacement, OverlaySpec, Pixels, ScreenEdge, SharedWindowSpec, TextEdit,
     Titlebar, Tray, TrayEvent, TraySpec, Tx, Waker, WindowOptions,
     WindowSpec, col, el, row, text, text_input,
 };
@@ -58,6 +59,11 @@ pub(crate) struct HostState {
     settings: AppSettings,
     user_overlay: user_config::UserScriptOverlay,
     show_settings: bool,
+    show_displays: bool,
+    selected_display: Option<String>,
+    display_frame: Option<Pixels>,
+    pip_visible: bool,
+    pip_overlay: Option<OverlayHandle<displays_ui::DisplayPipState>>,
     settings_section: SettingsSection,
     active_app: Option<String>,
     script: Option<Script>,
@@ -102,6 +108,11 @@ impl HostState {
             settings,
             user_overlay,
             show_settings: false,
+            show_displays: false,
+            selected_display: None,
+            display_frame: None,
+            pip_visible: false,
+            pip_overlay: None,
             settings_section: SettingsSection::Themes,
             active_app: None,
             script: None,
@@ -141,6 +152,15 @@ impl HostState {
                 s.snap.tailscale_url = None;
                 s.snap.tailscale_dns = None;
                 s.snap.tailscale_auth_url = None;
+            } else if a == "--preview-displays" {
+                s.perms_dismissed = true;
+                s.show_displays = true;
+                if let Some(first) = s.snap.displays.first() {
+                    s.selected_display = Some(first.id.clone());
+                    if let Some((w, h, rgba)) = daemon::fetch_display_frame_rgba(&first.id) {
+                        s.display_frame = Some(Pixels::from_rgba(w, h, rgba));
+                    }
+                }
             }
         }
         s
@@ -554,7 +574,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
     );
 
     // Home nav row
-    let on_home = s.active_app.is_none() && !s.show_settings;
+    let on_home = s.active_app.is_none() && !s.show_settings && !s.show_displays;
     rail = rail.child(
         row()
             .key("nav-home")
@@ -572,6 +592,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .on_press(|s: &mut HostState, _tx: &mut Tx| {
                 s.active_app = None;
                 s.show_settings = false;
+                s.show_displays = false;
                 s.script = None;
                 s.script_dir = None;
                 s.status_note = None;
@@ -584,6 +605,59 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
                     .color(if on_home { p.ink } else { p.ink_secondary }),
             ),
     );
+
+    // Displays nav row
+    let on_displays = s.show_displays && !s.show_settings;
+    let disp_count = s.snap.displays.len();
+    let mut disp_nav = row()
+        .key("nav-displays")
+        .role("button")
+        .label("Displays")
+        .w_full()
+        .h(32.0)
+        .px(10.0)
+        .gap(9.0)
+        .center_y()
+        .radius(rad::ROW)
+        .continuous_corners()
+        .fill(if on_displays { p.press } else { Color::TRANSPARENT })
+        .hover(if on_displays { p.press } else { p.hover })
+        .on_press(|s: &mut HostState, _tx: &mut Tx| {
+            s.active_app = None;
+            s.show_settings = false;
+            s.show_displays = true;
+            s.script = None;
+            s.script_dir = None;
+            if s.selected_display.is_none() {
+                s.selected_display = s.snap.displays.first().map(|d| d.id.clone());
+            }
+        })
+        .child(ui_icon(&icons::SCREEN, if on_displays { p.ink } else { p.ink_secondary }))
+        .child(
+            text("Displays")
+                .font(ty::CONTROL)
+                .color(if on_displays { p.ink } else { p.ink_secondary }),
+        )
+        .child(el().grow(1.0));
+    if disp_count > 0 {
+        let any_human = s.snap.displays.iter().any(|d| d.control == "human");
+        disp_nav = disp_nav.child(
+            row()
+                .h(18.0)
+                .px(6.0)
+                .gap(4.0)
+                .center_y()
+                .radius(9.0)
+                .fill(p.surface)
+                .child(
+                    el().size(5.0, 5.0)
+                        .radius(3.0)
+                        .fill(if any_human { p.pending } else { p.live }),
+                )
+                .child(text(disp_count.to_string()).font(ty::LABEL).color(p.ink_secondary)),
+        );
+    }
+    rail = rail.child(disp_nav);
 
     // Spaces section
     if !s.snap.apps.is_empty() {
@@ -598,7 +672,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
 
         let mut list = col().key("sidebar-spaces").w_full().gap(2.0);
         for app in s.snap.apps.iter().take(12) {
-            let active = !s.show_settings && s.active_app.as_deref() == Some(app.id.as_str());
+            let active = !s.show_settings && !s.show_displays && s.active_app.as_deref() == Some(app.id.as_str());
             let id = app.id.clone();
             let title = app.title.clone();
             list = list.child(
@@ -616,6 +690,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
                     .fill(if active { p.press } else { Color::TRANSPARENT })
                     .hover(if active { p.press } else { p.hover })
                     .on_press(move |s: &mut HostState, _tx: &mut Tx| {
+                        s.show_displays = false;
                         s.open_app(&id);
                     })
                     .child(ui_icon(
@@ -761,6 +836,27 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             )
             .child(el().w_full().h(0.5).fill(p.hairline))
             .child(el().w_full().grow(1.0).child(settings_view(s, p)))
+    } else if s.show_displays {
+        col()
+            .key("displays-panel-body")
+            .w_full()
+            .h_full()
+            .child(
+                row()
+                    .key("displays-panel-header")
+                    .w_full()
+                    .h(if collapsed { TITLEBAR_H } else { 40.0 })
+                    .pl(header_left_pad)
+                    .pr(14.0)
+                    .gap(8.0)
+                    .center_y()
+                    .window_drag()
+                    .child(sidebar_btn)
+                    .child(text("Displays").font(ty::CONTROL).color(p.ink))
+                    .child(el().grow(1.0)),
+            )
+            .child(el().w_full().h(0.5).fill(p.hairline))
+            .child(el().w_full().grow(1.0).child(displays_ui::displays_panel_view(s, p)))
     } else if let Some(script) = &s.script {
         let active_id = s.active_app.clone().unwrap_or_default();
         let active_title = s
@@ -927,6 +1023,7 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
         .child(
             el().key("panel-well")
                 .grow(1.0)
+                .min_w(0.0)
                 .h_full()
                 .pt(8.0)
                 .pr(8.0)
@@ -1059,6 +1156,19 @@ fn main() {
             InspectRingState { visible: false },
         );
 
+        let pip_overlay: OverlayHandle<displays_ui::DisplayPipState> = host_app.overlay(
+            OverlaySpec::new("world-display-pip", (400.0, 278.0), displays_ui::display_pip_view)
+                .edge(ScreenEdge::Bottom)
+                .margin(16.0)
+                .align(Align::End)
+                .inset(16.0)
+                .interactive(true),
+            displays_ui::DisplayPipState {
+                settings: initial_settings.clone(),
+                ..Default::default()
+            },
+        );
+
         let inspect_spec = AppSpec::new(
             "World Inspector",
             (340.0, 48.0),
@@ -1153,11 +1263,13 @@ fn main() {
         let self_for_host = host_handle.clone();
         let sup_for_host = supervisor.clone();
         let rect_for_host = shared_host_rect.clone();
+        let pip_for_host = pip_overlay.clone();
         host_handle.update(move |h, _| {
             h.launcher = Some(pal_for_host);
             h.self_handle = Some(self_for_host);
             h.supervisor = sup_for_host;
             h.window_rect = rect_for_host;
+            h.pip_overlay = Some(pip_for_host);
         });
 
         if !headless {
@@ -1221,6 +1333,7 @@ fn main() {
             let poll_host = host_handle.clone();
             let poll_pal = palette_handle.clone();
             let poll_overlay = approval_overlay.clone();
+            let poll_pip = pip_overlay.clone();
             let poll_tray = tray_slot.clone();
             let poll_insp = global_inspector.clone();
             let overlay_shown = Arc::new(AtomicBool::new(false));
@@ -1231,7 +1344,13 @@ fn main() {
                 let approvals = snap.pending_approvals.clone();
                 let apps_for_tray = snap.apps.clone();
                 let apps_for_pal = snap.apps.clone();
+                let active_display = snap.displays.first().cloned();
+                let live_frame = active_display
+                    .as_ref()
+                    .and_then(|d| daemon::fetch_display_frame_rgba(&d.id))
+                    .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba));
 
+                let host_frame = live_frame.clone();
                 poll_host.update(move |h, _| {
                     if let Some((kind, since)) = h.daemon_transition {
                         let elapsed = since.elapsed().as_secs_f32();
@@ -1246,8 +1365,19 @@ fn main() {
                             h.daemon_transition = None;
                         }
                     }
+                    if h.selected_display.is_none() {
+                        h.selected_display = snap.displays.first().map(|d| d.id.clone());
+                    }
+                    h.display_frame = host_frame;
                     h.snap = snap;
                     h.perms = perms;
+                });
+
+                poll_pip.update(move |pip, _| {
+                    pip.display = active_display;
+                    if live_frame.is_some() {
+                        pip.frame = live_frame;
+                    }
                 });
 
                 poll_pal.update(move |p, _| {

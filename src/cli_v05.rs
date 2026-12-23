@@ -1,12 +1,14 @@
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+use anyhow::ensure;
 use anyhow::{Context, Result, bail};
 
 use crate::client::Client;
 use crate::types::{
     EventEmitRequest, EventsPollRequest, ModInitRequest, ModSurface, ModToggleRequest,
 };
-use crate::{AppsCmd, ConfigCmd, EventsCmd, ModCmd, VadCmd, WebhookCmd, apps, config, mods, ui};
+use crate::{AppsCmd, ConfigCmd, EventsCmd, ModCmd, DisplaysCmd, WebhookCmd, apps, config, mods, ui};
 
 fn parse_mod_surface(s: &str) -> Result<ModSurface> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -824,8 +826,8 @@ pub(crate) fn handle_config(cmd: Option<ConfigCmd>, json_mode: bool) -> Result<(
     Ok(())
 }
 
-pub(crate) async fn handle_vad(
-    cmd: VadCmd,
+pub(crate) async fn handle_displays(
+    cmd: DisplaysCmd,
     server_arg: Option<&str>,
     timeout: Duration,
     autostart: bool,
@@ -834,13 +836,13 @@ pub(crate) async fn handle_vad(
     let c = Client::resolve(server_arg, timeout, autostart).await?;
     use hyper::Method;
     match cmd {
-        VadCmd::List => {
-            let v = c.raw_json(Method::GET, "/vads", None).await?;
+        DisplaysCmd::List => {
+            let v = c.raw_json(Method::GET, "/displays", None).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
                 return Ok(());
             }
-            let list = v.get("vads").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let list = v.get("displays").and_then(|x| x.as_array()).cloned().unwrap_or_default();
             if list.is_empty() {
                 println!("{} no virtual agent displays active — run `world vad create`", ui::dim("·"));
                 return Ok(());
@@ -857,12 +859,12 @@ pub(crate) async fn handle_vad(
                 println!("  {}  {}  {}  {}x{}  [{}]", ui::bold(id), name, ui::cyan(disp), w, h, badge);
             }
         }
-        VadCmd::Create { name, width, height } => {
+        DisplaysCmd::Create { name, width, height } => {
             let payload = serde_json::json!({ "name": name, "width": width, "height": height });
-            let v = c.raw_json(Method::POST, "/vads", Some(&payload)).await?;
+            let v = c.raw_json(Method::POST, "/displays", Some(&payload)).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
-            } else if let Some(d) = v.get("vad") {
+            } else if let Some(d) = v.get("display") {
                 ui::ok_line(&format!(
                     "created virtual display {} ({}, {}x{}, backend={})",
                     d.get("id").and_then(|x| x.as_str()).unwrap_or("-"),
@@ -873,16 +875,16 @@ pub(crate) async fn handle_vad(
                 ));
             }
         }
-        VadCmd::Open { id, target } => {
-            let v = c.raw_json(Method::POST, &format!("/vads/{id}/open"), Some(&serde_json::json!({ "target": target }))).await?;
+        DisplaysCmd::Open { id, target } => {
+            let v = c.raw_json(Method::POST, &format!("/displays/{id}/open"), Some(&serde_json::json!({ "target": target }))).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 ui::ok_line(&format!("launched in {id} (pid={})", v.get("pid").and_then(|x| x.as_u64()).unwrap_or(0)));
             }
         }
-        VadCmd::See { id, max_width: _, out } => {
-            let v = c.raw_json(Method::GET, &format!("/vads/{id}/frame.json"), None).await?;
+        DisplaysCmd::See { id, max_width: _, out } => {
+            let v = c.raw_json(Method::GET, &format!("/displays/{id}/frame.json"), None).await?;
             let b64 = v.get("image_b64").and_then(|x| x.as_str()).unwrap_or("");
             let path = crate::cli_parse::save_image(b64, crate::types::ImageFormatKind::Jpeg, out)?;
             if json_mode {
@@ -897,33 +899,33 @@ pub(crate) async fn handle_vad(
                 ui::ok_line(&format!("captured {id} -> {}", path.display()));
             }
         }
-        VadCmd::Input { id, op, x, y, text, key, dy, human } => {
+        DisplaysCmd::Input { id, op, x, y, text, key, dy, human } => {
             let payload = serde_json::json!({ "op": op, "x": x, "y": y, "text": text, "key": key, "dy": dy, "human": human });
-            let v = c.raw_json(Method::POST, &format!("/vads/{id}/input"), Some(&payload)).await?;
+            let v = c.raw_json(Method::POST, &format!("/displays/{id}/input"), Some(&payload)).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 ui::ok_line(&format!("sent {op} to {id}"));
             }
         }
-        VadCmd::Takeover { id } => {
-            let v = c.raw_json(Method::POST, &format!("/vads/{id}/takeover"), Some(&serde_json::json!({}))).await?;
+        DisplaysCmd::Takeover { id } => {
+            let v = c.raw_json(Method::POST, &format!("/displays/{id}/takeover"), Some(&serde_json::json!({}))).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 ui::ok_line(&format!("human takeover active on {id} (agent input paused)"));
             }
         }
-        VadCmd::Handback { id } => {
-            let v = c.raw_json(Method::POST, &format!("/vads/{id}/handback"), Some(&serde_json::json!({}))).await?;
+        DisplaysCmd::Handback { id } => {
+            let v = c.raw_json(Method::POST, &format!("/displays/{id}/handback"), Some(&serde_json::json!({}))).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 ui::ok_line(&format!("handed control of {id} back to agent"));
             }
         }
-        VadCmd::Destroy { id } => {
-            let v = c.raw_json(Method::DELETE, &format!("/vads/{id}"), None).await?;
+        DisplaysCmd::Destroy { id } => {
+            let v = c.raw_json(Method::DELETE, &format!("/displays/{id}"), None).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {

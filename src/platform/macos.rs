@@ -814,9 +814,18 @@ fn capture_cgimage(display: CGDirectDisplayID, crop: Option<Rect>) -> Result<CgI
 }
 
 fn capture_image(max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>, draw_cursor: bool) -> Result<CapturedImage> {
-    ensure!(unsafe { CGPreflightScreenCaptureAccess() }, "Screen Recording permission required on macOS");
     let display = unsafe { CGMainDisplayID() };
-    let (sw, sh) = display_dimensions()?;
+    capture_display_image(display, max_width, quality, format, region, draw_cursor)
+}
+
+pub(crate) fn capture_display_image(display: CGDirectDisplayID, max_width: u32, quality: u8, format: ImageFormatKind, region: Option<Rect>, draw_cursor: bool) -> Result<CapturedImage> {
+    ensure!(unsafe { CGPreflightScreenCaptureAccess() }, "Screen Recording permission required on macOS");
+    let b = unsafe { CGDisplayBounds(display) };
+    ensure!(
+        b.size.width.is_finite() && b.size.height.is_finite() && b.size.width >= 1.0 && b.size.height >= 1.0,
+        "invalid display bounds for display {display}"
+    );
+    let (sw, sh) = (b.size.width.round() as u16, b.size.height.round() as u16);
     let actual_crop = region.map(|r| {
         let x = r.x.clamp(0, i32::from(sw).saturating_sub(1));
         let y = r.y.clamp(0, i32::from(sh).saturating_sub(1));
@@ -2341,4 +2350,75 @@ pub fn prompt_missing_permissions() -> PermissionPromptReport {
         prompted_screen_recording: prompted_sr,
         prompted_accessibility: prompted_ax,
     }
+}
+
+/// Click at global Quartz coordinates (supports secondary & virtual displays outside primary bounds).
+pub(crate) fn click_global(x: i32, y: i32, button: u8, clicks: u8, modifiers: &[String]) -> Result<()> {
+    ensure_ax()?;
+    let pt = CGPoint { x: f64::from(x), y: f64::from(y) };
+    let spec = mouse_spec(button)?;
+    let mods = resolve_mods(modifiers)?;
+    let src = EventSource::create()?;
+    let guard = ModGuard::acquire(&src, &mods)?;
+    glide_to(&src, pt, guard.flags, true)?;
+    thread::sleep(Duration::from_millis(20));
+    let count = clicks.clamp(1, 3);
+    for i in 0..count {
+        let cs = i64::from(i + 1);
+        post_mouse(&src, spec.down, pt, spec.cg_button, guard.flags, Some(cs))?;
+        thread::sleep(Duration::from_millis(14));
+        post_mouse(&src, spec.up, pt, spec.cg_button, guard.flags, Some(cs))?;
+        if i + 1 < count {
+            thread::sleep(Duration::from_millis(32));
+        }
+    }
+    guard.release_all();
+    Ok(())
+}
+
+/// Move cursor to global Quartz coordinates (supports virtual displays).
+pub(crate) fn move_cursor_global(x: i32, y: i32, instant: bool) -> Result<()> {
+    ensure_ax()?;
+    let pt = CGPoint { x: f64::from(x), y: f64::from(y) };
+    let src = EventSource::create()?;
+    glide_to(&src, pt, 0, instant)
+}
+
+/// Scroll at global Quartz coordinates (supports virtual displays).
+pub(crate) fn scroll_global(x: i32, y: i32, dx: i32, dy: i32, modifiers: &[String]) -> Result<()> {
+    ensure_ax()?;
+    let pt = CGPoint { x: f64::from(x), y: f64::from(y) };
+    let mods = resolve_mods(modifiers)?;
+    let src = EventSource::create()?;
+    let guard = ModGuard::acquire(&src, &mods)?;
+    glide_to(&src, pt, guard.flags, true)?;
+    thread::sleep(Duration::from_millis(20));
+    if dy != 0 {
+        let dir = if dy > 0 { -1 } else { 1 };
+        let count = dy.unsigned_abs().min(60);
+        for _ in 0..count {
+            let ev = CgEvent::wrap(
+                unsafe { CGEventCreateScrollWheelEvent2(src.0, K_CG_SCROLL_EVENT_UNIT_LINE, 1, dir, 0, 0) },
+                "CGEventCreateScrollWheelEvent2",
+            )?;
+            ev.set_flags(guard.flags);
+            ev.post();
+            thread::sleep(Duration::from_millis(8));
+        }
+    }
+    if dx != 0 {
+        let dir = if dx > 0 { -1 } else { 1 };
+        let count = dx.unsigned_abs().min(60);
+        for _ in 0..count {
+            let ev = CgEvent::wrap(
+                unsafe { CGEventCreateScrollWheelEvent2(src.0, K_CG_SCROLL_EVENT_UNIT_LINE, 2, 0, dir, 0) },
+                "CGEventCreateScrollWheelEvent2",
+            )?;
+            ev.set_flags(guard.flags);
+            ev.post();
+            thread::sleep(Duration::from_millis(8));
+        }
+    }
+    guard.release_all();
+    Ok(())
 }

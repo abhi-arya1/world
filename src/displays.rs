@@ -1,0 +1,878 @@
+//! Virtual Agent Displays (`world displays`) — isolated off-screen displays
+//! where agents work without touching the user's real monitor or cursor, with
+//! live frame streaming and 1-click Human Takeover / Hand Back.
+//!
+//! - **Linux**: spawns an isolated `Xvfb` on a free display (`:90`..`:149`) and
+//!   attaches World's pure-Rust `x11rb` `Platform` driver directly to it.
+//! - **macOS**: uses CoreGraphics' private `CGVirtualDisplay` ObjC runtime API
+//!   (`CGVirtualDisplayDescriptor`, `CGVirtualDisplayMode`, `CGVirtualDisplaySettings`,
+//!   `CGVirtualDisplay`) via dynamic `objc_msgSend` lookup so no private headers
+//!   or drivers are needed. Retains the `CGVirtualDisplay` object for the lifetime
+//!   of the display and captures / targets that display's `CGDirectDisplayID`.
+
+use crate::platform::{CapturedImage, DesktopDriver};
+use crate::types::{ImageFormatKind, WindowInfo};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::process::Child;
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DisplayControl {
+    Agent,
+    Human,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    pub id: String,
+    pub name: String,
+    pub backend: String,
+    pub display_ref: String,
+    pub width: u32,
+    pub height: u32,
+    pub control: DisplayControl,
+    pub created_at_ms: u64,
+    pub last_activity_ms: u64,
+    pub last_action: Option<String>,
+    pub pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cg_display_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_x: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_y: Option<i32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct CreateDisplayRequest {
+    pub name: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DisplayOpenRequest {
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct DisplayInputRequest {
+    pub op: String,
+    #[serde(default)]
+    pub human: bool,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub dx: Option<i32>,
+    pub dy: Option<i32>,
+    pub text: Option<String>,
+    pub key: Option<String>,
+    pub button: Option<String>,
+    #[serde(default)]
+    pub modifiers: Vec<String>,
+}
+
+struct DisplayInstance {
+    info: DisplayInfo,
+    #[cfg(target_os = "linux")]
+    xvfb: Option<Child>,
+    #[cfg(target_os = "linux")]
+    driver: crate::platform::Platform,
+    #[cfg(target_os = "macos")]
+    mac_virtual: macos_virtual::VirtualDisplayHandle,
+    #[cfg(target_os = "macos")]
+    driver: crate::platform::Platform,
+    spawned_pids: Vec<u32>,
+}
+
+impl Drop for DisplayInstance {
+    fn drop(&mut self) {
+        #[cfg(target_os = "linux")]
+        if let Some(mut child) = self.xvfb.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        #[cfg(unix)]
+        for pid in &self.spawned_pids {
+            let _ = Command::new("kill")
+                .args(["-TERM", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+}
+
+pub struct DisplayManager {
+    inner: Mutex<HashMap<String, Arc<Mutex<DisplayInstance>>>>,
+    #[cfg(target_os = "linux")]
+    next_display_num: Mutex<u32>,
+    #[cfg(target_os = "macos")]
+    next_serial: Mutex<u32>,
+}
+
+impl Default for DisplayManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DisplayManager {
+    pub fn new() -> Self {
+        Self {
+            inner: Mutex::new(HashMap::new()),
+            #[cfg(target_os = "linux")]
+            next_display_num: Mutex::new(90),
+            #[cfg(target_os = "macos")]
+            next_serial: Mutex::new(1001),
+        }
+    }
+
+    pub fn list(&self) -> Vec<DisplayInfo> {
+        let map = self.inner.lock().unwrap();
+        let mut items: Vec<DisplayInfo> = map
+            .values()
+            .filter_map(|inst| inst.lock().ok().map(|g| g.info.clone()))
+            .collect();
+        items.sort_by_key(|i| i.created_at_ms);
+        items
+    }
+
+    pub fn get(&self, id: &str) -> Result<DisplayInfo> {
+        let inst = self.get_instance(id)?;
+        let g = inst.lock().unwrap();
+        Ok(g.info.clone())
+    }
+
+    fn get_instance(&self, id: &str) -> Result<Arc<Mutex<DisplayInstance>>> {
+        let map = self.inner.lock().unwrap();
+        map.get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("display {id:?} not found"))
+    }
+
+    pub fn create(&self, req: CreateDisplayRequest) -> Result<DisplayInfo> {
+        let width = req.width.unwrap_or(1280).clamp(640, 3840);
+        let height = req.height.unwrap_or(800).clamp(480, 2160);
+        let now = now_unix_ms();
+        let id = format!("disp-{:06x}", (now ^ ((width as u64) << 8)) & 0x00ff_ffff);
+        let name = req
+            .name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("Display {id}"));
+
+        #[cfg(target_os = "linux")]
+        {
+            let xvfb_bin = which_bin("Xvfb").ok_or_else(|| {
+                anyhow!("Xvfb not found in PATH — install xvfb to create virtual displays on Linux")
+            })?;
+            let display_num = self.alloc_linux_display_num()?;
+            let display_ref = format!(":{display_num}");
+            let screen_spec = format!("{width}x{height}x24");
+            let mut child = Command::new(xvfb_bin)
+                .args([
+                    &display_ref,
+                    "-screen",
+                    "0",
+                    &screen_spec,
+                    "-ac",
+                    "-nolisten",
+                    "tcp",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .context("failed to spawn Xvfb")?;
+            let pid = child.id();
+
+            let sock_path = format!("/tmp/.X11-unix/X{display_num}");
+            let mut ready = false;
+            for _ in 0..40 {
+                if std::path::Path::new(&sock_path).exists() {
+                    ready = true;
+                    break;
+                }
+                if let Ok(Some(st)) = child.try_wait() {
+                    bail!("Xvfb exited immediately with {st}");
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !ready {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("timed out waiting for Xvfb socket {sock_path}");
+            }
+
+            let driver = crate::platform::Platform::connect(Some(&display_ref))?;
+            let _ = driver.status();
+
+            let info = DisplayInfo {
+                id: id.clone(),
+                name,
+                backend: "xvfb".to_string(),
+                display_ref,
+                width,
+                height,
+                control: DisplayControl::Agent,
+                created_at_ms: now,
+                last_activity_ms: now,
+                last_action: Some("created".to_string()),
+                pid: Some(pid),
+                cg_display_id: None,
+                origin_x: Some(0),
+                origin_y: Some(0),
+            };
+            let inst = Arc::new(Mutex::new(DisplayInstance {
+                info: info.clone(),
+                xvfb: Some(child),
+                driver,
+                spawned_pids: Vec::new(),
+            }));
+            self.inner.lock().unwrap().insert(id, inst);
+            Ok(info)
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let serial = {
+                let mut guard = self.next_serial.lock().unwrap();
+                let s = *guard;
+                *guard = guard.wrapping_add(1);
+                s
+            };
+            let mac_virtual = macos_virtual::VirtualDisplayHandle::create(&name, width, height, serial)?;
+            let cg_id = mac_virtual.display_id();
+            let (ox, oy, rw, rh) = macos_virtual::display_bounds(cg_id).unwrap_or((0, 0, width, height));
+            let driver = crate::platform::Platform::connect(None)?;
+            let info = DisplayInfo {
+                id: id.clone(),
+                name,
+                backend: "cgvirtualdisplay".to_string(),
+                display_ref: format!("CGDisplay:{cg_id}"),
+                width: rw,
+                height: rh,
+                control: DisplayControl::Agent,
+                created_at_ms: now,
+                last_activity_ms: now,
+                last_action: Some("created".to_string()),
+                pid: None,
+                cg_display_id: Some(cg_id),
+                origin_x: Some(ox),
+                origin_y: Some(oy),
+            };
+            let inst = Arc::new(Mutex::new(DisplayInstance {
+                info: info.clone(),
+                mac_virtual,
+                driver,
+                spawned_pids: Vec::new(),
+            }));
+            self.inner.lock().unwrap().insert(id, inst);
+            Ok(info)
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (width, height, name, id);
+            bail!("virtual displays are only supported on Linux and macOS")
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn alloc_linux_display_num(&self) -> Result<u32> {
+        let mut guard = self.next_display_num.lock().unwrap();
+        for _ in 0..60 {
+            let n = *guard;
+            *guard = if n >= 149 { 90 } else { n + 1 };
+            let sock = format!("/tmp/.X11-unix/X{n}");
+            let lock = format!("/tmp/.X{n}-lock");
+            if !std::path::Path::new(&sock).exists() && !std::path::Path::new(&lock).exists() {
+                return Ok(n);
+            }
+        }
+        bail!("no free Xvfb display numbers in :90..:149")
+    }
+
+    pub fn destroy(&self, id: &str) -> Result<DisplayInfo> {
+        let inst = self
+            .inner
+            .lock()
+            .unwrap()
+            .remove(id)
+            .ok_or_else(|| anyhow!("display {id:?} not found"))?;
+        let info = inst.lock().unwrap().info.clone();
+        Ok(info)
+    }
+
+    pub fn set_control(&self, id: &str, control: DisplayControl) -> Result<DisplayInfo> {
+        let inst = self.get_instance(id)?;
+        let mut g = inst.lock().unwrap();
+        g.info.control = control;
+        g.info.last_activity_ms = now_unix_ms();
+        g.info.last_action = Some(match control {
+            DisplayControl::Human => "human_takeover".to_string(),
+            DisplayControl::Agent => "agent_handback".to_string(),
+        });
+        Ok(g.info.clone())
+    }
+
+    pub fn capture_frame(
+        &self,
+        id: &str,
+        max_width: u32,
+        quality: u8,
+        format: ImageFormatKind,
+    ) -> Result<CapturedImage> {
+        let inst = self.get_instance(id)?;
+        let g = inst.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.capture(max_width, quality, format, None, true)
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let cg_id = g.mac_virtual.display_id();
+            crate::platform::capture_display_image(cg_id, max_width, quality, format, None, true)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (max_width, quality, format, &g);
+            bail!("unsupported platform")
+        }
+    }
+
+    pub fn windows(&self, id: &str) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)> {
+        let inst = self.get_instance(id)?;
+        let g = inst.lock().unwrap();
+        #[cfg(target_os = "linux")]
+        {
+            g.driver.windows()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // Filter global macOS window list to windows whose center lies inside this virtual display
+            let (focused, all) = g.driver.windows()?;
+            let (ox, oy, rw, rh) = macos_virtual::display_bounds(g.mac_virtual.display_id())
+                .unwrap_or((
+                    g.info.origin_x.unwrap_or(0),
+                    g.info.origin_y.unwrap_or(0),
+                    g.info.width,
+                    g.info.height,
+                ));
+            let in_disp = |w: &WindowInfo| -> bool {
+                let cx = w.bounds.x + w.bounds.w / 2;
+                let cy = w.bounds.y + w.bounds.h / 2;
+                cx >= ox && cx < ox + rw as i32 && cy >= oy && cy < oy + rh as i32
+            };
+            let filtered: Vec<WindowInfo> = all.into_iter().filter(|w| in_disp(w)).collect();
+            let foc = focused.filter(|w| in_disp(w));
+            Ok((foc, filtered))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = &g;
+            bail!("unsupported platform")
+        }
+    }
+
+    pub fn open_in_display(&self, id: &str, target: &str) -> Result<serde_json::Value> {
+        let target = target.trim();
+        ensure!(!target.is_empty(), "target cannot be empty");
+        let inst = self.get_instance(id)?;
+        let mut g = inst.lock().unwrap();
+        let display_ref = g.info.display_ref.clone();
+        let w = g.info.width;
+        let h = g.info.height;
+
+        #[cfg(target_os = "linux")]
+        {
+            let is_url = target.starts_with("http://") || target.starts_with("https://");
+            let mut cmd = if is_url {
+                let browser = which_bin("google-chrome")
+                    .or_else(|| which_bin("chromium"))
+                    .or_else(|| which_bin("chromium-browser"))
+                    .or_else(|| which_bin("firefox"))
+                    .ok_or_else(|| anyhow!("no browser binary found in PATH"))?;
+                let mut c = Command::new(&browser);
+                if browser.contains("chrome") || browser.contains("chromium") {
+                    let profile = format!("/tmp/world-display-{}", g.info.id);
+                    c.args([
+                        &format!("--user-data-dir={profile}"),
+                        "--no-first-run",
+                        "--no-default-browser-check",
+                        "--window-position=0,0",
+                        &format!("--window-size={w},{h}"),
+                        "--new-window",
+                        target,
+                    ]);
+                } else {
+                    c.arg(target);
+                }
+                c
+            } else {
+                let mut c = Command::new("sh");
+                c.args(["-c", target]);
+                c
+            };
+            cmd.env("DISPLAY", &display_ref)
+                .env_remove("WAYLAND_DISPLAY")
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            let child = cmd.spawn().with_context(|| format!("failed to open {target:?} in {display_ref}"))?;
+            let pid = child.id();
+            g.spawned_pids.push(pid);
+            g.info.last_activity_ms = now_unix_ms();
+            g.info.last_action = Some(format!("open:{target}"));
+            Ok(serde_json::json!({
+                "ok": true,
+                "id": g.info.id,
+                "display": display_ref,
+                "target": target,
+                "pid": pid,
+            }))
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let (ox, oy, rw, rh) = macos_virtual::display_bounds(g.mac_virtual.display_id())
+                .unwrap_or((g.info.origin_x.unwrap_or(0), g.info.origin_y.unwrap_or(0), w, h));
+            let is_url = target.starts_with("http://") || target.starts_with("https://");
+            if is_url {
+                // Launch a fresh Chrome window positioned directly onto the virtual display origin
+                let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+                if std::path::Path::new(chrome).exists() {
+                    let profile = format!("/tmp/world-display-{}", g.info.id);
+                    let child = Command::new(chrome)
+                        .args([
+                            &format!("--user-data-dir={profile}"),
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                            &format!("--window-position={ox},{oy}"),
+                            &format!("--window-size={rw},{rh}"),
+                            "--new-window",
+                            target,
+                        ])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .context("failed to spawn Chrome on virtual display")?;
+                    let pid = child.id();
+                    g.spawned_pids.push(pid);
+                    g.info.last_activity_ms = now_unix_ms();
+                    g.info.last_action = Some(format!("open:{target}"));
+                    return Ok(serde_json::json!({
+                        "ok": true,
+                        "id": g.info.id,
+                        "display": display_ref,
+                        "target": target,
+                        "pid": pid,
+                        "origin": [ox, oy],
+                    }));
+                }
+            }
+            let msg = g.driver.open(target)?;
+            g.info.last_activity_ms = now_unix_ms();
+            g.info.last_action = Some(format!("open:{target}"));
+            Ok(serde_json::json!({
+                "ok": true,
+                "id": g.info.id,
+                "display": display_ref,
+                "target": target,
+                "message": msg,
+                "origin": [ox, oy],
+            }))
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (display_ref, w, h, &mut g);
+            bail!("unsupported platform")
+        }
+    }
+
+    pub fn send_input(&self, id: &str, req: DisplayInputRequest) -> Result<serde_json::Value> {
+        let inst = self.get_instance(id)?;
+        let mut g = inst.lock().unwrap();
+        if g.info.control == DisplayControl::Human && !req.human {
+            bail!("human takeover active on display {} — agent input paused until handback", g.info.id);
+        }
+
+        // On macOS, translate display-local (x, y) into global Quartz display coordinates
+        #[cfg(target_os = "macos")]
+        let (ox, oy) = macos_virtual::display_bounds(g.mac_virtual.display_id())
+            .map(|(x, y, _, _)| (x, y))
+            .unwrap_or((g.info.origin_x.unwrap_or(0), g.info.origin_y.unwrap_or(0)));
+        #[cfg(not(target_os = "macos"))]
+        let (ox, oy) = (0i32, 0i32);
+
+        let gx = |x: i32| x + ox;
+        let gy = |y: i32| y + oy;
+
+        match req.op.as_str() {
+            "click" => {
+                let x = req.x.ok_or_else(|| anyhow!("click requires x"))?;
+                let y = req.y.ok_or_else(|| anyhow!("click requires y"))?;
+                let btn = match req.button.as_deref() {
+                    Some("right") => 3u8,
+                    Some("middle") => 2u8,
+                    _ => 1u8,
+                };
+                #[cfg(target_os = "macos")]
+                crate::platform::click_global(gx(x), gy(y), btn, 1, &req.modifiers)?;
+                #[cfg(not(target_os = "macos"))]
+                g.driver.click(gx(x), gy(y), btn, 1, &req.modifiers)?;
+            }
+            "double_click" => {
+                let x = req.x.ok_or_else(|| anyhow!("double_click requires x"))?;
+                let y = req.y.ok_or_else(|| anyhow!("double_click requires y"))?;
+                #[cfg(target_os = "macos")]
+                crate::platform::click_global(gx(x), gy(y), 1, 2, &req.modifiers)?;
+                #[cfg(not(target_os = "macos"))]
+                g.driver.click(gx(x), gy(y), 1, 2, &req.modifiers)?;
+            }
+            "right_click" => {
+                let x = req.x.ok_or_else(|| anyhow!("right_click requires x"))?;
+                let y = req.y.ok_or_else(|| anyhow!("right_click requires y"))?;
+                #[cfg(target_os = "macos")]
+                crate::platform::click_global(gx(x), gy(y), 3, 1, &req.modifiers)?;
+                #[cfg(not(target_os = "macos"))]
+                g.driver.click(gx(x), gy(y), 3, 1, &req.modifiers)?;
+            }
+            "move" => {
+                let x = req.x.ok_or_else(|| anyhow!("move requires x"))?;
+                let y = req.y.ok_or_else(|| anyhow!("move requires y"))?;
+                #[cfg(target_os = "macos")]
+                crate::platform::move_cursor_global(gx(x), gy(y), true)?;
+                #[cfg(not(target_os = "macos"))]
+                g.driver.move_cursor(gx(x), gy(y), true)?;
+            }
+            "type" => {
+                let text = req.text.as_deref().unwrap_or("");
+                ensure!(!text.is_empty(), "type requires non-empty text");
+                g.driver.type_text(text, false)?;
+            }
+            "key" => {
+                let key = req.key.as_deref().unwrap_or("");
+                ensure!(!key.is_empty(), "key requires non-empty key");
+                g.driver.key(key, 1)?;
+            }
+            "scroll" => {
+                let x = req.x.unwrap_or((g.info.width / 2) as i32);
+                let y = req.y.unwrap_or((g.info.height / 2) as i32);
+                let dx = req.dx.unwrap_or(0);
+                let dy = req.dy.unwrap_or(0);
+                #[cfg(target_os = "macos")]
+                crate::platform::scroll_global(gx(x), gy(y), dx, dy, &req.modifiers)?;
+                #[cfg(not(target_os = "macos"))]
+                g.driver.scroll(gx(x), gy(y), dx, dy, &req.modifiers)?;
+            }
+            other => bail!("unsupported display input op: {other:?}"),
+        }
+
+        g.info.last_activity_ms = now_unix_ms();
+        g.info.last_action = Some(format!("{}:{}", if req.human { "human" } else { "agent" }, req.op));
+        Ok(serde_json::json!({
+            "ok": true,
+            "id": g.info.id,
+            "op": req.op,
+            "control": g.info.control,
+        }))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn which_bin(name: &str) -> Option<String> {
+    let out = Command::new("which").arg(name).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if s.is_empty() { None } else { Some(s) }
+}
+
+// ---------------------------------------------------------------------------
+// macOS CGVirtualDisplay private CoreGraphics ObjC runtime backend
+// ---------------------------------------------------------------------------
+#[cfg(target_os = "macos")]
+mod macos_virtual {
+    use anyhow::{Result, ensure};
+    use std::ffi::{CString, c_char, c_void};
+
+    type ObjcId = *mut c_void;
+    type ObjcClass = *const c_void;
+    type ObjcSel = *const c_void;
+    type CGDirectDisplayID = u32;
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Debug)]
+    struct CGPoint {
+        x: f64,
+        y: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Debug)]
+    struct CGSize {
+        width: f64,
+        height: f64,
+    }
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Debug)]
+    struct CGRect {
+        origin: CGPoint,
+        size: CGSize,
+    }
+
+    #[link(name = "objc")]
+    unsafe extern "C" {
+        fn objc_getClass(name: *const c_char) -> ObjcClass;
+        fn sel_registerName(name: *const c_char) -> ObjcSel;
+        fn objc_msgSend();
+        fn objc_autoreleasePoolPush() -> *mut c_void;
+        fn objc_autoreleasePoolPop(pool: *mut c_void);
+    }
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
+    }
+
+    unsafe extern "C" {
+        fn dispatch_queue_create(label: *const c_char, attr: *const c_void) -> *mut c_void;
+        fn dispatch_release(object: *mut c_void);
+    }
+
+    struct AutoreleasePool(*mut c_void);
+    impl AutoreleasePool {
+        fn new() -> Self {
+            Self(unsafe { objc_autoreleasePoolPush() })
+        }
+    }
+    impl Drop for AutoreleasePool {
+        fn drop(&mut self) {
+            unsafe { objc_autoreleasePoolPop(self.0) };
+        }
+    }
+
+    fn cls(name: &str) -> Result<ObjcClass> {
+        let c = CString::new(name)?;
+        let ptr = unsafe { objc_getClass(c.as_ptr()) };
+        ensure!(!ptr.is_null(), "CoreGraphics class {name} unavailable on this macOS version");
+        Ok(ptr)
+    }
+
+    fn sel(name: &str) -> Result<ObjcSel> {
+        let c = CString::new(name)?;
+        let ptr = unsafe { sel_registerName(c.as_ptr()) };
+        ensure!(!ptr.is_null(), "ObjC selector {name} unavailable");
+        Ok(ptr)
+    }
+
+    unsafe fn msg0_id(t: ObjcId, s: ObjcSel) -> ObjcId {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel) -> ObjcId =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s) }
+    }
+    unsafe fn msg0_void(t: ObjcId, s: ObjcSel) {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel) =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s) };
+    }
+    unsafe fn msg0_u32(t: ObjcId, s: ObjcSel) -> u32 {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel) -> u32 =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s) }
+    }
+    unsafe fn msg1_id_id(t: ObjcId, s: ObjcSel, a: ObjcId) -> ObjcId {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel, ObjcId) -> ObjcId =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s, a) }
+    }
+    unsafe fn msg1_id_bool(t: ObjcId, s: ObjcSel, a: ObjcId) -> bool {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel, ObjcId) -> u8 =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s, a) != 0 }
+    }
+    unsafe fn msg1_id_void(t: ObjcId, s: ObjcSel, a: ObjcId) {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel, ObjcId) =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s, a) };
+    }
+    unsafe fn msg1_u32_void(t: ObjcId, s: ObjcSel, a: u32) {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel, u32) =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s, a) };
+    }
+    unsafe fn msg1_size_void(t: ObjcId, s: ObjcSel, a: CGSize) {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel, CGSize) =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s, a) };
+    }
+    unsafe fn msg1_point_void(t: ObjcId, s: ObjcSel, a: CGPoint) {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel, CGPoint) =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s, a) };
+    }
+    unsafe fn msg1_cstr_id(t: ObjcId, s: ObjcSel, a: *const c_char) -> ObjcId {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel, *const c_char) -> ObjcId =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s, a) }
+    }
+    unsafe fn msg3_mode_init(t: ObjcId, s: ObjcSel, w: usize, h: usize, hz: f64) -> ObjcId {
+        let f: unsafe extern "C" fn(ObjcId, ObjcSel, usize, usize, f64) -> ObjcId =
+            unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+        unsafe { f(t, s, w, h, hz) }
+    }
+
+    pub struct VirtualDisplayHandle {
+        /// Retained CGVirtualDisplay ObjC instance; dropping releases it and removes the virtual monitor.
+        display_obj: ObjcId,
+        queue: *mut c_void,
+        display_id: CGDirectDisplayID,
+    }
+
+    // CGVirtualDisplay is retained by handle and dropped cleanly when the display is destroyed.
+    unsafe impl Send for VirtualDisplayHandle {}
+    unsafe impl Sync for VirtualDisplayHandle {}
+
+    impl VirtualDisplayHandle {
+        pub fn create(name: &str, width: u32, height: u32, serial: u32) -> Result<Self> {
+            let _pool = AutoreleasePool::new();
+            let sel_alloc = sel("alloc")?;
+            let sel_init = sel("init")?;
+
+            // 1. CGVirtualDisplayDescriptor
+            let desc_cls = cls("CGVirtualDisplayDescriptor")? as ObjcId;
+            let desc = unsafe { msg0_id(msg0_id(desc_cls, sel_alloc), sel_init) };
+            ensure!(!desc.is_null(), "failed to allocate CGVirtualDisplayDescriptor");
+
+            let ns_cls = cls("NSString")? as ObjcId;
+            let c_name = CString::new(name)?;
+            let ns_name = unsafe { msg1_cstr_id(ns_cls, sel("stringWithUTF8String:")?, c_name.as_ptr()) };
+
+            let q_label = CString::new(format!("dev.world.display.{serial}"))?;
+            let queue = unsafe { dispatch_queue_create(q_label.as_ptr(), std::ptr::null()) };
+            ensure!(!queue.is_null(), "dispatch_queue_create failed");
+
+            let mm = CGSize {
+                width: (f64::from(width) / 110.0) * 25.4,
+                height: (f64::from(height) / 110.0) * 25.4,
+            };
+
+            unsafe {
+                msg1_id_void(desc, sel("setName:")?, ns_name);
+                msg1_u32_void(desc, sel("setMaxPixelsWide:")?, width);
+                msg1_u32_void(desc, sel("setMaxPixelsHigh:")?, height);
+                msg1_size_void(desc, sel("setSizeInMillimeters:")?, mm);
+                msg1_u32_void(desc, sel("setVendorID:")?, 0x5752); // "WR"
+                msg1_u32_void(desc, sel("setProductID:")?, 0x0001);
+                msg1_u32_void(desc, sel("setSerialNum:")?, serial);
+                msg1_point_void(desc, sel("setRedPrimary:")?, CGPoint { x: 0.6797, y: 0.3203 });
+                msg1_point_void(desc, sel("setGreenPrimary:")?, CGPoint { x: 0.2559, y: 0.6983 });
+                msg1_point_void(desc, sel("setBluePrimary:")?, CGPoint { x: 0.1494, y: 0.0557 });
+                msg1_point_void(desc, sel("setWhitePoint:")?, CGPoint { x: 0.3125, y: 0.3291 });
+                msg1_id_void(desc, sel("setQueue:")?, queue);
+            }
+
+            // 2. CGVirtualDisplay
+            let disp_cls = cls("CGVirtualDisplay")? as ObjcId;
+            let disp_alloc = unsafe { msg0_id(disp_cls, sel_alloc) };
+            let display_obj = unsafe { msg1_id_id(disp_alloc, sel("initWithDescriptor:")?, desc) };
+            unsafe { msg0_void(desc, sel("release")?) };
+            if display_obj.is_null() {
+                unsafe { dispatch_release(queue) };
+                anyhow::bail!("CGVirtualDisplay initWithDescriptor: returned nil");
+            }
+
+            // 3. CGVirtualDisplayMode + CGVirtualDisplaySettings
+            let mode_cls = cls("CGVirtualDisplayMode")? as ObjcId;
+            let mode_alloc = unsafe { msg0_id(mode_cls, sel_alloc) };
+            let mode = unsafe {
+                msg3_mode_init(
+                    mode_alloc,
+                    sel("initWithWidth:height:refreshRate:")?,
+                    width as usize,
+                    height as usize,
+                    60.0,
+                )
+            };
+            let arr_cls = cls("NSArray")? as ObjcId;
+            let modes_arr = unsafe { msg1_id_id(arr_cls, sel("arrayWithObject:")?, mode) };
+
+            let settings_cls = cls("CGVirtualDisplaySettings")? as ObjcId;
+            let settings = unsafe { msg0_id(msg0_id(settings_cls, sel_alloc), sel_init) };
+            unsafe {
+                msg1_u32_void(settings, sel("setHiDPI:")?, 0);
+                msg1_id_void(settings, sel("setModes:")?, modes_arr);
+            }
+
+            let applied = unsafe { msg1_id_bool(display_obj, sel("applySettings:")?, settings) };
+            unsafe {
+                msg0_void(mode, sel("release")?);
+                msg0_void(settings, sel("release")?);
+            }
+            if !applied {
+                unsafe {
+                    msg0_void(display_obj, sel("release")?);
+                    dispatch_release(queue);
+                }
+                anyhow::bail!("CGVirtualDisplay applySettings: returned false");
+            }
+
+            let display_id = unsafe { msg0_u32(display_obj, sel("displayID")?) };
+            ensure!(display_id != 0, "CGVirtualDisplay returned displayID 0");
+            Ok(Self {
+                display_obj,
+                queue,
+                display_id,
+            })
+        }
+
+        pub fn display_id(&self) -> CGDirectDisplayID {
+            self.display_id
+        }
+    }
+
+    impl Drop for VirtualDisplayHandle {
+        fn drop(&mut self) {
+            if !self.display_obj.is_null() {
+                if let Ok(rel) = sel("release") {
+                    unsafe { msg0_void(self.display_obj, rel) };
+                }
+                self.display_obj = std::ptr::null_mut();
+            }
+            if !self.queue.is_null() {
+                unsafe { dispatch_release(self.queue) };
+                self.queue = std::ptr::null_mut();
+            }
+        }
+    }
+
+    pub fn display_bounds(display_id: CGDirectDisplayID) -> Option<(i32, i32, u32, u32)> {
+        let b = unsafe { CGDisplayBounds(display_id) };
+        if !b.size.width.is_finite() || !b.size.height.is_finite() || b.size.width < 1.0 || b.size.height < 1.0 {
+            return None;
+        }
+        Some((
+            b.origin.x.round() as i32,
+            b.origin.y.round() as i32,
+            b.size.width.round() as u32,
+            b.size.height.round() as u32,
+        ))
+    }
+}

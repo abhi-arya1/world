@@ -304,7 +304,7 @@ pub(super) struct ServerState {
     display: Option<String>,
     events: Arc<EventBus>,
     browser_fetch: Arc<BrowserFetchHub>,
-    vads: Arc<crate::vad::VadManager>,
+    displays: Arc<crate::displays::DisplayManager>,
     bridge_port: u16,
     bridge_token: String,
 }
@@ -731,6 +731,8 @@ async fn handle_bridge_request(
         || path == "/browser/fetch"
         || path == "/browser/jobs/next"
         || path.starts_with("/browser/jobs/")
+        || path == "/displays"
+        || path.starts_with("/displays/")
         || path == "/me"
         || path == "/events/emit"
     {
@@ -1682,57 +1684,85 @@ async fn dispatch_v05(
         }
     }
 
-    // Virtual Agent Displays (VAD) — isolated offscreen displays + 1-click human PiP takeover
-    if method == Method::GET && path == "/vads" {
-        let displays = state.vads.list();
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "vads": displays }))));
+    // Isolated Displays (/displays) — offscreen virtual displays + 1-click human PiP takeover
+    if method == Method::GET && path == "/displays" {
+        let displays = state.displays.list();
+        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "displays": displays }))));
     }
-    if method == Method::POST && path == "/vads" {
-        let req: crate::vad::VadCreateRequest = if body.is_empty() {
-            crate::vad::VadCreateRequest { name: None, width: None, height: None }
+    if method == Method::POST && path == "/displays" {
+        let req: crate::displays::CreateDisplayRequest = if body.is_empty() {
+            crate::displays::CreateDisplayRequest { name: None, width: None, height: None }
         } else {
-            serde_json::from_slice(&body).context("invalid JSON for POST /vads")?
+            serde_json::from_slice(&body).context("invalid JSON for POST /displays")?
         };
-        let vads = state.vads.clone();
-        let info = tokio::task::spawn_blocking(move || vads.create(req)).await??;
-        state.events.emit("vad_created", &caller, serde_json::json!({ "id": info.id, "name": info.name, "display": info.display }));
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "vad": info }))));
+        let mgr = state.displays.clone();
+        let info = tokio::task::spawn_blocking(move || mgr.create(req)).await??;
+        state.events.emit("display_created", &caller, serde_json::json!({
+            "id": info.id,
+            "name": info.name,
+            "display_ref": info.display_ref,
+            "backend": info.backend,
+        }));
+        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
     }
-    if let Some(rest) = path.strip_prefix("/vads/") {
-        let (vad_id, sub) = rest.split_once('/').unwrap_or((rest, ""));
-        if !vad_id.is_empty() {
+    if let Some(rest) = path.strip_prefix("/displays/") {
+        let (disp_id, sub) = rest.split_once('/').unwrap_or((rest, ""));
+        if !disp_id.is_empty() {
             if method == Method::GET && sub.is_empty() {
-                if let Some(info) = state.vads.get(vad_id) {
-                    return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "vad": info }))));
-                }
-                return Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("virtual display '{vad_id}' not found"))));
+                return match state.displays.get(disp_id) {
+                    Ok(info) => Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info })))),
+                    Err(_) => Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("display '{disp_id}' not found")))),
+                };
             }
             if method == Method::DELETE && sub.is_empty() {
-                let removed = state.vads.destroy(vad_id);
-                if removed {
-                    state.events.emit("vad_destroyed", &caller, serde_json::json!({ "id": vad_id }));
-                }
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
+                return match state.displays.destroy(disp_id) {
+                    Ok(info) => {
+                        state.events.emit("display_destroyed", &caller, serde_json::json!({ "id": disp_id }));
+                        Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": true, "display": info }))))
+                    }
+                    Err(_) => Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": false })))),
+                };
             }
             if method == Method::GET && sub == "frame" {
-                let vads = state.vads.clone();
-                let vid = vad_id.to_string();
-                let img = tokio::task::spawn_blocking(move || vads.capture_frame(&vid, 1280, 72)).await??;
+                let mgr = state.displays.clone();
+                let did = disp_id.to_string();
+                let img = tokio::task::spawn_blocking(move || mgr.capture_frame(&did, 1280, 72, ImageFormatKind::Jpeg)).await??;
                 return Ok(Some(
                     Response::builder()
                         .status(StatusCode::OK)
                         .header("content-type", "image/jpeg")
                         .header("cache-control", "no-store")
-                        .header("x-vad-width", img.width.to_string())
-                        .header("x-vad-height", img.height.to_string())
+                        .header("x-display-width", img.width.to_string())
+                        .header("x-display-height", img.height.to_string())
                         .body(full_body(img.bytes))
                         .unwrap(),
                 ));
             }
+            if method == Method::GET && sub == "frame.rgba" {
+                let mgr = state.displays.clone();
+                let did = disp_id.to_string();
+                let (w, h, rgba) = tokio::task::spawn_blocking(move || -> Result<(u32, u32, Vec<u8>)> {
+                    let img = mgr.capture_frame(&did, 960, 75, ImageFormatKind::Jpeg)?;
+                    let dec = image::load_from_memory(&img.bytes).context("decode display frame")?.to_rgba8();
+                    let (w, h) = dec.dimensions();
+                    Ok((w, h, dec.into_raw()))
+                })
+                .await??;
+                return Ok(Some(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header("content-type", "application/octet-stream")
+                        .header("cache-control", "no-store")
+                        .header("x-display-width", w.to_string())
+                        .header("x-display-height", h.to_string())
+                        .body(full_body(rgba))
+                        .unwrap(),
+                ));
+            }
             if method == Method::GET && sub == "frame.json" {
-                let vads = state.vads.clone();
-                let vid = vad_id.to_string();
-                let img = tokio::task::spawn_blocking(move || vads.capture_frame(&vid, 1280, 72)).await??;
+                let mgr = state.displays.clone();
+                let did = disp_id.to_string();
+                let img = tokio::task::spawn_blocking(move || mgr.capture_frame(&did, 1280, 72, ImageFormatKind::Jpeg)).await??;
                 use base64::Engine;
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&img.bytes);
                 return Ok(Some(json_resp(
@@ -1747,24 +1777,24 @@ async fn dispatch_v05(
                 )));
             }
             if method == Method::GET && sub == "windows" {
-                let vads = state.vads.clone();
-                let vid = vad_id.to_string();
-                let wins = tokio::task::spawn_blocking(move || vads.windows(&vid)).await??;
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "windows": wins }))));
+                let mgr = state.displays.clone();
+                let did = disp_id.to_string();
+                let (focused, windows) = tokio::task::spawn_blocking(move || mgr.windows(&did)).await??;
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "focused": focused, "windows": windows }))));
             }
             if method == Method::POST && sub == "open" {
-                let req: crate::vad::VadOpenRequest = serde_json::from_slice(&body).context("invalid JSON for POST /vads/:id/open")?;
-                let vads = state.vads.clone();
-                let vid = vad_id.to_string();
-                let pid = tokio::task::spawn_blocking(move || vads.open_in_display(&vid, req)).await??;
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "pid": pid }))));
+                let req: crate::displays::DisplayOpenRequest = serde_json::from_slice(&body).context("invalid JSON for POST /displays/:id/open")?;
+                let mgr = state.displays.clone();
+                let did = disp_id.to_string();
+                let res = tokio::task::spawn_blocking(move || mgr.open_in_display(&did, &req.target)).await??;
+                return Ok(Some(json_resp(StatusCode::OK, &res)));
             }
             if method == Method::POST && sub == "input" {
-                let req: crate::vad::VadInputRequest = serde_json::from_slice(&body).context("invalid JSON for POST /vads/:id/input")?;
-                let vads = state.vads.clone();
-                let vid = vad_id.to_string();
-                match tokio::task::spawn_blocking(move || vads.send_input(&vid, req)).await? {
-                    Ok(()) => return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true })))),
+                let req: crate::displays::DisplayInputRequest = serde_json::from_slice(&body).context("invalid JSON for POST /displays/:id/input")?;
+                let mgr = state.displays.clone();
+                let did = disp_id.to_string();
+                match tokio::task::spawn_blocking(move || mgr.send_input(&did, req)).await? {
+                    Ok(res) => return Ok(Some(json_resp(StatusCode::OK, &res))),
                     Err(e) if e.to_string().contains("human takeover active") => {
                         return Ok(Some(err_resp(StatusCode::LOCKED, e.to_string())));
                     }
@@ -1772,14 +1802,14 @@ async fn dispatch_v05(
                 }
             }
             if method == Method::POST && sub == "takeover" {
-                let info = state.vads.set_control(vad_id, crate::vad::VadControl::Human)?;
-                state.events.emit("vad_takeover", &caller, serde_json::json!({ "id": vad_id, "control": "human" }));
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "vad": info }))));
+                let info = state.displays.set_control(disp_id, crate::displays::DisplayControl::Human)?;
+                state.events.emit("display_takeover", &caller, serde_json::json!({ "id": disp_id, "control": "human" }));
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
             }
             if method == Method::POST && sub == "handback" {
-                let info = state.vads.set_control(vad_id, crate::vad::VadControl::Agent)?;
-                state.events.emit("vad_handback", &caller, serde_json::json!({ "id": vad_id, "control": "agent" }));
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "vad": info }))));
+                let info = state.displays.set_control(disp_id, crate::displays::DisplayControl::Agent)?;
+                state.events.emit("display_handback", &caller, serde_json::json!({ "id": disp_id, "control": "agent" }));
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
             }
         }
     }
@@ -1923,7 +1953,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         display: opts.display.clone().or_else(|| std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())),
         events: events_bus.clone(),
         browser_fetch: Arc::new(BrowserFetchHub::new()),
-        vads: Arc::new(crate::vad::VadManager::new()),
+        displays: Arc::new(crate::displays::DisplayManager::new()),
         bridge_port,
         bridge_token,
     });
