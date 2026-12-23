@@ -17,7 +17,9 @@ Always pass `-D <display_id>` (or `WORLD_DISPLAY=<id>`) on interaction commands 
 | Open URL, app, or file | `world [-D <id>] open <target> [--wait <str>]` |
 | Shell commands | `world sh "<cmd>"` |
 | Files (no quoting bugs) | `world fs read <path>`, `world fs write <path> <text>`, `world fs push/pull` |
-| Virtual display lifecycle | `world display ls\|new\|rm\|takeover\|handback` |
+| Virtual display lifecycle | `world display ls\|new\|rm\|takeover\|handback` (`--allow-domains`, `--approve-actions`, `--redact-secrets`) |
+| Display recordings | `world display record start\|stop\|status <display_id>` (MP4 + trace) |
+| iPhone Live Activities | `world activity start\|update\|end\|ls` |
 | Browser DOM & auth fetch | `world [-D <id>] web dom\|eval\|click\|fill\|fetch\|captures` |
 | Reactive OS events | `world event kinds\|tail\|wait\|watch [--where app=Chrome] [--timeout 15s]` |
 | Notifications | `world notify --title "..." --body "..." [--dedupe-key <k>]` (returns delivery report) |
@@ -28,7 +30,7 @@ Always pass `-D <display_id>` (or `WORLD_DISPLAY=<id>`) on interaction commands 
 ## Operating rules
 
 1. **Shell & files first.** Never automate a GUI for anything `world sh`, `world fs`, or `world web fetch` can do directly.
-2. **Isolate GUI work.** Create a display with `world display new --name "Work"` and pass `-D <id>` to `see`, `do`, `open`, and `web`. Remove it with `world display rm <id>` when done.
+2. **Isolate & scope GUI work.** Create a display with `world display new --name "Work" [--allow-domains a,b] [--approve-actions pay,delete] [--redact-secrets]` and pass `-D <id>` to `see`, `do`, `open`, and `web`. Record proof with `world display record start|stop <id>` and remove with `world display rm <id>` when done.
 3. **Prefer semantic targets over blind pixels.** Use `world [-D <id>] do ... --then ax` or `world [-D <id>] web dom` to target `@eN` / `ax-...` / `cdp:N` / CSS selectors instead of guessing coordinates.
 4. **Batch deterministic steps.** Chain open/wait/click/fill/key into a single `world do` call with `--then ax` (fast text diff) or `--then see` (screenshot when pixels matter).
 5. **Wait reactively, never sleep-loop.** Use `world event kinds` to discover schemas and `world event wait -k <kind> --where key=val --timeout 15s` instead of polling.

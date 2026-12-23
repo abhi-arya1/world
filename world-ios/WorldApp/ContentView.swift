@@ -53,6 +53,12 @@ struct ContentView: View {
                         Task { await state.refreshAll() }
                     }
                 }
+                .onChange(of: state.requestedTab) { _, tab in
+                    if let tab {
+                        selectedTab = tab
+                        state.requestedTab = nil
+                    }
+                }
             }
         }
         .sheet(isPresented: $showPairSheet) {

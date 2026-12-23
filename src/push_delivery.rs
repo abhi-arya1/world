@@ -53,6 +53,8 @@ pub struct PushDevice {
     pub sandbox: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_secret: Option<String>,
     pub updated_at_ms: u64,
 }
 
@@ -69,6 +71,60 @@ pub struct RegisterPushDeviceRequest {
     pub sandbox: bool,
     #[serde(default)]
     pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub push_secret: Option<String>,
+}
+
+/// Sanitize a per-device push secret: trim whitespace, strip control chars (CR/LF/NUL),
+/// and clamp to 256 chars. Returns None if empty.
+pub(crate) fn sanitize_push_secret(raw: Option<String>) -> Option<String> {
+    raw.map(|s| {
+        s.trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(256)
+            .collect::<String>()
+    })
+    .filter(|s| !s.is_empty())
+}
+
+/// Escape a value for curl's `-K -` config file format (double-quoted string).
+fn curl_config_quote(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 2);
+    out.push('"');
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Build a curl `-K -` stdin payload so headers (including `X-World-Push-Secret`)
+/// and the JSON request body are passed exclusively via stdin and never appear in argv.
+pub(crate) fn build_curl_stdin_config(
+    extra_headers: &[(&str, &str)],
+    json_body: &str,
+) -> String {
+    let mut cfg = String::with_capacity(json_body.len() + 128);
+    cfg.push_str("header = ");
+    cfg.push_str(&curl_config_quote("Content-Type: application/json"));
+    cfg.push('\n');
+    for (name, value) in extra_headers {
+        cfg.push_str("header = ");
+        cfg.push_str(&curl_config_quote(&format!("{name}: {value}")));
+        cfg.push('\n');
+    }
+    cfg.push_str("data-binary = ");
+    cfg.push_str(&curl_config_quote(json_body));
+    cfg.push('\n');
+    cfg
 }
 
 pub fn push_devices_path() -> PathBuf {
@@ -107,7 +163,12 @@ pub fn register_push_device(req: RegisterPushDeviceRequest) -> Result<PushDevice
         "invalid APNs device token"
     );
     let mut devices = list_push_devices().unwrap_or_default();
+    let existing_secret = devices
+        .iter()
+        .find(|d| d.token == token)
+        .and_then(|d| d.push_secret.clone());
     devices.retain(|d| d.token != token);
+    let push_secret = sanitize_push_secret(req.push_secret).or(existing_secret);
     let entry = PushDevice {
         token,
         platform: req
@@ -120,6 +181,7 @@ pub fn register_push_device(req: RegisterPushDeviceRequest) -> Result<PushDevice
             .device_name
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty()),
+        push_secret,
         updated_at_ms: now_ms(),
     };
     devices.push(entry.clone());
@@ -178,6 +240,7 @@ pub fn deliver_apns_push(rec: &NotificationRecord) -> ApnsDeliveryOutcome {
         }
         let token = dev.token.clone();
         let sandbox = dev.sandbox;
+        let push_secret = dev.push_secret.clone();
         outcome.devices.push(format_push_device_label(dev));
         outcome.attempted += 1;
 
@@ -204,6 +267,14 @@ pub fn deliver_apns_push(rec: &NotificationRecord) -> ApnsDeliveryOutcome {
             outcome.failed += 1;
             continue;
         };
+        let mut extra_headers: Vec<(&str, &str)> = Vec::new();
+        if let Some(ref collapse) = safe_collapse {
+            extra_headers.push(("apns-collapse-id", collapse.as_str()));
+        }
+        if let Some(ref secret) = push_secret {
+            extra_headers.push(("X-World-Push-Secret", secret.as_str()));
+        }
+        let stdin_cfg = build_curl_stdin_config(&extra_headers, &body_str);
         let mut cmd = std::process::Command::new("curl");
         cmd.args([
             "-sS",
@@ -215,21 +286,18 @@ pub fn deliver_apns_push(rec: &NotificationRecord) -> ApnsDeliveryOutcome {
             "%{http_code}",
             "-X",
             "POST",
-            "-H",
-            "Content-Type: application/json",
-        ]);
-        if let Some(ref collapse) = safe_collapse {
-            cmd.args(["-H", &format!("apns-collapse-id: {collapse}")]);
-        }
-        cmd.args(["--data-binary", "@-", &relay])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            "-K",
+            "-",
+            &relay,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
         let output_res = cmd.spawn().and_then(|mut child| {
             if let Some(mut stdin) = child.stdin.take() {
                 use std::io::Write;
-                let _ = stdin.write_all(body_str.as_bytes());
+                let _ = stdin.write_all(stdin_cfg.as_bytes());
             }
             child.wait_with_output()
         });
@@ -310,7 +378,10 @@ pub fn deliver_desktop_notification(rec: &NotificationRecord) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_collapse_id;
+    use super::{
+        PushDevice, RegisterPushDeviceRequest, build_curl_stdin_config, format_push_device_label,
+        list_push_devices, register_push_device, sanitize_collapse_id, sanitize_push_secret,
+    };
 
     #[test]
     fn collapse_id_strips_crlf_and_bounds_length() {
@@ -321,5 +392,116 @@ mod tests {
         assert_eq!(sanitize_collapse_id("   \r\n  "), None);
         let long = "a".repeat(100);
         assert_eq!(sanitize_collapse_id(&long).unwrap().len(), 64);
+    }
+
+    #[test]
+    fn push_secret_sanitizes_and_clamps() {
+        assert_eq!(sanitize_push_secret(None), None);
+        assert_eq!(sanitize_push_secret(Some("   \r\n ".into())), None);
+        assert_eq!(
+            sanitize_push_secret(Some("  sec_abc\r\n123  ".into())).as_deref(),
+            Some("sec_abc123")
+        );
+        let long = "s".repeat(400);
+        assert_eq!(sanitize_push_secret(Some(long)).unwrap().len(), 256);
+    }
+
+    #[test]
+    fn push_device_serialization_and_reregister_preserves_secret() {
+        let _guard = crate::config::TEST_ENV_LOCK.lock().unwrap();
+        let tmp_home = std::env::temp_dir().join(format!("world-push-test-{}", super::now_ms()));
+        let _ = std::fs::remove_dir_all(&tmp_home);
+        unsafe { std::env::set_var("WORLD_HOME", &tmp_home) };
+
+        let token = "ab".repeat(32);
+        let first = register_push_device(RegisterPushDeviceRequest {
+            token: token.clone(),
+            platform: Some("ios".into()),
+            sandbox: true,
+            device_name: Some("Abhi iPhone".into()),
+            push_secret: Some("  sec_secret_token_value_1234  ".into()),
+        })
+        .unwrap();
+        assert_eq!(
+            first.push_secret.as_deref(),
+            Some("sec_secret_token_value_1234")
+        );
+
+        let serialized = serde_json::to_string(&first).unwrap();
+        assert!(serialized.contains("\"push_secret\":\"sec_secret_token_value_1234\""));
+        let roundtrip: PushDevice = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(roundtrip.push_secret, first.push_secret);
+
+        // Re-registering without push_secret (e.g. older client) preserves existing secret.
+        let second = register_push_device(RegisterPushDeviceRequest {
+            token: token.clone(),
+            platform: Some("ios".into()),
+            sandbox: false,
+            device_name: Some("Abhi iPhone 17".into()),
+            push_secret: None,
+        })
+        .unwrap();
+        assert_eq!(
+            second.push_secret.as_deref(),
+            Some("sec_secret_token_value_1234")
+        );
+        assert!(!second.sandbox);
+
+        // Explicit new secret replaces the stored one.
+        let third = register_push_device(RegisterPushDeviceRequest {
+            token: token.clone(),
+            platform: Some("ios".into()),
+            sandbox: false,
+            device_name: Some("Abhi iPhone 17".into()),
+            push_secret: Some("sec_rotated_9999".into()),
+        })
+        .unwrap();
+        assert_eq!(third.push_secret.as_deref(), Some("sec_rotated_9999"));
+        assert_eq!(list_push_devices().unwrap().len(), 1);
+
+        // Legacy PushDevice without push_secret omits field on serialization.
+        let no_secret = PushDevice {
+            token: "cd".repeat(32),
+            platform: "ios".into(),
+            sandbox: false,
+            device_name: None,
+            push_secret: None,
+            updated_at_ms: 1,
+        };
+        assert!(!serde_json::to_string(&no_secret).unwrap().contains("push_secret"));
+
+        unsafe { std::env::remove_var("WORLD_HOME") };
+        let _ = std::fs::remove_dir_all(&tmp_home);
+    }
+
+    #[test]
+    fn format_push_device_label_redacts_secret_and_full_token() {
+        let secret = "sec_never_leak_this_in_labels_987654321";
+        let dev = PushDevice {
+            token: "0123456789abcdef0123456789abcdef".into(),
+            platform: "ios".into(),
+            sandbox: true,
+            device_name: Some("Abhi iPhone".into()),
+            push_secret: Some(secret.into()),
+            updated_at_ms: 1,
+        };
+        let label = format_push_device_label(dev);
+        assert_eq!(label, "Abhi iPhone (01234567…, sandbox)");
+        assert!(!label.contains(secret));
+        assert!(!label.contains("89abcdef"));
+    }
+
+    #[test]
+    fn curl_stdin_config_carries_secret_header_and_escapes_body() {
+        let body = serde_json::json!({"title": "hi \"world\"", "token": "aaaa"}).to_string();
+        let cfg = build_curl_stdin_config(
+            &[("X-World-Push-Secret", "sec_stdin_only_12345")],
+            &body,
+        );
+        assert!(cfg.contains("header = \"Content-Type: application/json\"\n"));
+        assert!(cfg.contains("header = \"X-World-Push-Secret: sec_stdin_only_12345\"\n"));
+        assert!(cfg.contains(
+            r#"data-binary = "{\"title\":\"hi \\\"world\\\"\",\"token\":\"aaaa\"}""#
+        ));
     }
 }

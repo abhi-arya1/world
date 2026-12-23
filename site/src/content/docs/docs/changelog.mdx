@@ -3,6 +3,22 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
+## v0.5.0
+
+Safer virtual displays, iPhone Live Activities with Lock Screen approvals, session recordings, and built-in agent verification.
+
+### What's new
+- **Scoped virtual displays:** Restrict any virtual display to specific websites, require your approval before sensitive actions, and automatically pause and hand control back to you whenever a password, 2FA code, or passkey screen appears.
+- **iPhone Live Activities & Lock Screen approvals:** Watch long-running agent tasks progress right on your iPhone Lock Screen and Dynamic Island — including automatic start from a push notification — and approve or deny requests with a single tap.
+- **Display recordings:** Capture any virtual display session as an MP4 video alongside a step-by-step action timeline, making it easy to review what happened or attach proof to a pull request.
+- **Built-in verification guide for agents:** Connected agents can now read World's verification guide directly over MCP (`world://skill/verify`) so they check their own work before reporting done.
+
+### Security & reliability
+- **Authenticated push relay:** iPhone push notifications and Live Activity updates now require a per-device secret, preventing unauthorized senders from pushing to your phone.
+- **Automated release checks:** Added pre-release checks covering version lockstep, plain-English release notes, architectural boundaries, and safe credential handling.
+
+---
+
 ## v0.4.2
 
 A big polish, speed, and security update across the CLI, Linux displays, iPhone app, and updater.

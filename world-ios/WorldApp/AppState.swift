@@ -19,6 +19,7 @@ final class AppState: ObservableObject {
     @Published var lastError: String?
     @Published var isLoading: Bool = false
     @Published var statusBanner: String?
+    @Published var requestedTab: WorldTab?
     @Published private(set) var serverIsOnline: [WorldServer.ID: Bool] = [:]
 
     private var activeRefreshTask: Task<Void, Never>?
@@ -72,6 +73,9 @@ final class AppState: ObservableObject {
     private var apnsDeviceToken: String? = WorldAppDelegate.latestDeviceToken
 
     func bootstrapNotificationsIfEnabled() {
+        LiveActivityManager.shared.startObservingPushToStart { [weak self] in
+            self?.servers ?? SharedStore.shared.loadServers()
+        }
         guard notificationsEnabled else { return }
         Task {
             await WorldNotificationManager.shared.requestPermissionIfNeeded()
@@ -88,6 +92,9 @@ final class AppState: ObservableObject {
     }
 
     private func registerAPNsTokenWithAllServers(_ token: String) async {
+        let pushSecret = SharedStore.shared.loadOrCreatePushSecret()
+        await WorldAPIClient.registerPushSecretOnRelay(token: token, pushSecret: pushSecret)
+
         #if DEBUG
         let sandbox = true
         #else
@@ -97,7 +104,12 @@ final class AppState: ObservableObject {
         let targets = servers
         for srv in targets {
             let client = WorldAPIClient(baseURL: srv.baseURL)
-            try? await client.registerPushDevice(token: token, sandbox: sandbox, deviceName: deviceName)
+            try? await client.registerPushDevice(
+                token: token,
+                sandbox: sandbox,
+                deviceName: deviceName,
+                pushSecret: pushSecret
+            )
         }
     }
 
@@ -163,6 +175,15 @@ final class AppState: ObservableObject {
         if let parsed = WorldServer.parsePairingURL(url) {
             addOrUpdateServer(name: parsed.name, baseURL: parsed.url, makeHome: servers.isEmpty)
             statusBanner = "Paired with \(parsed.name)"
+            return
+        }
+        if url.scheme?.lowercased() == "world", url.host?.lowercased() == "activity" {
+            let activityID = url.pathComponents.dropFirst().first ?? ""
+            requestedTab = .displays
+            if !activityID.isEmpty {
+                statusBanner = "Opened activity \(activityID)"
+            }
+            Task { await refreshAll() }
         }
     }
 
@@ -278,6 +299,10 @@ final class AppState: ObservableObject {
                 if notificationsEnabled {
                     await WorldNotificationManager.shared.deliverNew(incoming, from: server)
                 }
+            }
+
+            if let activities = try? await client.listActivities() {
+                await LiveActivityManager.shared.syncActivities(activities, server: server)
             }
         } catch {
             if WorldAPIClient.isCancellation(error) || Task.isCancelled {

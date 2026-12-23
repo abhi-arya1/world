@@ -290,15 +290,19 @@ fn register_token_for_key(key: &str, req: RegisterActivityTokenRequest) -> Resul
         .as_deref()
         .map(|e| e.trim().eq_ignore_ascii_case("sandbox") || e.trim().eq_ignore_ascii_case("development"))
         .unwrap_or(false);
+    let mut map = load_token_map().unwrap_or_default();
+    let list = map.entry(id).or_default();
+    let existing_secret = list
+        .iter()
+        .find(|t| t.token == token)
+        .and_then(|t| t.push_secret.clone());
     let entry = LiveActivityToken {
         token: token.clone(),
         sandbox,
         device_name: clean_opt(req.device_name, 80),
-        push_secret: clean_opt(req.push_secret, 256),
+        push_secret: push_delivery::sanitize_push_secret(req.push_secret).or(existing_secret),
         updated_at_ms: now_ms(),
     };
-    let mut map = load_token_map().unwrap_or_default();
-    let list = map.entry(id).or_default();
     list.retain(|t| t.token != token);
     list.push(entry.clone());
     if list.len() > MAX_TOKENS_PER_ACTIVITY {
@@ -356,19 +360,33 @@ fn fanout_live_activity_push_for_key(rec: &ActivityRecord, token_key: &str, even
             outcome.failed += 1;
             continue;
         };
-        let mut cmd = std::process::Command::new("curl");
-        cmd.args(["-sS", "--max-time", "5", "-o", "/dev/null", "-w", "%{http_code}", "-X", "POST", "-H", "Content-Type: application/json"]);
+        let mut extra_headers: Vec<(&str, &str)> = Vec::new();
         if let Some(ref secret) = tok.push_secret {
-            cmd.args(["-H", &format!("X-World-Push-Secret: {secret}")]);
+            extra_headers.push(("X-World-Push-Secret", secret.as_str()));
         }
-        cmd.args(["--data-binary", "@-", &relay])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+        let stdin_cfg = push_delivery::build_curl_stdin_config(&extra_headers, &body_str);
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args([
+            "-sS",
+            "--max-time",
+            "5",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "-X",
+            "POST",
+            "-K",
+            "-",
+            &relay,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
         let output_res = cmd.spawn().and_then(|mut child| {
             if let Some(mut stdin) = child.stdin.take() {
                 use std::io::Write;
-                let _ = stdin.write_all(body_str.as_bytes());
+                let _ = stdin.write_all(stdin_cfg.as_bytes());
             }
             child.wait_with_output()
         });

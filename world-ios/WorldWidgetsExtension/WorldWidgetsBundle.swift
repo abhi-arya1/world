@@ -5,5 +5,6 @@ import WidgetKit
 struct WorldWidgetsBundle: WidgetBundle {
     var body: some Widget {
         WorldDynamicWidget()
+        WorldLiveActivityWidget()
     }
 }
