@@ -210,6 +210,9 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
     // Top 48pt drag band — macOS traffic lights sit at (16, 17), dead center vertically
     rail = rail.child(el().key("sidebar-drag").w_full().h(TITLEBAR_H).window_drag());
 
+    // Compact multi-host switcher pill (Local + Tailscale / Saved remote hosts)
+    rail = rail.child(crate::hosts_view::sidebar_host_switcher(s, p));
+
     // Quick Jump / Ask trigger (Deadbolt / Anomaly Studio sidebar pill)
     rail = rail.child(
         row()
@@ -664,7 +667,7 @@ pub(crate) fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             .child(el().w_full().h(0.5).fill(p.hairline))
             .child(el().w_full().grow(1.0).child(script.view(cx)))
     } else if let Some(app_id) = &s.active_app {
-        let url = format!("http://127.0.0.1:{}/apps/{}/", daemon::BRIDGE_PORT, app_id);
+        let url = daemon::app_web_url(app_id);
         let title = s
             .snap
             .apps

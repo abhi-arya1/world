@@ -34,7 +34,7 @@ Point your coding agent at [`AGENTS.md`](AGENTS.md) — it has the repo map, inv
 
 ## Build & test locally (E2E)
 
-Always set `WORLD_NO_TELEMETRY=1` during local test runs so dev runs don't send telemetry pings.
+Unit tests (`cargo test`) and `CI=1` automatically disable telemetry. Only pass `WORLD_NO_TELEMETRY=1` for synthetic load/SLA scripts like `scripts/e2e_sla.py`.
 
 ### 1. Rust CLI & daemon
 
@@ -42,7 +42,7 @@ Requires Rust 1.85+ (edition 2024).
 
 ```bash
 # Unit tests
-WORLD_NO_TELEMETRY=1 cargo test --locked
+cargo test --locked
 
 # Build release binary
 cargo build --release
@@ -52,7 +52,7 @@ cargo build --release
 
 ```bash
 # Start a local daemon in foreground (or `world server start`)
-WORLD_NO_TELEMETRY=1 ./target/release/world server run --no-prompt &
+./target/release/world server run --no-prompt &
 
 # Create an isolated display, navigate, screenshot, and tear down
 DID=$(./target/release/world displays create --name "smoke" --width 1280 --height 800 --json | jq -r .id)

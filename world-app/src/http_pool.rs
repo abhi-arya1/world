@@ -1,5 +1,6 @@
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::process::{Command, Stdio};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -382,6 +383,102 @@ pub fn shared_bridge_pool() -> &'static HttpPool {
 pub fn shared_frame_pool() -> &'static HttpPool {
     static POOL: OnceLock<HttpPool> = OnceLock::new();
     POOL.get_or_init(|| HttpPool::new(2))
+}
+
+/// Format an HTTP/1.1 keep-alive request with optional extra headers and JSON body.
+pub fn format_http11_request(
+    method: &str,
+    path: &str,
+    host: &str,
+    extra_headers: &str,
+    body: Option<&str>,
+) -> String {
+    match body {
+        Some(payload) => format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra_headers}Connection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+            payload.len()
+        ),
+        None => format!(
+            "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{extra_headers}Connection: keep-alive\r\n\r\n"
+        ),
+    }
+}
+
+/// Resolve a plain `http://` remote base URL + path into `(SocketAddr, Host header, full path)`.
+pub fn parse_remote_http_target(base_url: &str, path: &str) -> Option<(SocketAddr, String, String)> {
+    let rest = base_url.strip_prefix("http://")?;
+    let (authority, prefix) = match rest.split_once('/') {
+        Some((a, p)) => (a, format!("/{}", p.trim_end_matches('/'))),
+        None => (rest, String::new()),
+    };
+    let host_port = if authority.contains(':') {
+        authority.to_string()
+    } else {
+        format!("{authority}:80")
+    };
+    let addr = host_port.to_socket_addrs().ok()?.next()?;
+    let full_path = format!("{prefix}{path}");
+    Some((addr, authority.to_string(), full_path))
+}
+
+/// Execute an HTTPS request via `curl` (keeps `world-app` free of heavy TLS crates).
+pub fn curl_exchange(
+    base_url: &str,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+    read_timeout: Duration,
+) -> Option<HttpResponse> {
+    let url = format!("{}{path}", base_url.trim_end_matches('/'));
+    let max_time = read_timeout.as_secs().max(2).to_string();
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-sS",
+        "-i",
+        "--http1.1",
+        "--connect-timeout",
+        "2",
+        "--max-time",
+        &max_time,
+        "-X",
+        method,
+    ]);
+    if let Some(payload) = body {
+        cmd.args(["-H", "Content-Type: application/json", "--data-raw", payload]);
+    }
+    cmd.arg(&url).stdin(Stdio::null());
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_raw_http_response(&output.stdout)
+}
+
+pub fn parse_raw_http_response(raw: &[u8]) -> Option<HttpResponse> {
+    let mut slice = raw;
+    loop {
+        let split = slice.windows(4).position(|w| w == b"\r\n\r\n")?;
+        let head = std::str::from_utf8(&slice[..split]).ok()?;
+        let body = &slice[split + 4..];
+        let mut lines = head.split("\r\n");
+        let status_line = lines.next()?;
+        let status: u16 = status_line.split_whitespace().nth(1)?.parse().ok()?;
+        if status == 100 {
+            slice = body;
+            continue;
+        }
+        let mut headers = Vec::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.push((k.trim().to_string(), v.trim().to_string()));
+            }
+        }
+        return Some(HttpResponse {
+            status,
+            headers,
+            body: body.to_vec(),
+        });
+    }
 }
 
 #[cfg(test)]

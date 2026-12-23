@@ -219,8 +219,70 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
     });
 
     // Lazy OS event watcher + deterministic event-mod runner + live apps/state fs watcher
+    // + display trajectory event tracer (internal subscriber: zero idle overhead).
+    // Wire egress allowlist proxy block callback -> EventBus `policy_blocked`
+    {
+        let ev_egress = events_bus.clone();
+        state.displays.set_egress_block_callback(Arc::new(move |disp_id, host, reason| {
+            ev_egress.emit(
+                "policy_blocked",
+                "egress_proxy",
+                serde_json::json!({
+                    "id": disp_id,
+                    "domain": host,
+                    "error": reason,
+                    "source": "egress_proxy",
+                }),
+            );
+        }));
+    }
+
+    // Lightweight background reaper for expired displays (zero work when 0 displays are active)
+    let display_reaper_task = {
+        let displays = state.displays.clone();
+        let recorder = state.recorder.clone();
+        let ev_reaper = events_bus.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(30));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                interval.tick().await;
+                if !displays.has_displays() {
+                    continue;
+                }
+                let now_ms = crate::events::now_ms();
+                let d_clone = displays.clone();
+                let r_clone = recorder.clone();
+                let reaped = tokio::task::spawn_blocking(move || {
+                    let expired = d_clone.reap_expired(now_ms);
+                    for (info, _) in &expired {
+                        let _ = r_clone.stop(&info.id);
+                    }
+                    expired
+                })
+                .await
+                .unwrap_or_default();
+                for (info, reason) in reaped {
+                    ev_reaper.emit(
+                        "display_expired",
+                        "reaper",
+                        serde_json::json!({
+                            "id": info.id,
+                            "name": info.name,
+                            "reason": reason,
+                            "ttl_secs": info.ttl_secs,
+                            "idle_ttl_secs": info.idle_ttl_secs,
+                            "expires_at": info.expires_at,
+                        }),
+                    );
+                }
+            }
+        })
+    };
+
     let event_watcher_task = events_bus.spawn_watcher(driver);
     let _apps_watcher_task = apps::spawn_fs_watcher(events_bus.clone());
+    let record_tracer_task = state.recorder.spawn_event_tracer(events_bus.clone());
     let mod_runner_task = mods::spawn_event_mod_runner(events_bus, state.exec_enabled);
 
     // Localhost-only browser/HUD bridge (127.0.0.1:47832, gated by 0600 bridge.token)
@@ -492,7 +554,9 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
     }
 
     unix_task.abort();
+    display_reaper_task.abort();
     event_watcher_task.abort();
+    record_tracer_task.abort();
     mod_runner_task.abort();
     if let Some(t) = bridge_task {
         t.abort();

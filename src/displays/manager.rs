@@ -2,9 +2,10 @@
 use super::linux_xvfb::{alloc_free_tcp_port, launch_linux_in_display, spawn_linux_wm, which_bin};
 #[cfg(target_os = "macos")]
 use super::macos_vd as macos_virtual;
+use super::egress_proxy::{BlockCallback, EgressProxyHandle};
 use super::{
     CreateDisplayRequest, DisplayControl, DisplayDriver, DisplayInfo, DisplayInputRequest,
-    DisplayInstance, now_unix_ms,
+    DisplayInstance, compute_expires_at_ms, default_idle_ttl_secs, now_unix_ms,
 };
 use crate::platform::{CapturedImage, DesktopDriver};
 use crate::types::{ImageFormatKind, WindowInfo};
@@ -20,6 +21,7 @@ use std::time::Duration;
 
 pub struct DisplayManager {
     inner: Mutex<HashMap<String, Arc<Mutex<DisplayInstance>>>>,
+    on_egress_block: Mutex<Option<BlockCallback>>,
     #[cfg(target_os = "linux")]
     next_display_num: Mutex<u32>,
     #[cfg(target_os = "macos")]
@@ -36,11 +38,22 @@ impl DisplayManager {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(HashMap::new()),
+            on_egress_block: Mutex::new(None),
             #[cfg(target_os = "linux")]
             next_display_num: Mutex::new(90),
             #[cfg(target_os = "macos")]
             next_serial: Mutex::new(1001),
         }
+    }
+
+    pub fn set_egress_block_callback(&self, cb: BlockCallback) {
+        if let Ok(mut guard) = self.on_egress_block.lock() {
+            *guard = Some(cb);
+        }
+    }
+
+    pub fn has_displays(&self) -> bool {
+        self.inner.lock().map(|m| !m.is_empty()).unwrap_or(false)
     }
 
     pub fn list(&self) -> Vec<DisplayInfo> {
@@ -76,6 +89,27 @@ impl DisplayManager {
             approve_actions: req.approve_actions,
             redact_secrets: req.redact_secrets,
         };
+        let ttl_secs = req.ttl_secs.filter(|&s| s > 0);
+        let idle_ttl_secs = match req.idle_ttl_secs {
+            Some(0) => None,
+            Some(v) => Some(v),
+            None => {
+                // If user explicitly passed ttl_secs = Some(0) ("--ttl 0" / no TTL), disable default idle TTL too
+                if req.ttl_secs == Some(0) {
+                    None
+                } else {
+                    default_idle_ttl_secs()
+                }
+            }
+        };
+        let expires_at = compute_expires_at_ms(now, now, ttl_secs, idle_ttl_secs);
+        let on_block = self.on_egress_block.lock().ok().and_then(|g| g.clone());
+        let egress_proxy = if !policy.allow_domains.is_empty() {
+            Some(EgressProxyHandle::start(id.clone(), policy.clone(), on_block)?)
+        } else {
+            None
+        };
+        let egress_proxy_port = egress_proxy.as_ref().map(|p| p.port());
         let name = req.name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Display {id}"));
 
         #[cfg(target_os = "linux")]
@@ -133,6 +167,10 @@ impl DisplayManager {
                 origin_x: Some(0),
                 origin_y: Some(0),
                 cdp_port,
+                egress_proxy_port,
+                ttl_secs,
+                idle_ttl_secs,
+                expires_at,
                 policy,
             };
             let inst = Arc::new(Mutex::new(DisplayInstance {
@@ -141,6 +179,7 @@ impl DisplayManager {
                 wm,
                 chrome_profile_dir,
                 driver,
+                egress_proxy,
                 spawned_pids: Vec::new(),
             }));
             self.inner.lock().unwrap().insert(id, inst);
@@ -175,6 +214,10 @@ impl DisplayManager {
                 origin_x: Some(ox),
                 origin_y: Some(oy),
                 cdp_port: None,
+                egress_proxy_port,
+                ttl_secs,
+                idle_ttl_secs,
+                expires_at,
                 policy,
             };
             let inst = Arc::new(Mutex::new(DisplayInstance {
@@ -182,6 +225,7 @@ impl DisplayManager {
                 mac_virtual,
                 driver,
                 chrome_window_ids: Vec::new(),
+                egress_proxy,
                 spawned_pids: Vec::new(),
             }));
             self.inner.lock().unwrap().insert(id, inst);
@@ -225,7 +269,9 @@ impl DisplayManager {
         let inst = self.get_instance(id)?;
         let mut g = inst.lock().unwrap();
         g.info.control = control;
-        g.info.last_activity_ms = now_unix_ms();
+        let now = now_unix_ms();
+        g.info.last_activity_ms = now;
+        g.info.expires_at = compute_expires_at_ms(g.info.created_at_ms, now, g.info.ttl_secs, g.info.idle_ttl_secs);
         g.info.last_action = Some(match control {
             DisplayControl::Human => "human_takeover".to_string(),
             DisplayControl::Agent => "agent_handback".to_string(),
@@ -330,7 +376,9 @@ impl DisplayManager {
         #[cfg(target_os = "linux")]
         {
             let (pid, cdp_ready) = launch_linux_in_display(&mut g, target, w, h)?;
-            g.info.last_activity_ms = now_unix_ms();
+            let now = now_unix_ms();
+            g.info.last_activity_ms = now;
+            g.info.expires_at = compute_expires_at_ms(g.info.created_at_ms, now, g.info.ttl_secs, g.info.idle_ttl_secs);
             g.info.last_action = Some(format!("open:{target}"));
             Ok(serde_json::json!({
                 "ok": true,
@@ -349,6 +397,26 @@ impl DisplayManager {
                 .unwrap_or((g.info.origin_x.unwrap_or(0), g.info.origin_y.unwrap_or(0), w, h));
             let is_url = target.starts_with("http://") || target.starts_with("https://");
             if is_url {
+                if let Some(proxy_port) = g.info.egress_proxy_port {
+                    let (msg, pid) = macos_virtual::launch_proxied_chrome_on_rect(
+                        &g.info.id, target, proxy_port, ox, oy, rw, rh,
+                    )?;
+                    g.spawned_pids.push(pid);
+                    let now = now_unix_ms();
+                    g.info.last_activity_ms = now;
+                    g.info.expires_at = compute_expires_at_ms(g.info.created_at_ms, now, g.info.ttl_secs, g.info.idle_ttl_secs);
+                    g.info.last_action = Some(format!("open:{target}"));
+                    return Ok(serde_json::json!({
+                        "ok": true,
+                        "id": g.info.id,
+                        "display": display_ref,
+                        "target": target,
+                        "pid": pid,
+                        "egress_proxy_port": proxy_port,
+                        "message": msg,
+                        "origin": [ox, oy],
+                    }));
+                }
                 let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
                 if std::path::Path::new(chrome).exists() {
                     if let Ok((msg, pid, win_id)) =
@@ -357,7 +425,9 @@ impl DisplayManager {
                         if let Some(wid) = win_id {
                             g.chrome_window_ids.push(wid);
                         }
-                        g.info.last_activity_ms = now_unix_ms();
+                        let now = now_unix_ms();
+                        g.info.last_activity_ms = now;
+                        g.info.expires_at = compute_expires_at_ms(g.info.created_at_ms, now, g.info.ttl_secs, g.info.idle_ttl_secs);
                         g.info.last_action = Some(format!("open:{target}"));
                         return Ok(serde_json::json!({
                             "ok": true,
@@ -489,7 +559,9 @@ impl DisplayManager {
             other => bail!("unsupported display input op: {other:?}"),
         }
 
-        g.info.last_activity_ms = now_unix_ms();
+        let now = now_unix_ms();
+        g.info.last_activity_ms = now;
+        g.info.expires_at = compute_expires_at_ms(g.info.created_at_ms, now, g.info.ttl_secs, g.info.idle_ttl_secs);
         g.info.last_action = Some(format!("{}:{}", if req.human { "human" } else { "agent" }, req.op));
         Ok(serde_json::json!({
             "ok": true,
@@ -529,6 +601,58 @@ impl DisplayManager {
 
     pub fn policy_for_display(&self, id: &str) -> Option<crate::display_policy::DisplayPolicy> {
         Some(self.get_instance(id).ok()?.lock().ok()?.info.policy.clone())
+    }
+
+    /// Return the local egress allowlist proxy port for a display, if any.
+    pub fn egress_proxy_port_for(&self, id: &str) -> Option<u16> {
+        self.get_instance(id).ok()?.lock().ok()?.info.egress_proxy_port
+    }
+
+    /// Record activity on a display (refreshing `last_activity_ms` and recomputing `expires_at`).
+    pub fn touch_activity(&self, id: &str, action: Option<&str>) {
+        if let Ok(inst) = self.get_instance(id) {
+            if let Ok(mut g) = inst.lock() {
+                let now = now_unix_ms();
+                g.info.last_activity_ms = now;
+                g.info.expires_at = compute_expires_at_ms(
+                    g.info.created_at_ms,
+                    now,
+                    g.info.ttl_secs,
+                    g.info.idle_ttl_secs,
+                );
+                if let Some(a) = action {
+                    g.info.last_action = Some(a.to_string());
+                }
+            }
+        }
+    }
+
+    /// Remove and drop all displays whose `expires_at <= now_ms`. Returns `(info, reason)` for each reaped display.
+    pub fn reap_expired(&self, now_ms: u64) -> Vec<(DisplayInfo, &'static str)> {
+        let mut expired_ids: Vec<(String, &'static str)> = Vec::new();
+        {
+            let map = self.inner.lock().unwrap();
+            for (id, inst) in map.iter() {
+                if let Ok(g) = inst.lock() {
+                    if let Some(exp) = g.info.expires_at {
+                        if exp <= now_ms {
+                            let reason = match g.info.ttl_secs.filter(|&s| s > 0) {
+                                Some(ttl) if g.info.created_at_ms.saturating_add(ttl.saturating_mul(1000)) <= now_ms => "ttl_exceeded",
+                                _ => "idle_timeout",
+                            };
+                            expired_ids.push((id.clone(), reason));
+                        }
+                    }
+                }
+            }
+        }
+        let mut reaped = Vec::with_capacity(expired_ids.len());
+        for (id, reason) in expired_ids {
+            if let Ok(info) = self.destroy(&id) {
+                reaped.push((info, reason));
+            }
+        }
+        reaped
     }
 }
 

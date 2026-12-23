@@ -89,7 +89,15 @@ pub async fn handle_activity(client: &Client, cmd: ActivityCommand, json_out: bo
             } else {
                 let act_id = v.pointer("/activity/id").and_then(|x| x.as_str()).unwrap_or(&id);
                 let act_title = v.pointer("/activity/title").and_then(|x| x.as_str()).unwrap_or(&title);
-                ui::ok_line(&format!("activity {} started · {}", ui::bold(act_id), act_title));
+                let delivered = v.pointer("/delivery/delivered").and_then(|x| x.as_u64()).unwrap_or(0);
+                let attempted = v.pointer("/delivery/attempted").and_then(|x| x.as_u64()).unwrap_or(0);
+                ui::ok_line(&format!(
+                    "activity {} started · {} · push={}/{}",
+                    ui::bold(act_id),
+                    act_title,
+                    delivered,
+                    attempted
+                ));
             }
         }
         ActivityCommand::Update {

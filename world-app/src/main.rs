@@ -2,6 +2,8 @@ mod bridge;
 mod daemon;
 mod host_actions;
 mod host_view;
+mod hosts;
+mod hosts_view;
 mod http_pool;
 mod design;
 mod displays_ui;
@@ -107,6 +109,13 @@ pub(crate) struct HostState {
     pub(crate) show_whats_new: bool,
     pub(crate) update_phase: updater::UpdatePhase,
     pub(crate) server_restart_target: Option<String>,
+    pub(crate) hosts: Vec<hosts::HostEntry>,
+    pub(crate) saved_hosts: Vec<hosts::HostEntry>,
+    pub(crate) discovered_hosts: Vec<hosts::HostEntry>,
+    pub(crate) selected_host_id: String,
+    pub(crate) host_switcher_open: bool,
+    pub(crate) add_host_input: TextEdit,
+    pub(crate) add_host_error: Option<String>,
 }
 
 fn main() {
@@ -422,6 +431,17 @@ fn main() {
                     insp_hud.open();
                 }
             }));
+
+            // Best-effort background Tailscale peer discovery (never blocks UI startup)
+            let disc_host = host_handle.clone();
+            std::thread::spawn(move || {
+                let peers = hosts::discover_tailscale_peers();
+                if !peers.is_empty() {
+                    disc_host.update(move |h, _| {
+                        h.merge_discovered_hosts(peers);
+                    });
+                }
+            });
 
             // Background update check on launch (uses 6h cache, never blocks UI)
             let upd_host = host_handle.clone();

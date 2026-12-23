@@ -193,25 +193,30 @@ public struct WorldPalette: Equatable {
         }
     }
 
-    public func widgetTone(_ tone: String?, fallback: Color? = nil) -> Color {
-        switch tone?.lowercased() {
+    public func widgetColor(_ token: String?, fallback: Color? = nil) -> Color {
+        guard let raw = token?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return fallback ?? accent
+        }
+        if let hexColor = Color(hexString: raw) {
+            return hexColor
+        }
+        switch raw.lowercased() {
         case "ok", "good", "green", "success": return live
-        case "warn", "warning", "orange", "amber": return pending
+        case "warn", "warning", "pending", "orange", "amber": return pending
         case "err", "error", "red", "bad", "danger": return danger
+        case "purple", "violet": return dark ? Color(hex: 0xB87CF2) : Color(hex: 0x7E46B8)
+        case "info", "blue", "accent": return accent
         case "neutral", "muted": return inkSecondary
         default: return fallback ?? accent
         }
     }
 
+    public func widgetTone(_ tone: String?, fallback: Color? = nil) -> Color {
+        widgetColor(tone, fallback: fallback)
+    }
+
     public func widgetAccent(_ name: String?) -> Color {
-        switch name?.lowercased() {
-        case "green": return live
-        case "orange", "amber": return pending
-        case "red": return danger
-        case "purple", "violet": return dark ? Color(hex: 0xB87CF2) : Color(hex: 0x7E46B8)
-        case "neutral": return inkSecondary
-        default: return accent
-        }
+        widgetColor(name, fallback: accent)
     }
 }
 
@@ -245,6 +250,27 @@ public extension Color {
         let g = Double((hex >> 8) & 0xFF) / 255.0
         let b = Double(hex & 0xFF) / 255.0
         self.init(.sRGB, red: r, green: g, blue: b, opacity: opacity)
+    }
+
+    init?(hexString: String) {
+        let trimmed = hexString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("#") else { return nil }
+        let hex = String(trimmed.dropFirst())
+        guard hex.count == 6 || hex.count == 8, let value = UInt64(hex, radix: 16) else {
+            return nil
+        }
+        if hex.count == 6 {
+            let r = Double((value >> 16) & 0xFF) / 255.0
+            let g = Double((value >> 8) & 0xFF) / 255.0
+            let b = Double(value & 0xFF) / 255.0
+            self.init(.sRGB, red: r, green: g, blue: b, opacity: 1.0)
+        } else {
+            let r = Double((value >> 24) & 0xFF) / 255.0
+            let g = Double((value >> 16) & 0xFF) / 255.0
+            let b = Double((value >> 8) & 0xFF) / 255.0
+            let a = Double(value & 0xFF) / 255.0
+            self.init(.sRGB, red: r, green: g, blue: b, opacity: a)
+        }
     }
 }
 

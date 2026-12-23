@@ -593,6 +593,7 @@ async fn dispatch(
         path,
         body.clone(),
         exec_display_override,
+        target_display.as_deref(),
     )
     .await?
     {
@@ -609,6 +610,7 @@ async fn dispatch(
         method.clone(),
         path,
         body.clone(),
+        &caller,
         target_display.as_deref(),
     )
     .await?

@@ -102,6 +102,9 @@ pub(super) fn launch_linux_in_display(
             if let Some(port) = g.info.cdp_port {
                 c.arg(format!("--remote-debugging-port={port}"));
             }
+            if let Some(proxy_port) = g.info.egress_proxy_port {
+                c.arg(format!("--proxy-server=http://127.0.0.1:{proxy_port}"));
+            }
             c.arg(target);
         } else {
             c.arg(target);
@@ -113,6 +116,15 @@ pub(super) fn launch_linux_in_display(
         c
     };
 
+    if let Some(proxy_port) = g.info.egress_proxy_port {
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+        cmd.env("HTTP_PROXY", &proxy_url)
+            .env("HTTPS_PROXY", &proxy_url)
+            .env("http_proxy", &proxy_url)
+            .env("https_proxy", &proxy_url)
+            .env("ALL_PROXY", &proxy_url)
+            .env("NO_PROXY", "");
+    }
     cmd.env("DISPLAY", &display_ref)
         .env_remove("WAYLAND_DISPLAY")
         .stdin(Stdio::null())

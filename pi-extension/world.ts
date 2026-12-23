@@ -1,6 +1,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { execFile } from "node:child_process";
+import { request as httpRequest } from "node:http";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -578,8 +579,214 @@ OPERATING RULES (SPEED & RELIABILITY):
 const IMAGE_PRUNE_TRIGGER = 9;
 const IMAGE_KEEP_RECENT = 4;
 
+function readWorldSocketPath(): string {
+  const home = process.env.WORLD_HOME || join(homedir(), ".world");
+  const bridge = join(home, "bridge.sock");
+  if (existsSync(bridge)) return bridge;
+  return join(home, "server.sock");
+}
+
+function readBridgeToken(): string | null {
+  const home = process.env.WORLD_HOME || join(homedir(), ".world");
+  const p = join(home, "bridge.token");
+  if (!existsSync(p)) return null;
+  try {
+    const t = readFileSync(p, "utf8").trim();
+    return t || null;
+  } catch {
+    return null;
+  }
+}
+
+function formatAutoAskMessage(ev: any): string {
+  const data = (ev && typeof ev.data === "object" && ev.data) ? ev.data : {};
+  const app = typeof data.app === "string" && data.app ? data.app : "world";
+  const prompt = typeof data.prompt === "string" ? data.prompt.trim() : "";
+  const askId = typeof data.id === "string" ? data.id : "";
+  const ctx = (data.context && typeof data.context === "object") ? data.context : {};
+  const header =
+    app === "os-inspector"
+      ? `[World Inspect Event${askId ? ` ${askId}` : ""}]`
+      : app === "command-palette"
+        ? `[World ⌘K Ask${askId ? ` ${askId}` : ""}]`
+        : `[World Ask (${app})${askId ? ` ${askId}` : ""}]`;
+  const meta: string[] = [];
+  if (typeof ctx.app === "string" && ctx.app) meta.push(`app: ${ctx.app}`);
+  if (typeof ctx.window_title === "string" && ctx.window_title) meta.push(`window: ${ctx.window_title}`);
+  if (typeof ctx.role === "string" && ctx.role) meta.push(`role: ${ctx.role}`);
+  if (typeof ctx.label === "string" && ctx.label) meta.push(`label: ${ctx.label}`);
+  else if (typeof ctx.title === "string" && ctx.title) meta.push(`title: ${ctx.title}`);
+  if (typeof ctx.identifier === "string" && ctx.identifier) meta.push(`id: ${ctx.identifier}`);
+  if (typeof ctx.value === "string" && ctx.value) meta.push(`value: ${ctx.value}`);
+  if (typeof ctx.url === "string" && ctx.url) meta.push(`url: ${ctx.url}`);
+  const shot = ctx.screenshot_path || ctx.crop_path;
+  if (typeof shot === "string" && shot) meta.push(`screenshot: ${shot}`);
+  if (typeof ctx.suggested_primitive === "string" && ctx.suggested_primitive) {
+    meta.push(`suggested_primitive: ${ctx.suggested_primitive}`);
+  }
+  const lines = [header, prompt || "(empty prompt)"];
+  if (meta.length > 0) {
+    lines.push("", "Target context:", ...meta.map((m) => `- ${m}`));
+  }
+  if (Object.keys(ctx).length > 0) {
+    try {
+      const raw = JSON.stringify(ctx);
+      if (raw.length <= 1800) {
+        lines.push("", "```json", raw, "```");
+      }
+    } catch {}
+  }
+  return lines.join("\n");
+}
+
+function pollAskEventsOnce(since: number | null, waitMs: number, signal?: AbortSignal): Promise<{ events: any[]; next_seq: number } | null> {
+  return new Promise((resolve) => {
+    const sockPath = readWorldSocketPath();
+    const body = JSON.stringify({
+      since,
+      kinds: ["ask_created"],
+      wait_ms: waitMs,
+      limit: 32,
+    });
+    const useUnix = existsSync(sockPath);
+    const bridgePort = Number(process.env.WORLD_BRIDGE_PORT || "47832") || 47832;
+    const headers: Record<string, string | number> = {
+      "Content-Type": "application/json",
+      "Content-Length": Buffer.byteLength(body),
+    };
+    if (!useUnix) {
+      const tok = readBridgeToken();
+      if (tok) headers["X-World-Token"] = tok;
+    }
+    const req = httpRequest(
+      useUnix
+        ? { socketPath: sockPath, path: "/events/poll", method: "POST", headers }
+        : { host: "127.0.0.1", port: bridgePort, path: "/events/poll", method: "POST", headers },
+      (res) => {
+        let raw = "";
+        res.setEncoding("utf8");
+        res.on("data", (c) => { raw += c; });
+        res.on("end", () => {
+          if ((res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300) {
+            try {
+              const parsed = JSON.parse(raw);
+              if (parsed && Array.isArray(parsed.events)) {
+                resolve({ events: parsed.events, next_seq: Number(parsed.next_seq) || 0 });
+                return;
+              }
+            } catch {}
+          }
+          resolve(null);
+        });
+      },
+    );
+    const onAbort = () => {
+      try { req.destroy(); } catch {}
+      resolve(null);
+    };
+    if (signal) {
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    req.setTimeout(waitMs + 5000, () => {
+      try { req.destroy(); } catch {}
+      resolve(null);
+    });
+    req.on("error", () => resolve(null));
+    req.end(body);
+  });
+}
+
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) { resolve(); return; }
+    const t = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(t);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 export default function (pi: ExtensionAPI) {
   let prunedBeforeMsgIdx = -1;
+
+  // Zero-friction auto-delivery of World Inspect / ⌘K `ask_created` events into the active Pi session.
+  // Opt-out via WORLD_DISABLE_AUTO_ASK=1.
+  let askLoopAbort: AbortController | null = null;
+  let latestSessionCtx: any = null;
+  const seenAskIds = new Set<string>();
+
+  const stopAutoAskLoop = () => {
+    if (askLoopAbort) {
+      askLoopAbort.abort();
+      askLoopAbort = null;
+    }
+  };
+
+  const startAutoAskLoop = () => {
+    if (process.env.WORLD_DISABLE_AUTO_ASK === "1" || process.env.WORLD_DISABLE_AUTO_ASK === "true") {
+      return;
+    }
+    stopAutoAskLoop();
+    const ac = new AbortController();
+    askLoopAbort = ac;
+    (async () => {
+      let cursor: number | null = null;
+      let backoffMs = 2000;
+      while (!ac.signal.aborted) {
+        // First poll establishes the live cursor (wait_ms=0) so old asks from before session_start are not replayed.
+        const waitMs = cursor === null ? 0 : 20000;
+        const resp = await pollAskEventsOnce(cursor, waitMs, ac.signal);
+        if (ac.signal.aborted) break;
+        if (!resp) {
+          await sleepAbortable(backoffMs, ac.signal);
+          backoffMs = Math.min(backoffMs * 2, 15000);
+          continue;
+        }
+        backoffMs = 2000;
+        if (cursor === null) {
+          cursor = resp.next_seq;
+          continue;
+        }
+        if (resp.next_seq > cursor) {
+          cursor = resp.next_seq;
+        }
+        for (const ev of resp.events) {
+          if (typeof ev?.seq === "number" && ev.seq > cursor) cursor = ev.seq;
+          const askId = typeof ev?.data?.id === "string" ? ev.data.id : `seq:${ev?.seq ?? Date.now()}`;
+          if (seenAskIds.has(askId)) continue;
+          seenAskIds.add(askId);
+          if (seenAskIds.size > 200) {
+            const first = seenAskIds.values().next().value;
+            if (first !== undefined) seenAskIds.delete(first);
+          }
+          const msg = formatAutoAskMessage(ev);
+          try {
+            const idle = typeof latestSessionCtx?.isIdle === "function" ? latestSessionCtx.isIdle() : true;
+            if (idle) {
+              pi.sendUserMessage(msg);
+            } else {
+              pi.sendUserMessage(msg, { deliverAs: "followUp" });
+            }
+          } catch {}
+        }
+      }
+    })();
+  };
+
+  pi.on("session_start", (_event, ctx) => {
+    latestSessionCtx = ctx;
+    startAutoAskLoop();
+  });
+  pi.on("session_shutdown", () => {
+    stopAutoAskLoop();
+    latestSessionCtx = null;
+  });
 
   pi.on("context", (event) => {
     const msgs = event.messages as any[];

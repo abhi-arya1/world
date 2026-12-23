@@ -237,10 +237,11 @@ impl DisplayRecorder {
         Ok(info)
     }
 
-    #[allow(dead_code)]
-    pub fn append_trace(&self, display_id: &str, kind: &str, detail: serde_json::Value) {
+    /// Append a non-frame action/event to an active display recording trace.jsonl.
+    /// Returns true if an active recording for display_id accepted the event.
+    pub fn record_action_event(&self, display_id: &str, kind: &str, detail: serde_json::Value) -> bool {
         let target = {
-            let Ok(guard) = self.state.lock() else { return };
+            let Ok(guard) = self.state.lock() else { return false };
             guard
                 .active
                 .get(display_id)
@@ -249,7 +250,52 @@ impl DisplayRecorder {
         };
         if let Some((started_at_ms, trace_file)) = target {
             record_trace_event(&trace_file, started_at_ms, kind, detail);
+            true
+        } else {
+            false
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn append_trace(&self, display_id: &str, kind: &str, detail: serde_json::Value) {
+        let _ = self.record_action_event(display_id, kind, detail);
+    }
+
+    /// Record a WorldEvent into trace.jsonl if it targets a display with an active recording.
+    pub fn record_world_event(&self, ev: &crate::types::WorldEvent) -> bool {
+        let Some(display_id) = extract_event_display_id(&ev.data) else {
+            return false;
+        };
+        self.record_action_event(
+            display_id,
+            &ev.kind,
+            serde_json::json!({
+                "seq": ev.seq,
+                "source": ev.source,
+                "data": ev.data,
+            }),
+        )
+    }
+
+    /// Spawn a permanent internal EventBus subscriber that mirrors display-scoped events
+    /// into any active recording trace.jsonl without waking the idle OS event watcher.
+    pub fn spawn_event_tracer(
+        self: &Arc<Self>,
+        bus: Arc<crate::events::EventBus>,
+    ) -> tokio::task::JoinHandle<()> {
+        let recorder = Arc::clone(self);
+        let mut rx = bus.subscribe_internal();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        let _ = recorder.record_world_event(&ev);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        })
     }
 
     pub fn stop(&self, display_id: &str) -> Result<RecordingInfo> {
@@ -669,4 +715,57 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn non_frame_events_are_logged_to_active_trace_jsonl() {
+        let base = std::env::temp_dir().join(format!("world-rec-ev-{}", now_unix_ms()));
+        fs::create_dir_all(&base).unwrap();
+        let trace_path = base.join("trace.jsonl");
+        let file = OpenOptions::new().create(true).append(true).open(&trace_path).unwrap();
+        let recorder = Arc::new(DisplayRecorder::new());
+        {
+            let mut guard = recorder.state.lock().unwrap();
+            guard.active.insert("disp-ev-1".into(), ActiveSession {
+                info: RecordingInfo {
+                    id: "rec-ev-1".into(), display_id: "disp-ev-1".into(),
+                    status: RecordingState::Recording.as_str().into(),
+                    started_at_ms: now_unix_ms().saturating_sub(50), stopped_at_ms: None,
+                    fps: 6, cursor_trails: true, frames_captured: 0,
+                    out_dir: base.display().to_string(), trace_path: trace_path.display().to_string(),
+                    mp4_path: None, note: None,
+                },
+                state: RecordingState::Recording, requested_out: None,
+                stop_flag: Arc::new(AtomicBool::new(false)),
+                frames_captured: Arc::new(AtomicU64::new(0)),
+                trace_file: Arc::new(Mutex::new(BufWriter::new(file))),
+                sampler: None,
+            });
+        }
+        assert!(recorder.record_action_event("disp-ev-1", "web_click", serde_json::json!({ "selector": "#submit" })));
+        let bus = crate::events::EventBus::new();
+        let ev1 = bus.emit("display_takeover", "ui", serde_json::json!({ "id": "disp-ev-1", "control": "human" }));
+        let ev2 = bus.emit("policy_blocked", "policy", serde_json::json!({ "display_id": "disp-ev-1", "url": "https://evil.invalid" }));
+        let ev_other = bus.emit("display_takeover", "ui", serde_json::json!({ "id": "disp-other", "control": "human" }));
+        assert!(recorder.record_world_event(&ev1));
+        assert!(recorder.record_world_event(&ev2));
+        assert!(!recorder.record_world_event(&ev_other));
+        let raw = fs::read_to_string(&trace_path).unwrap();
+        let events: Vec<TraceEvent> = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].kind, "web_click");
+        assert_eq!(events[0].detail["selector"], "#submit");
+        assert_eq!(events[1].kind, "display_takeover");
+        assert_eq!(events[1].detail["data"]["control"], "human");
+        assert_eq!(events[2].kind, "policy_blocked");
+        assert_eq!(events[2].detail["data"]["url"], "https://evil.invalid");
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+fn extract_event_display_id(data: &serde_json::Value) -> Option<&str> {
+    data.get("display_id")
+        .or_else(|| data.get("display"))
+        .or_else(|| data.get("id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
 }

@@ -52,7 +52,7 @@ pub(super) async fn dispatch_activities(
     if method == Method::POST && path == "/activities" {
         let req: StartActivityRequest =
             serde_json::from_slice(&body).context("invalid JSON for POST /activities")?;
-        let rec = tokio::task::spawn_blocking(move || activities::start_activity(req))
+        let (rec, delivery) = tokio::task::spawn_blocking(move || activities::start_activity(req))
             .await
             .context("activity start worker panicked")??;
         state.events.emit(
@@ -71,7 +71,11 @@ pub(super) async fn dispatch_activities(
         );
         return Ok(Some(json_resp(
             StatusCode::OK,
-            &serde_json::json!({ "ok": true, "activity": rec }),
+            &serde_json::json!({
+                "ok": true,
+                "activity": rec,
+                "delivery": delivery,
+            }),
         )));
     }
 

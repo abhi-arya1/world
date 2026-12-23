@@ -48,8 +48,7 @@ pub(super) fn display_control_label(
 
 /// Zero-Secret Handoff: if `redact_secrets` is enabled on `disp_id` and the display is under
 /// `Agent` control, detect sensitive auth/CAPTCHA surfaces, flip to `Human`, emit
-/// `display_handoff_needed`, and send a best-effort notification to the user's phone/desktop.
-#[allow(dead_code)]
+/// `secret_handoff` + `display_takeover`, and send a best-effort notification to the user's phone/desktop.
 pub(super) fn check_and_handoff_if_sensitive(
     state: &ServerState,
     disp_id: &str,
@@ -65,18 +64,16 @@ pub(super) fn check_and_handoff_if_sensitive(
     }
     let signal = crate::display_policy::detect_sensitive_context(url, window_title, controls)?;
     let _ = state.displays.set_control(disp_id, DisplayControl::Human);
-    state.events.emit(
-        "display_handoff_needed",
-        "policy",
-        serde_json::json!({
-            "id": disp_id,
-            "kind": signal.kind,
-            "reason": signal.reason,
-            "url": url,
-            "window_title": window_title,
-            "control": "human",
-        }),
-    );
+    let payload = serde_json::json!({
+        "id": disp_id,
+        "kind": signal.kind,
+        "reason": signal.reason,
+        "url": url,
+        "window_title": window_title,
+        "control": "human",
+    });
+    state.events.emit("secret_handoff", "policy", payload.clone());
+    state.events.emit("display_takeover", "policy", payload);
     let _ = crate::widgets::push_notification(crate::widgets::CreateNotificationRequest {
         title: format!("Human handoff needed ({})", signal.kind),
         body: format!("Display {disp_id} paused for {}: {}", signal.kind, signal.reason),
@@ -86,6 +83,57 @@ pub(super) fn check_and_handoff_if_sensitive(
         silent: false,
     });
     Some(signal)
+}
+
+/// Check `policy.approve_actions` against a target action label/selector on `disp_id`.
+/// When matched, creates a real pending approval via `crate::apps::create_approval`, emits
+/// `approval_requested`, and returns an HTTP 403 JSON response instead of executing the action.
+pub(super) fn check_approve_action_gate(
+    state: &ServerState,
+    disp_id: &str,
+    caller: &str,
+    action_kind: &str,
+    label: &str,
+    detail: serde_json::Value,
+) -> Option<Response<RespBody>> {
+    let policy = state.displays.policy_for_display(disp_id)?;
+    let matched_rule = policy.matches_approve_action(label)?;
+    let action_desc = format!("{action_kind}: {label}");
+    let rec = match crate::apps::create_approval(
+        Some(format!("display:{disp_id}")),
+        action_desc,
+        serde_json::json!({
+            "display_id": disp_id,
+            "matched_rule": matched_rule,
+            "label": label,
+            "detail": detail,
+        }),
+        Some(caller.to_string()),
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            return Some(err_resp(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("failed to create approval for policy rule '{matched_rule}': {e:#}"),
+            ));
+        }
+    };
+    state.events.emit(
+        "approval_requested",
+        caller,
+        serde_json::to_value(&rec).unwrap_or_default(),
+    );
+    crate::apps::dispatch_webhooks("approval", serde_json::to_value(&rec).unwrap_or_default());
+    Some(json_resp(
+        StatusCode::FORBIDDEN,
+        &serde_json::json!({
+            "ok": false,
+            "approval_required": true,
+            "approval_id": rec.id,
+            "matched_rule": matched_rule,
+            "error": format!("action '{label}' matches display approve_actions rule '{matched_rule}'; human approval required ({})", rec.id),
+        }),
+    ))
 }
 
 /// Dispatch `/displays` and `/displays/:id/*` routes.
@@ -107,14 +155,7 @@ pub(super) async fn dispatch_displays(
     if method == Method::POST && path == "/displays" {
         crate::telemetry::track_simple("display_create");
         let req: CreateDisplayRequest = if body.is_empty() {
-            CreateDisplayRequest {
-                name: None,
-                width: None,
-                height: None,
-                allow_domains: Vec::new(),
-                approve_actions: Vec::new(),
-                redact_secrets: false,
-            }
+            CreateDisplayRequest::default()
         } else {
             serde_json::from_slice(&body).context("invalid JSON for POST /displays")?
         };
@@ -179,6 +220,7 @@ pub(super) async fn dispatch_displays(
     }
 
     if method == Method::GET && sub == "frame" {
+        state.displays.touch_activity(disp_id, None);
         let mgr = state.displays.clone();
         let did = disp_id.to_string();
         let img = tokio::task::spawn_blocking(move || {
@@ -198,6 +240,7 @@ pub(super) async fn dispatch_displays(
     }
 
     if method == Method::GET && sub == "frame.rgba" {
+        state.displays.touch_activity(disp_id, None);
         let mgr = state.displays.clone();
         let did = disp_id.to_string();
         let (w, h, rgba) = tokio::task::spawn_blocking(move || {
@@ -217,6 +260,7 @@ pub(super) async fn dispatch_displays(
     }
 
     if method == Method::GET && sub == "frame.json" {
+        state.displays.touch_activity(disp_id, None);
         let mgr = state.displays.clone();
         let did = disp_id.to_string();
         let img = tokio::task::spawn_blocking(move || {
@@ -300,8 +344,15 @@ pub(super) async fn dispatch_displays(
     }
 
     if method == Method::POST && sub == "input" {
-        let req: DisplayInputRequest =
-            serde_json::from_slice(&body).context("invalid JSON for POST /displays/:id/input")?;
+        let req: DisplayInputRequest = match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(e) => {
+                return Ok(Some(err_resp(
+                    StatusCode::BAD_REQUEST,
+                    format!("invalid JSON for POST /displays/:id/input: {e}"),
+                )));
+            }
+        };
         let mgr = state.displays.clone();
         let did = disp_id.to_string();
         match tokio::task::spawn_blocking(move || mgr.send_input(&did, req)).await? {
@@ -327,6 +378,7 @@ pub(super) async fn dispatch_displays(
     }
 
     if method == Method::POST && sub == "record/start" {
+        state.displays.touch_activity(disp_id, Some("record:start"));
         let req: crate::display_record::StartRecordRequest = if body.is_empty() {
             crate::display_record::StartRecordRequest::default()
         } else {
@@ -388,3 +440,261 @@ pub(super) async fn dispatch_displays(
 
     Ok(None)
 }
+
+/// Pre-flight display policy enforcement for `POST /run` steps:
+/// 1. `--allow-domains`: blocks `Step::Open` targeting a disallowed URL with 403 `policy_blocked: true`.
+/// 2. `--redact-secrets`: inspects current AX/CDP controls before typing/clicking/filling; flips display
+///    to `human` and returns 423 `secret_handoff: true` if a sensitive password/OTP/2FA/CVV/SSN/CAPTCHA surface is present.
+/// 3. `--approve-actions`: inspects `Click`, `Press`, and `WebClick` targets (resolving `@cdp:N`/`@ax:N` refs
+///    or selectors against current controls); creates a pending approval and returns 403 `approval_required: true`.
+pub(super) async fn preflight_run_display_policy(
+    state: &Arc<ServerState>,
+    driver: &Arc<dyn crate::platform::DesktopDriver>,
+    disp_id: &str,
+    caller: &str,
+    steps: &[crate::types::Step],
+) -> Result<Option<Response<RespBody>>> {
+    use crate::types::Step;
+
+    let Some(policy) = state.displays.policy_for_display(disp_id) else {
+        return Ok(None);
+    };
+    if policy.is_empty() {
+        return Ok(None);
+    }
+
+    // 1. Check any Step::Open against allow_domains
+    if !policy.allow_domains.is_empty() {
+        for step in steps {
+            if let Step::Open { target, .. } = step {
+                let t = target.trim();
+                if let Err(err_msg) = policy.check_url(t) {
+                    let domain = crate::display_policy::extract_http_host(t)
+                        .unwrap_or_else(|| t.to_string());
+                    state.events.emit(
+                        "policy_blocked",
+                        caller,
+                        serde_json::json!({
+                            "id": disp_id,
+                            "domain": domain,
+                            "target": t,
+                            "error": err_msg,
+                        }),
+                    );
+                    return Ok(Some(json_resp(
+                        StatusCode::FORBIDDEN,
+                        &serde_json::json!({
+                            "ok": false,
+                            "error": err_msg,
+                            "policy_blocked": true,
+                            "domain": domain,
+                        }),
+                    )));
+                }
+            }
+        }
+    }
+
+    let needs_controls = policy.redact_secrets
+        || (!policy.approve_actions.is_empty()
+            && steps.iter().any(|s| {
+                matches!(
+                    s,
+                    Step::Click { .. } | Step::Press { .. } | Step::WebClick { .. }
+                )
+            }));
+    if !needs_controls {
+        return Ok(None);
+    }
+
+    let drv = driver.clone();
+    let (active_title, controls) = tokio::task::spawn_blocking(move || {
+        let (act, ctrls, _) = drv.ax_controls(None, None).unwrap_or((None, Vec::new(), None));
+        (act.map(|w| w.title), ctrls)
+    })
+    .await
+    .unwrap_or((None, Vec::new()));
+
+    // 2. Zero-Secret Handoff before mutating input steps (type/paste/fill/click/press)
+    if policy.redact_secrets {
+        let mut has_sensitive_mutation = false;
+        let mut extra_controls: Vec<crate::types::ControlInfo> = Vec::new();
+        for step in steps {
+            match step {
+                Step::Type { .. }
+                | Step::Paste { .. }
+                | Step::PasteLines { .. }
+                | Step::AxFill { .. }
+                | Step::WebFill { .. }
+                | Step::Click { .. }
+                | Step::Press { .. }
+                | Step::WebClick { .. } => {
+                    has_sensitive_mutation = true;
+                    if let Step::WebFill { selector, .. } | Step::WebClick { selector, .. } = step {
+                        extra_controls.push(crate::types::ControlInfo {
+                            id: "step:web".into(),
+                            role: "textbox".into(),
+                            name: selector.clone(),
+                            enabled: true,
+                            focused: false,
+                            bounds: None,
+                            selector: Some(selector.clone()),
+                        });
+                    }
+                    if let Step::AxFill { query: Some(q), .. } = step {
+                        extra_controls.push(crate::types::ControlInfo {
+                            id: "step:ax".into(),
+                            role: "textbox".into(),
+                            name: q.clone(),
+                            enabled: true,
+                            focused: false,
+                            bounds: None,
+                            selector: None,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        if has_sensitive_mutation {
+            let mut combined = controls.clone();
+            combined.extend(extra_controls);
+            if let Some(sig) = check_and_handoff_if_sensitive(
+                state,
+                disp_id,
+                None,
+                active_title.as_deref(),
+                &combined,
+            ) {
+                return Ok(Some(json_resp(
+                    StatusCode::LOCKED,
+                    &serde_json::json!({
+                        "ok": false,
+                        "secret_handoff": true,
+                        "kind": sig.kind,
+                        "error": format!("secret handoff triggered ({}): {}", sig.kind, sig.reason),
+                    }),
+                )));
+            }
+        }
+    }
+
+    // 3. Approval-gated actions on Click / Press / WebClick
+    if !policy.approve_actions.is_empty() {
+        for step in steps {
+            let candidate: Option<(&str, String)> = match step {
+                Step::WebClick { selector } => {
+                    let resolved = controls
+                        .iter()
+                        .find(|c| c.selector.as_deref() == Some(selector.as_str()))
+                        .map(|c| format!("{selector} {}", c.name))
+                        .unwrap_or_else(|| selector.clone());
+                    Some(("web_click", resolved))
+                }
+                Step::Click { text, id, .. } => {
+                    let label = resolve_click_or_press_label(id.as_deref(), text.as_deref(), &controls);
+                    label.map(|l| ("click", l))
+                }
+                Step::Press { id, query, .. } => {
+                    let label = resolve_click_or_press_label(id.as_deref(), query.as_deref(), &controls);
+                    label.map(|l| ("press", l))
+                }
+                _ => None,
+            };
+            if let Some((kind, label)) = candidate {
+                if let Some(resp) = check_approve_action_gate(
+                    state,
+                    disp_id,
+                    caller,
+                    kind,
+                    &label,
+                    serde_json::json!({ "step": kind, "target": label }),
+                ) {
+                    return Ok(Some(resp));
+                }
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+fn resolve_click_or_press_label(
+    id: Option<&str>,
+    query: Option<&str>,
+    controls: &[crate::types::ControlInfo],
+) -> Option<String> {
+    if let Some(raw_id) = id {
+        let norm = raw_id.strip_prefix('@').unwrap_or(raw_id);
+        if let Some(c) = controls.iter().find(|c| c.id == norm || c.id == raw_id) {
+            let sel = c.selector.as_deref().unwrap_or("");
+            return Some(format!("{} {} {}", c.name, sel, raw_id).trim().to_string());
+        }
+        return Some(raw_id.to_string());
+    }
+    query.map(|q| q.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::display_policy::DisplayPolicy;
+    use crate::types::ControlInfo;
+
+    #[test]
+    fn approve_actions_gating_resolves_cdp_refs_selectors_and_queries() {
+        let policy = DisplayPolicy {
+            approve_actions: vec!["pay".into(), "delete".into(), "submit".into()],
+            ..Default::default()
+        };
+        let controls = vec![
+            ControlInfo {
+                id: "cdp:12".into(),
+                role: "button".into(),
+                name: "Pay $42.00".into(),
+                enabled: true,
+                focused: false,
+                bounds: None,
+                selector: Some("#pay".into()),
+            },
+            ControlInfo {
+                id: "ax:4".into(),
+                role: "button".into(),
+                name: "Delete Account".into(),
+                enabled: true,
+                focused: false,
+                bounds: None,
+                selector: Some("#del".into()),
+            },
+            ControlInfo {
+                id: "cdp:20".into(),
+                role: "button".into(),
+                name: "Cancel".into(),
+                enabled: true,
+                focused: false,
+                bounds: None,
+                selector: Some("#cancel".into()),
+            },
+        ];
+
+        // @cdp:12 resolves to "Pay $42.00 #pay @cdp:12" -> matches "pay"
+        let pay_label = resolve_click_or_press_label(Some("@cdp:12"), None, &controls).unwrap();
+        assert_eq!(policy.matches_approve_action(&pay_label), Some("pay".into()));
+
+        // @ax:4 resolves to "Delete Account #del @ax:4" -> matches "delete"
+        let del_label = resolve_click_or_press_label(Some("@ax:4"), None, &controls).unwrap();
+        assert_eq!(policy.matches_approve_action(&del_label), Some("delete".into()));
+
+        // Selector-only "#pay" matches "pay"
+        assert_eq!(policy.matches_approve_action("#pay"), Some("pay".into()));
+
+        // Query "Submit Order" matches "submit"
+        let sub_label = resolve_click_or_press_label(None, Some("Submit Order"), &controls).unwrap();
+        assert_eq!(policy.matches_approve_action(&sub_label), Some("submit".into()));
+
+        // Safe button does NOT match
+        let cancel_label = resolve_click_or_press_label(Some("@cdp:20"), None, &controls).unwrap();
+        assert_eq!(policy.matches_approve_action(&cancel_label), None);
+    }
+}
+

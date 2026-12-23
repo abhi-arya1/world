@@ -14,7 +14,7 @@ use crate::settings::{AppSettings, AppearanceMode};
 use crate::settings_view::{self, SettingsSection};
 use crate::{
     DaemonTransition, HostState, PopoutSlot, StreamTarget, TITLEBAR_H, TRAFFIC_LIGHTS, daemon,
-    inspector, updater, user_config, wake_poll,
+    hosts, inspector, updater, user_config, wake_poll,
 };
 
 impl HostState {
@@ -101,13 +101,123 @@ impl HostState {
         self.sync_script_palettes();
     }
 
+    pub(crate) fn active_host(&self) -> hosts::HostEntry {
+        self.hosts
+            .iter()
+            .find(|h| h.id == self.selected_host_id)
+            .cloned()
+            .unwrap_or_else(hosts::local_host_entry)
+    }
+
+    pub(crate) fn apply_active_host_target(&self) {
+        let active = self.active_host();
+        if active.is_local {
+            daemon::set_active_target(daemon::TargetEndpoint::Local);
+        } else {
+            daemon::set_active_target(daemon::TargetEndpoint::Remote {
+                base_url: active.base_url,
+            });
+        }
+    }
+
+    pub(crate) fn persist_hosts(&self) {
+        let cfg = hosts::HostsConfig {
+            selected_host_id: self.selected_host_id.clone(),
+            saved_hosts: self.saved_hosts.clone(),
+        };
+        cfg.save();
+    }
+
+    pub(crate) fn select_host(&mut self, host_id: &str) {
+        let resolved_id = if self.hosts.iter().any(|h| h.id == host_id) {
+            host_id.to_string()
+        } else {
+            hosts::LOCAL_HOST_ID.to_string()
+        };
+        self.host_switcher_open = false;
+        if self.selected_host_id == resolved_id {
+            return;
+        }
+        self.selected_host_id = resolved_id;
+        self.apply_active_host_target();
+        self.persist_hosts();
+        // Reset per-host view state without touching the local daemon.
+        self.snap = daemon::DaemonSnapshot::default();
+        self.selected_display = None;
+        self.display_frame = None;
+        self.active_app = None;
+        self.script = None;
+        self.script_dir = None;
+        self.status_note = None;
+        self.server_restart_target = None;
+        self.sync_stream_target();
+        self.wake_poller();
+    }
+
+    pub(crate) fn submit_add_host(&mut self) {
+        let raw = self.add_host_input.text.trim().to_string();
+        match hosts::make_saved_host(&raw) {
+            Ok(entry) => {
+                let new_id = entry.id.clone();
+                if !self
+                    .saved_hosts
+                    .iter()
+                    .any(|h| h.base_url.eq_ignore_ascii_case(&entry.base_url))
+                {
+                    self.saved_hosts.push(entry);
+                }
+                self.hosts = hosts::merge_hosts(&self.saved_hosts, &self.discovered_hosts);
+                self.add_host_input.clear();
+                self.add_host_error = None;
+                self.select_host(&new_id);
+            }
+            Err(e) => {
+                self.add_host_error = Some(e);
+            }
+        }
+    }
+
+    pub(crate) fn remove_saved_host(&mut self, host_id: &str) {
+        self.saved_hosts.retain(|h| h.id != host_id);
+        self.hosts = hosts::merge_hosts(&self.saved_hosts, &self.discovered_hosts);
+        if self.selected_host_id == host_id {
+            self.select_host(hosts::LOCAL_HOST_ID);
+        } else {
+            self.persist_hosts();
+        }
+    }
+
+    pub(crate) fn merge_discovered_hosts(&mut self, peers: Vec<hosts::HostEntry>) {
+        self.discovered_hosts = peers;
+        self.hosts = hosts::merge_hosts(&self.saved_hosts, &self.discovered_hosts);
+        if self.hosts.iter().any(|h| h.id == self.selected_host_id) {
+            self.apply_active_host_target();
+        }
+    }
+
     pub(crate) fn new() -> Self {
+        let hosts_cfg = hosts::HostsConfig::load();
+        let merged_hosts = hosts::merge_hosts(&hosts_cfg.saved_hosts, &[]);
+        let selected_host_id = if merged_hosts.iter().any(|h| h.id == hosts_cfg.selected_host_id) {
+            hosts_cfg.selected_host_id.clone()
+        } else {
+            hosts::LOCAL_HOST_ID.to_string()
+        };
+        if let Some(active) = merged_hosts.iter().find(|h| h.id == selected_host_id) {
+            if active.is_local {
+                daemon::set_active_target(daemon::TargetEndpoint::Local);
+            } else {
+                daemon::set_active_target(daemon::TargetEndpoint::Remote {
+                    base_url: active.base_url.clone(),
+                });
+            }
+        }
         let snap = daemon::fetch_snapshot();
         let perms = inspector::check_permissions();
         let user_overlay = user_config::load_user_script();
         let mut settings = AppSettings::load();
         user_config::apply_overlay(&mut settings, &user_overlay);
-        let initial_transition = if !snap.online {
+        let initial_transition = if !snap.online && selected_host_id == hosts::LOCAL_HOST_ID {
             Some((DaemonTransition::Starting, std::time::Instant::now()))
         } else {
             None
@@ -147,6 +257,13 @@ impl HostState {
             show_whats_new: updater::consume_first_open_after_update(),
             update_phase: updater::UpdatePhase::Idle,
             server_restart_target: None,
+            hosts: merged_hosts,
+            saved_hosts: hosts_cfg.saved_hosts,
+            discovered_hosts: Vec::new(),
+            selected_host_id,
+            host_switcher_open: false,
+            add_host_input: TextEdit::new(""),
+            add_host_error: None,
         };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
@@ -201,7 +318,7 @@ impl HostState {
         };
         let dir = PathBuf::from(&entry.dir);
         let init_js = dir.join("init.js");
-        if init_js.is_file() {
+        if daemon::is_local_target() && init_js.is_file() {
             if let Ok(sources) = Sources::from_dir(&dir) {
                 let opts = world_script_options(entry.id.clone(), self.settings.clone());
                 let script = Script::with_options(&entry.id, sources, opts);
@@ -235,8 +352,8 @@ impl HostState {
             return;
         };
         let dir = PathBuf::from(&entry.dir);
-        if !dir.join("init.js").is_file() {
-            let url = format!("http://127.0.0.1:{}/apps/{}/", daemon::BRIDGE_PORT, entry.id);
+        if !daemon::is_local_target() || !dir.join("init.js").is_file() {
+            let url = daemon::app_web_url(&entry.id);
             open_url_detached(&url);
             return;
         }

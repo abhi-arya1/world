@@ -7,7 +7,7 @@ Repo guide for coding agents working on **World**.
 - **North Star**: World is *the Pi / Claude Code of computer use* — a headless-first, pure-Rust CLI + daemon giving agents isolated virtual displays, low-latency streaming, closed-loop mobile/desktop notifications, and Tailscale-authenticated remote control across macOS and Linux.
 - We optimize for **tests, real E2E verification, and clean diffs**. Don't guess whether something compiles or works — build it, run the tests, and exercise the changed path locally.
 - Keep PRs/commits focused and warning-free (`cargo test --locked` and `world-app` `cargo check` should pass with zero warnings).
-- Always pass `WORLD_NO_TELEMETRY=1` when running tests or local dev commands.
+- Telemetry is automatically disabled under `cargo test` (`cfg!(test)`) and `CI=1`; only set `WORLD_NO_TELEMETRY=1` in automated synthetic suites (e.g. `e2e_sla.py`), not during normal dogfooding or interactive usage.
 - See `docs/API_MAP.md` for the living five-layer architecture and HTTP route map.
 
 ## Engineering Craft & Code Audit Mandate
@@ -44,8 +44,8 @@ Every change in this repo — human or agent — must satisfy these standards:
 # 1. Fast repository guardrails (<5s — LOC caps, mirrors, versions, syntax)
 ./scripts/guardrails.sh
 
-# 2. Core Rust tests (must pass, 0 warnings)
-WORLD_NO_TELEMETRY=1 cargo test --locked
+# 2. Core Rust tests (must pass, 0 warnings; telemetry auto-disabled in cfg!(test))
+cargo test --locked
 
 # 3. Desktop app check (must pass, 0 warnings)
 (cd world-app && cargo check)

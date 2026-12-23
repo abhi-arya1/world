@@ -291,7 +291,7 @@ pub fn get_activity(id: &str) -> Result<Option<ActivityRecord>> {
     Ok(list_activities()?.into_iter().find(|a| a.id == id))
 }
 
-pub fn start_activity(req: StartActivityRequest) -> Result<ActivityRecord> {
+pub fn start_activity(req: StartActivityRequest) -> Result<(ActivityRecord, LiveActivityDeliveryOutcome)> {
     let id = sanitize_activity_id(&req.id)?;
     let title: String = req.title.trim().chars().take(160).collect();
     ensure!(!title.is_empty(), "activity title cannot be empty");
@@ -318,8 +318,8 @@ pub fn start_activity(req: StartActivityRequest) -> Result<ActivityRecord> {
         list.truncate(MAX_ACTIVITIES);
     }
     save_activities(&list)?;
-    let _ = fanout_live_activity_push_for_key(&rec, PUSH_TO_START_KEY, "start");
-    Ok(rec)
+    let delivery = fanout_live_activity_push_for_key(&rec, PUSH_TO_START_KEY, "start");
+    Ok((rec, delivery))
 }
 
 pub fn update_activity(id: &str, req: UpdateActivityRequest) -> Result<(ActivityRecord, LiveActivityDeliveryOutcome)> {
@@ -573,12 +573,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_home);
         unsafe { std::env::set_var("WORLD_HOME", &tmp_home) };
 
-        let started = start_activity(StartActivityRequest {
+        let (started, start_delivery) = start_activity(StartActivityRequest {
             id: "build-99".into(), title: "Shipping v0.5.0".into(), status: "compiling".into(),
             progress: Some(0.25), display_id: Some("disp-1".into()), approval_id: None,
             needs_human: false, tone: Some("info".into()),
         }).unwrap();
         assert_eq!(started.state, "active");
+        assert_eq!(start_delivery.attempted, 0);
+        assert_eq!(start_delivery.delivered, 0);
         assert_eq!(get_activity("build-99").unwrap().unwrap().title, "Shipping v0.5.0");
 
         let (updated, _) = update_activity("build-99", UpdateActivityRequest {

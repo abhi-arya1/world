@@ -68,7 +68,11 @@ pub fn get_widget(id: &str) -> Result<Option<WidgetSpec>> {
 
 pub fn upsert_widget(id: &str, req: UpsertWidgetRequest) -> Result<WidgetSpec> {
     validate_widget_id(id)?;
-    ensure!(!req.title.trim().is_empty(), "widget title must not be empty");
+    let hide_header = req.hide_header.unwrap_or(false);
+    ensure!(
+        hide_header || !req.title.trim().is_empty(),
+        "widget title must not be empty (or set hide_header: true)"
+    );
     let dir = widgets_dir();
     config::ensure_private_dir(&dir)?;
 
@@ -77,7 +81,11 @@ pub fn upsert_widget(id: &str, req: UpsertWidgetRequest) -> Result<WidgetSpec> {
         title: req.title.trim().to_string(),
         subtitle: req.subtitle.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         icon: req.icon.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        hide_header: req.hide_header,
+        surface: req.surface.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         accent: req.accent.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        bg: req.bg.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        bg_end: req.bg_end.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         sizes: req.sizes.filter(|v| !v.is_empty()).unwrap_or_else(default_sizes),
         items: req.items,
         actions: req.actions,
@@ -90,6 +98,7 @@ pub fn upsert_widget(id: &str, req: UpsertWidgetRequest) -> Result<WidgetSpec> {
     let path = widget_path(id);
     let tmp = dir.join(format!(".{id}.json.tmp"));
     let body = serde_json::to_string_pretty(&spec)?;
+    super::validate::enforce_widget_sanity(&spec, body.len())?;
     std::fs::write(&tmp, format!("{body}\n"))
         .with_context(|| format!("write temp widget {}", tmp.display()))?;
     std::fs::rename(&tmp, &path)

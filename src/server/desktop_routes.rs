@@ -138,6 +138,9 @@ pub(super) async fn dispatch_desktop(
             let last_ax_hash = state.last_ax_hash.clone();
             let control =
                 displays_routes::display_control_label(&state, target_display.as_deref());
+            if let Some(ref did) = target_display {
+                state.displays.touch_activity(did, Some("see"));
+            }
             let resp = tokio::task::spawn_blocking(move || -> Result<SeeResponse> {
                 let st = driver.status()?;
                 let cap = driver.capture(
@@ -185,10 +188,22 @@ pub(super) async fn dispatch_desktop(
                 })
             })
             .await??;
-            if let Some(ctrl) = control {
+            let handoff = target_display.as_deref().and_then(|did| {
+                let title = resp.active.as_ref().map(|w| w.title.as_str());
+                let ctrls = resp.ax.as_deref().unwrap_or(&[]);
+                displays_routes::check_and_handoff_if_sensitive(&state, did, None, title, ctrls)
+            });
+            if control.is_some() || handoff.is_some() {
                 let mut val = serde_json::to_value(&resp)?;
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
+                    if let Some(sig) = handoff {
+                        obj.insert("secret_handoff".into(), serde_json::Value::Bool(true));
+                        obj.insert("secret_handoff_kind".into(), serde_json::Value::String(sig.kind));
+                        obj.insert("secret_handoff_reason".into(), serde_json::Value::String(sig.reason));
+                        obj.insert("control".into(), serde_json::Value::String("human".into()));
+                    } else if let Some(ctrl) = control {
+                        obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
+                    }
                 }
                 Ok(Some(json_resp(StatusCode::OK, &val)))
             } else {
@@ -263,6 +278,33 @@ pub(super) async fn dispatch_desktop(
             }
             let req: OpenRequest = serde_json::from_slice(&body).context("invalid OpenRequest")?;
             let target_trimmed = req.target.trim().to_string();
+            if let Some(ref did) = target_display {
+                if let Some(policy) = state.displays.policy_for_display(did) {
+                    if let Err(err_msg) = policy.check_url(&target_trimmed) {
+                        let domain = crate::display_policy::extract_http_host(&target_trimmed)
+                            .unwrap_or_else(|| target_trimmed.clone());
+                        state.events.emit(
+                            "policy_blocked",
+                            &caller,
+                            serde_json::json!({
+                                "id": did,
+                                "domain": domain,
+                                "target": target_trimmed,
+                                "error": err_msg,
+                            }),
+                        );
+                        return Ok(Some(json_resp(
+                            StatusCode::FORBIDDEN,
+                            &serde_json::json!({
+                                "ok": false,
+                                "error": err_msg,
+                                "policy_blocked": true,
+                                "domain": domain,
+                            }),
+                        )));
+                    }
+                }
+            }
             let is_url =
                 target_trimmed.starts_with("http://") || target_trimmed.starts_with("https://");
             if let (Some(did), true) = (target_display.clone(), is_url) {
@@ -360,6 +402,9 @@ pub(super) async fn dispatch_desktop(
             let control =
                 displays_routes::display_control_label(&state, target_display.as_deref());
             let last_view = state.last_view.clone();
+            if let Some(ref did) = target_display {
+                state.displays.touch_activity(did, Some("ax"));
+            }
             let resp = tokio::task::spawn_blocking(move || -> Result<AxResponse> {
                 if let Some(ref pid) = req.press {
                     let pressed = driver.ax_press(pid, req.window)?;
@@ -466,10 +511,30 @@ pub(super) async fn dispatch_desktop(
                 })
             })
             .await??;
-            if let Some(ctrl) = control {
+            let handoff = target_display.as_deref().and_then(|did| {
+                let title = resp
+                    .page_title
+                    .as_deref()
+                    .or_else(|| resp.active.as_ref().map(|w| w.title.as_str()));
+                displays_routes::check_and_handoff_if_sensitive(
+                    &state,
+                    did,
+                    resp.page_url.as_deref(),
+                    title,
+                    &resp.controls,
+                )
+            });
+            if control.is_some() || handoff.is_some() {
                 let mut val = serde_json::to_value(&resp)?;
                 if let Some(obj) = val.as_object_mut() {
-                    obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
+                    if let Some(sig) = handoff {
+                        obj.insert("secret_handoff".into(), serde_json::Value::Bool(true));
+                        obj.insert("secret_handoff_kind".into(), serde_json::Value::String(sig.kind));
+                        obj.insert("secret_handoff_reason".into(), serde_json::Value::String(sig.reason));
+                        obj.insert("control".into(), serde_json::Value::String("human".into()));
+                    } else if let Some(ctrl) = control {
+                        obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
+                    }
                 }
                 Ok(Some(json_resp(StatusCode::OK, &val)))
             } else {
@@ -487,6 +552,20 @@ pub(super) async fn dispatch_desktop(
                 !req.steps.is_empty() && req.steps.len() <= 256,
                 "steps must be 1..=256"
             );
+            if let Some(ref did) = target_display {
+                state.displays.touch_activity(did, Some("run"));
+                if let Some(blocked) = displays_routes::preflight_run_display_policy(
+                    &state,
+                    &driver,
+                    did,
+                    &caller,
+                    &req.steps,
+                )
+                .await?
+                {
+                    return Ok(Some(blocked));
+                }
+            }
             let last_view = state.last_view.clone();
             let last_ax_hash = state.last_ax_hash.clone();
             let resp = tokio::task::spawn_blocking(move || {
@@ -505,10 +584,7 @@ pub(super) async fn dispatch_desktop(
             let mut rx = state.events.subscribe();
             let mut matched: Vec<WorldEvent> = state
                 .events
-                .recent(req.since, limit)
-                .into_iter()
-                .filter(|ev| event_matches_filter(ev, &req.kinds))
-                .collect();
+                .recent_filtered(req.since, &req.kinds, limit);
 
             if matched.is_empty() {
                 let wait_ms = req.wait_ms.unwrap_or(0).min(25_000);
@@ -549,8 +625,7 @@ pub(super) async fn dispatch_desktop(
             let next_seq = matched
                 .last()
                 .map(|e| e.seq)
-                .or(req.since)
-                .unwrap_or(0);
+                .unwrap_or_else(|| state.events.latest_seq().max(req.since.unwrap_or(0)));
             Ok(Some(json_resp(
                 StatusCode::OK,
                 &EventsPollResponse { ok: true, events: matched, next_seq },
@@ -570,3 +645,4 @@ pub(super) async fn dispatch_desktop(
         _ => Ok(None),
     }
 }
+

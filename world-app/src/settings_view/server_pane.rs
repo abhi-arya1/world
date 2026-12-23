@@ -12,6 +12,10 @@ use crate::inspector;
 use crate::HostState;
 
 pub(super) fn server_pane(s: &HostState, p: Palette) -> El {
+    let active_host = s.active_host();
+    if !active_host.is_local {
+        return crate::hosts_view::remote_server_pane(s, &active_host, p);
+    }
     let online = s.snap.online;
     let transition = s.daemon_transition.map(|(k, _)| k);
     let ver = if s.snap.version.is_empty() {
@@ -459,6 +463,7 @@ pub(super) fn server_pane(s: &HostState, p: Palette) -> El {
                         ),
                 )),
         )
+        .child(crate::hosts_view::remote_hosts_card(s, p))
         .child(updates_card(s, p))
 }
 

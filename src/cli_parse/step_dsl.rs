@@ -346,6 +346,11 @@ pub(crate) fn parse_step_dsl(raw: &str) -> Result<Step> {
         }
         "wait" => {
             ensure!(!toks.is_empty(), "wait expects: wait TARGET [TIMEOUT]");
+            if toks.len() == 1 {
+                if let Ok(ms) = parse_step_ms(&toks[0]) {
+                    return Ok(Step::Sleep { ms });
+                }
+            }
             if toks[0].eq_ignore_ascii_case("settle") {
                 let max_ms = toks
                     .get(1)

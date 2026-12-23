@@ -37,7 +37,38 @@ impl Default for WidgetSize {
     }
 }
 
-/// A single content block inside a widget.
+/// Compact metric tile rendered inside a `columns` item.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetColumn {
+    pub label: String,
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+}
+
+/// Compact badge/pill rendered inside a `pills` (or `badge`) item.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WidgetPill {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
+/// A single content or layout block inside a widget.
+///
+/// Supports both v1 flat items (`stat`, `row`, `list`, `status`, `progress`, `text`)
+/// and v2 composable primitives (`columns`/`hstack`, `vstack`, `card`, `divider`, `spacer`,
+/// `pills`/`badge`, `sparkline`, `gauge`, `image`) with nesting up to depth 4.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum WidgetItem {
@@ -50,6 +81,18 @@ pub enum WidgetItem {
         delta: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        /// Typography scale: "xs" | "sm" | "md" | "lg" | "xl" | "hero".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mono: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bold: Option<bool>,
+        /// Horizontal alignment: "leading" | "center" | "trailing".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<String>,
     },
     /// Key-value row with optional right-aligned badge.
     #[serde(alias = "key_value", alias = "kv")]
@@ -83,12 +126,120 @@ pub enum WidgetItem {
         value: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
     },
-    /// Plain body text / status note.
+    /// Styled body text or status note.
     Text {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         muted: Option<bool>,
+        /// Typography scale: "xs" | "sm" | "md" | "lg" | "xl" | "hero".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        size: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mono: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bold: Option<bool>,
+        /// Horizontal alignment: "leading" | "center" | "trailing".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<String>,
+        /// Semantic tone or #RRGGBB / #RRGGBBAA hex color.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    /// Horizontal layout: either shorthand metric `columns` tiles OR arbitrary nested `children` (alias: `hstack`).
+    #[serde(alias = "hstack")]
+    Columns {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        columns: Vec<WidgetColumn>,
+        #[serde(default, alias = "items", skip_serializing_if = "Vec::is_empty")]
+        children: Vec<WidgetItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spacing: Option<u8>,
+    },
+    /// Vertical stack of nested child items.
+    VStack {
+        #[serde(default, alias = "items", skip_serializing_if = "Vec::is_empty")]
+        children: Vec<WidgetItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spacing: Option<u8>,
+        /// Horizontal alignment: "leading" | "center" | "trailing".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        align: Option<String>,
+    },
+    /// Grouped inner surface tile with World design-system radius, contrast, and optional custom bg/border.
+    Card {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, alias = "items", skip_serializing_if = "Vec::is_empty")]
+        children: Vec<WidgetItem>,
+        /// Optional background color (semantic token or #RRGGBB / #RRGGBBAA).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bg: Option<String>,
+        /// Optional border color (semantic token or #RRGGBB / #RRGGBBAA).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        border: Option<String>,
+        /// Optional inner padding in points (clamped to design-system range 6..=16).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        padding: Option<u8>,
+    },
+    /// Subtle hairline horizontal divider.
+    Divider {},
+    /// Flexible vertical/horizontal spacer with optional minimum length in points.
+    Spacer {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        min_length: Option<u16>,
+    },
+    /// Row of compact badge pills (aliases: `badge`, `badges`).
+    #[serde(alias = "badge", alias = "badges")]
+    Pills {
+        #[serde(default, alias = "pills")]
+        items: Vec<WidgetPill>,
+    },
+    /// Compact trend sparkline ("line" or "bars", finite numeric series).
+    Sparkline {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        values: Vec<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        style: Option<String>,
+    },
+    /// Circular ring gauge (value in 0.0..=1.0).
+    Gauge {
+        label: String,
+        value: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subtitle: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+    },
+    /// Inline base64 data:image/... thumbnail, HTTPS image URL, or live display snapshot (`display_id`).
+    Image {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        display_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        data_url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u16>,
     },
 }
 
@@ -121,19 +272,33 @@ pub struct WidgetAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WidgetSpec {
     pub id: String,
+    /// Header title (optional when `hide_header` is true).
+    #[serde(default)]
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle: Option<String>,
     /// Optional SF Symbol name shown in the widget header (e.g. "cpu", "tray.fill", "sparkles").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Optional accent color token ("blue" | "green" | "orange" | "red" | "purple" | "neutral" | "#RRGGBB").
+    /// Hide the default header chrome for full-bleed charts, thumbnails, or custom layouts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_header: Option<bool>,
+    /// Optional surface treatment ("default" | "tinted" | "gradient" | "terminal" | "minimal").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    /// Optional accent color token ("blue" | "green" | "orange" | "red" | "purple" | "neutral" | "#RRGGBB" | "#RRGGBBAA").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent: Option<String>,
+    /// Optional custom card background color (semantic token or "#RRGGBB" | "#RRGGBBAA").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg: Option<String>,
+    /// Optional gradient end color when using `surface: "gradient"` or custom gradient background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bg_end: Option<String>,
     /// Preferred widget sizes this spec supports (defaults to [small, medium]).
     #[serde(default = "default_sizes")]
     pub sizes: Vec<WidgetSize>,
-    /// Ordered content blocks rendered inside the widget.
+    /// Ordered content & layout blocks rendered inside the widget.
     #[serde(default)]
     pub items: Vec<WidgetItem>,
     /// Optional 1-tap buttons (iOS interactive widgets + in-app card).
@@ -160,13 +325,22 @@ pub(super) fn default_sizes() -> Vec<WidgetSize> {
 /// Input payload accepted by `PUT /widgets/:id` and `POST /widgets/:id`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertWidgetRequest {
+    #[serde(default)]
     pub title: String,
     #[serde(default)]
     pub subtitle: Option<String>,
     #[serde(default)]
     pub icon: Option<String>,
     #[serde(default)]
+    pub hide_header: Option<bool>,
+    #[serde(default)]
+    pub surface: Option<String>,
+    #[serde(default)]
     pub accent: Option<String>,
+    #[serde(default)]
+    pub bg: Option<String>,
+    #[serde(default)]
+    pub bg_end: Option<String>,
     #[serde(default)]
     pub sizes: Option<Vec<WidgetSize>>,
     #[serde(default)]
@@ -181,4 +355,3 @@ pub struct UpsertWidgetRequest {
     #[serde(default)]
     pub notify: Option<String>,
 }
-

@@ -34,6 +34,11 @@ impl DisplayPolicy {
         self.allow_domains.is_empty() && self.approve_actions.is_empty() && !self.redact_secrets
     }
 
+    /// Returns `true` if `target` is permitted by `allow_domains`.
+    pub fn allows_url(&self, target: &str) -> bool {
+        self.check_url(target).is_ok()
+    }
+
     /// Validate a target URL against `allow_domains`.
     /// Empty `allow_domains`, `about:blank`, and non-HTTP(S) targets always return `Ok(())`.
     pub fn check_url(&self, target: &str) -> Result<(), String> {
@@ -67,7 +72,6 @@ impl DisplayPolicy {
     }
 
     /// Case-insensitive word/substring check against `approve_actions`.
-    #[allow(dead_code)]
     pub fn matches_approve_action(&self, text: &str) -> Option<String> {
         if self.approve_actions.is_empty() {
             return None;
@@ -146,7 +150,6 @@ fn host_matches_pattern(host: &str, pattern: &str) -> bool {
     if wildcard { is_subdomain } else { host == domain || is_subdomain }
 }
 
-#[allow(dead_code)]
 fn contains_action_keyword(haystack: &str, needle: &str) -> bool {
     if !haystack.contains(needle) {
         return false;
@@ -185,6 +188,12 @@ pub fn detect_sensitive_context(
             return Some(SensitiveSignal {
                 kind: "password".to_string(),
                 reason: format!("password input detected (role='{}', name='{}')", c.role, c.name),
+            });
+        }
+        if is_secret_financial_or_id_control(&name, &sel) {
+            return Some(SensitiveSignal {
+                kind: "secret".to_string(),
+                reason: format!("sensitive credential/ID input detected (role='{}', name='{}')", c.role, c.name),
             });
         }
         if is_otp_text(&name) || is_otp_selector(&sel) {
@@ -267,6 +276,16 @@ fn is_password_control(role: &str, name: &str, selector: &str) -> bool {
         || selector.contains("[type=password]")
         || name.contains("password")
         || name.contains("passcode")
+}
+
+fn is_secret_financial_or_id_control(name: &str, selector: &str) -> bool {
+    has_word(name, "cvv")
+        || has_word(name, "cvc")
+        || has_word(name, "ssn")
+        || name.contains("social security")
+        || selector.contains("cvv")
+        || selector.contains("cvc")
+        || selector.contains("ssn")
 }
 
 fn is_otp_text(text: &str) -> bool {
@@ -444,5 +463,43 @@ mod tests {
         assert_eq!(p.matches_approve_action("Send wire transfer"), Some("send".into()));
         assert_eq!(p.matches_approve_action("Open display settings"), None);
         assert_eq!(p.matches_approve_action("Save draft"), None);
+    }
+
+    #[test]
+    fn detect_sensitive_context_catches_password_role_and_cvv_ssn() {
+        // CDP input[type="password"] has role="password" even with blank name
+        let pw_role = detect_sensitive_context(
+            Some("https://example.com/auth"),
+            Some("Account"),
+            &[ctrl("password", "", Some("#secret"))],
+        )
+        .expect("password role should trigger");
+        assert_eq!(pw_role.kind, "password");
+
+        // macOS AXSecureTextField
+        let mac_pw = detect_sensitive_context(
+            None,
+            Some("Login"),
+            &[ctrl("AXSecureTextField", "", None)],
+        )
+        .expect("AXSecureTextField should trigger");
+        assert_eq!(mac_pw.kind, "password");
+
+        // CVV / SSN inputs
+        let cvv = detect_sensitive_context(
+            Some("https://checkout.example.com"),
+            Some("Checkout"),
+            &[ctrl("textbox", "Card CVV", Some(r#"input[name="cvv"]"#))],
+        )
+        .expect("CVV should trigger");
+        assert_eq!(cvv.kind, "secret");
+
+        let ssn = detect_sensitive_context(
+            None,
+            Some("Tax Form"),
+            &[ctrl("textbox", "Social Security Number", None)],
+        )
+        .expect("SSN should trigger");
+        assert_eq!(ssn.kind, "secret");
     }
 }

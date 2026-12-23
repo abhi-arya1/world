@@ -365,6 +365,7 @@ async fn handle_widget_action(
                         stdin: None,
                     },
                     state.display.as_deref(),
+                    None,
                 )
                 .await;
                 match res {

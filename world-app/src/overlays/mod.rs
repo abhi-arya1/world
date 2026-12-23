@@ -29,12 +29,11 @@ pub(crate) enum AskDelivery {
         ask_id: Option<String>,
         webhook_count: usize,
     },
-    /// Recorded in daemon (~/.world/asks.jsonl + ask_created SSE event), but no ask
-    /// webhook is registered; a structured handoff prompt was copied to the clipboard if possible.
-    RecordedNoWebhook {
+    /// Recorded in daemon (~/.world/asks.jsonl + ask_created event) so any
+    /// connected agent (e.g. Pi auto-listener or `world event watch ask_created`) picks it up.
+    Recorded {
         #[allow(dead_code)]
         ask_id: Option<String>,
-        copied_to_clipboard: bool,
     },
     /// Local World daemon did not accept the request.
     Failed,
@@ -50,14 +49,7 @@ impl AskDelivery {
                     format!("Sent to {webhook_count} agents")
                 }
             }
-            AskDelivery::RecordedNoWebhook {
-                copied_to_clipboard: true,
-                ..
-            } => "Saved to World · prompt copied (no agent webhook)".to_string(),
-            AskDelivery::RecordedNoWebhook {
-                copied_to_clipboard: false,
-                ..
-            } => "Saved to World · run 'world event wait ask_created' or add a webhook".to_string(),
+            AskDelivery::Recorded { .. } => "Sent to World".to_string(),
             AskDelivery::Failed => "World server offline — couldn't send".to_string(),
         }
     }
@@ -100,115 +92,7 @@ fn count_ask_webhooks_from_json(val: &serde_json::Value) -> usize {
         .unwrap_or(0)
 }
 
-/// Best-effort handoff to system clipboard when no ask webhook is configured, so the user can
-/// immediately paste the structured prompt+context into Pi / Claude Code / Codex.
-fn copy_text_to_clipboard(text: &str) -> bool {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
 
-    let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
-        &[("pbcopy", &[])]
-    } else {
-        &[
-            ("wl-copy", &[]),
-            ("xclip", &["-selection", "clipboard"]),
-            ("xsel", &["--clipboard", "--input"]),
-        ]
-    };
-
-    for (bin, args) in candidates {
-        if let Ok(mut child) = Command::new(bin)
-            .args(*args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-        {
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(text.as_bytes());
-            }
-            // Bounded wait (up to 500ms) so a hung clipboard helper can never stall the ask thread.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-            loop {
-                match child.try_wait() {
-                    Ok(Some(status)) => {
-                        if status.success() {
-                            return true;
-                        }
-                        break;
-                    }
-                    Ok(None) if std::time::Instant::now() < deadline => {
-                        std::thread::sleep(std::time::Duration::from_millis(10));
-                    }
-                    _ => {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        break;
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
-fn format_handoff_clipboard(prompt: &str, context: &serde_json::Value) -> String {
-    let mut out = String::from(prompt.trim());
-    let mut lines: Vec<String> = Vec::new();
-    if let Some(intent) = context.get("intent").and_then(|v| v.as_str()) {
-        let prim = context
-            .get("suggested_primitive")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if prim.is_empty() {
-            lines.push(format!("intent: {intent}"));
-        } else {
-            lines.push(format!("intent: {intent} ({prim})"));
-        }
-    }
-    if let Some(app) = context
-        .get("app")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        let role = context.get("role").and_then(|v| v.as_str()).unwrap_or("");
-        let label = context.get("label").and_then(|v| v.as_str()).unwrap_or("");
-        lines.push(format!("target: {app} · {role} · {label}"));
-    }
-    if let Some(win) = context
-        .get("window_title")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        lines.push(format!("window: {win}"));
-    }
-    if let Some(url) = context
-        .get("url")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        lines.push(format!("url: {url}"));
-    }
-    if let Some(space) = context
-        .get("active_space")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        lines.push(format!("active_space: {space}"));
-    }
-    if let Some(disp) = context
-        .get("active_display")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        lines.push(format!("active_display: {disp}"));
-    }
-    if !lines.is_empty() {
-        out.push_str("\n\n[world context]\n");
-        out.push_str(&lines.join("\n"));
-    }
-    out
-}
 
 fn post_ask_and_check_delivery(
     app: &str,
@@ -246,12 +130,7 @@ fn post_ask_and_check_delivery(
             webhook_count,
         }
     } else {
-        let handoff = format_handoff_clipboard(prompt, &context);
-        let copied = copy_text_to_clipboard(&handoff);
-        AskDelivery::RecordedNoWebhook {
-            ask_id,
-            copied_to_clipboard: copied,
-        }
+        AskDelivery::Recorded { ask_id }
     }
 }
 
@@ -309,21 +188,19 @@ mod tests {
     }
 
     #[test]
-    fn handoff_clipboard_includes_structured_target_context() {
-        let ctx = serde_json::json!({
-            "intent": "mod",
-            "suggested_primitive": "world mod",
-            "app": "Google Chrome",
-            "role": "AXGroup",
-            "label": "Sidebar",
-            "window_title": "Linear",
-            "url": "https://linear.app"
-        });
-        let text = format_handoff_clipboard("hide this sidebar", &ctx);
-        assert!(text.starts_with("hide this sidebar"));
-        assert!(text.contains("intent: mod (world mod)"));
-        assert!(text.contains("target: Google Chrome · AXGroup · Sidebar"));
-        assert!(text.contains("url: https://linear.app"));
+    fn ask_delivery_status_lines_are_clean_and_never_claim_clipboard_copy() {
+        assert_eq!(
+            AskDelivery::Recorded { ask_id: Some("a1".into()) }.status_line(),
+            "Sent to World"
+        );
+        assert_eq!(
+            AskDelivery::Dispatched { ask_id: None, webhook_count: 1 }.status_line(),
+            "Sent to agent"
+        );
+        assert_eq!(
+            AskDelivery::Dispatched { ask_id: None, webhook_count: 2 }.status_line(),
+            "Sent to 2 agents"
+        );
     }
 
     #[test]

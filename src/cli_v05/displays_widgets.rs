@@ -31,19 +31,39 @@ pub(crate) async fn handle_displays(
             for d in list {
                 let id = d.get("id").and_then(|x| x.as_str()).unwrap_or("-");
                 let name = d.get("name").and_then(|x| x.as_str()).unwrap_or("-");
-                let disp = d.get("display").and_then(|x| x.as_str()).unwrap_or("-");
+                let disp = d
+                    .get("display_ref")
+                    .or_else(|| d.get("display"))
+                    .and_then(|x| x.as_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("-");
                 let w = d.get("width").and_then(|x| x.as_u64()).unwrap_or(0);
                 let h = d.get("height").and_then(|x| x.as_u64()).unwrap_or(0);
                 let ctrl = d.get("control").and_then(|x| x.as_str()).unwrap_or("agent");
                 let badge = if ctrl == "human" { ui::yellow("HUMAN TAKEOVER") } else { ui::green("agent") };
-                println!("  {}  {}  {}  {}x{}  [{}]", ui::bold(id), name, ui::cyan(disp), w, h, badge);
+                let policy_tag = format_display_policy_tag(d.get("policy"));
+                if policy_tag.is_empty() {
+                    println!("  {}  {}  {}  {}x{}  [{}]", ui::bold(id), name, ui::cyan(disp), w, h, badge);
+                } else {
+                    println!("  {}  {}  {}  {}x{}  [{}]  {}", ui::bold(id), name, ui::cyan(disp), w, h, badge, ui::dim(&policy_tag));
+                }
             }
         }
-        DisplaysCmd::Create { name, width, height, allow_domains, approve_actions, redact_secrets } => {
-            let payload = serde_json::json!({
+        DisplaysCmd::Create { name, width, height, allow_domains, approve_actions, redact_secrets, ttl, idle_ttl } => {
+            let ttl_secs = ttl.as_deref().map(crate::displays::parse_duration_secs).transpose()?;
+            let idle_ttl_secs = idle_ttl.as_deref().map(crate::displays::parse_duration_secs).transpose()?;
+            let mut payload = serde_json::json!({
                 "name": name, "width": width, "height": height,
                 "allow_domains": allow_domains, "approve_actions": approve_actions, "redact_secrets": redact_secrets,
             });
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(v) = ttl_secs {
+                    obj.insert("ttl_secs".into(), serde_json::json!(v));
+                }
+                if let Some(v) = idle_ttl_secs {
+                    obj.insert("idle_ttl_secs".into(), serde_json::json!(v));
+                }
+            }
             let v = c.raw_json(Method::POST, "/displays", Some(&payload)).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
@@ -51,7 +71,7 @@ pub(crate) async fn handle_displays(
                 ui::ok_line(&format!(
                     "created virtual display {} ({}, {}x{}, backend={})",
                     d.get("id").and_then(|x| x.as_str()).unwrap_or("-"),
-                    d.get("display").and_then(|x| x.as_str()).unwrap_or("-"),
+                    d.get("display_ref").or_else(|| d.get("display")).and_then(|x| x.as_str()).unwrap_or("-"),
                     d.get("width").and_then(|x| x.as_u64()).unwrap_or(0),
                     d.get("height").and_then(|x| x.as_u64()).unwrap_or(0),
                     d.get("backend").and_then(|x| x.as_str()).unwrap_or("-"),
@@ -171,7 +191,11 @@ pub(crate) async fn handle_widgets(
                 title: req.title,
                 subtitle: req.subtitle,
                 icon: req.icon,
+                hide_header: req.hide_header,
+                surface: req.surface,
                 accent: req.accent,
+                bg: req.bg,
+                bg_end: req.bg_end,
                 sizes: req.sizes.unwrap_or_else(|| vec![widgets::WidgetSize::Medium]),
                 refresh_secs: req.refresh_secs,
                 items: req.items,
@@ -254,5 +278,52 @@ pub(crate) async fn handle_widgets(
         }
     }
     Ok(())
+}
+
+fn format_display_policy_tag(policy: Option<&serde_json::Value>) -> String {
+    let Some(p) = policy.and_then(|v| v.as_object()) else {
+        return String::new();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(n) = p.get("allow_domains").and_then(|v| v.as_array()).map(|a| a.len()).filter(|&n| n > 0) {
+        parts.push(format!("domains={n}"));
+    }
+    if let Some(n) = p.get("approve_actions").and_then(|v| v.as_array()).map(|a| a.len()).filter(|&n| n > 0) {
+        parts.push(format!("approve={n}"));
+    }
+    if p.get("redact_secrets").and_then(|v| v.as_bool()).unwrap_or(false) {
+        parts.push("redact".to_string());
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("policy: {}", parts.join(" "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_display_policy_tag;
+
+    #[test]
+    fn format_display_policy_tag_summarizes_active_guards() {
+        assert_eq!(format_display_policy_tag(None), "");
+        assert_eq!(format_display_policy_tag(Some(&serde_json::json!({}))), "");
+        assert_eq!(
+            format_display_policy_tag(Some(&serde_json::json!({
+                "allow_domains": ["example.com", "github.com"],
+                "approve_actions": ["#pay", "#del", "submit"],
+                "redact_secrets": true,
+            }))),
+            "policy: domains=2 approve=3 redact"
+        );
+        assert_eq!(
+            format_display_policy_tag(Some(&serde_json::json!({
+                "allow_domains": ["example.com"],
+                "redact_secrets": false,
+            }))),
+            "policy: domains=1"
+        );
+    }
 }
 

@@ -1,7 +1,9 @@
 //! Web / CDP routes (`/web/dom`, `/web/eval`, `/web/click`, `/web/fill`)
 //! and Chrome extension browser-fetch routes (`/browser/fetch`, `/browser/jobs/*`).
 
-use super::displays_routes::check_display_control_locked;
+use super::displays_routes::{
+    check_and_handoff_if_sensitive, check_approve_action_gate, check_display_control_locked,
+};
 use super::fs_routes::BrowserFetchJob;
 use super::{RespBody, ServerState, err_resp, json_resp};
 use crate::platform::{DesktopDriver, cdp};
@@ -87,6 +89,31 @@ pub(super) fn resolve_cdp_port(
     ))
 }
 
+/// Best-effort lookup of a DOM element's visible text, aria-label, type, name, and placeholder via CDP
+/// so display policies (`--approve-actions` and `--redact-secrets`) can inspect the real target before clicking/filling.
+fn resolve_web_element_label(port: u16, selector: &str) -> Option<String> {
+    let sel_json = serde_json::to_string(selector).ok()?;
+    let expr = format!(
+        r#"(function(){{
+          const el = document.querySelector({sel_json});
+          if (!el) return "";
+          const parts = [
+            el.getAttribute("type") || "",
+            el.getAttribute("aria-label") || "",
+            el.getAttribute("name") || "",
+            el.getAttribute("placeholder") || "",
+            el.getAttribute("title") || "",
+            (el.innerText || el.value || "").slice(0, 120)
+          ].filter(Boolean);
+          return parts.join(" ").replace(/s+/g, " ").trim();
+        }})()"#
+    );
+    cdp::eval_on_port(port, &expr)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+}
+
 /// Dispatch `/web/dom`, `/web/eval`, `/web/click`, and `/web/fill`.
 /// Returns `Ok(None)` when the path/method does not belong to this module.
 pub(super) async fn dispatch_web(
@@ -95,10 +122,14 @@ pub(super) async fn dispatch_web(
     method: Method,
     path: &str,
     body: Bytes,
+    caller: &str,
     target_display: Option<&str>,
 ) -> Result<Option<Response<RespBody>>> {
     if method != Method::POST || !path.starts_with("/web/") {
         return Ok(None);
+    }
+    if let Some(did) = target_display {
+        state.displays.touch_activity(did, Some(path));
     }
 
     match path {
@@ -115,37 +146,56 @@ pub(super) async fn dispatch_web(
             let limit = req.limit.unwrap_or(DEFAULT_DOM_LIMIT).clamp(1, MAX_DOM_LIMIT);
             let query = req.query;
             let want_text = req.text;
-            let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-                let controls = cdp::list_ax_on_port(port, query.as_deref(), limit)?;
-                let (page_url, page_title, page_text) = if want_text {
-                    match cdp::read_page_text(port, None, PAGE_TEXT_MAX_CHARS) {
-                        Ok((u, t, txt)) => (
-                            (!u.is_empty()).then_some(u),
-                            (!t.is_empty()).then_some(t),
-                            Some(txt),
-                        ),
-                        Err(_) => (None, None, None),
-                    }
-                } else {
-                    match cdp::read_page_meta(port, None) {
-                        Ok((u, t)) => (
-                            (!u.is_empty()).then_some(u),
-                            (!t.is_empty()).then_some(t),
-                            None,
-                        ),
-                        Err(_) => (None, None, None),
-                    }
-                };
-                Ok(serde_json::json!({
-                    "ok": true,
-                    "cdp_port": port,
-                    "controls": controls,
-                    "page_url": page_url,
-                    "page_title": page_title,
-                    "page_text": page_text,
-                }))
-            })
-            .await??;
+            let (controls, page_url, page_title, page_text) =
+                tokio::task::spawn_blocking(move || -> Result<_> {
+                    let controls = cdp::list_ax_on_port(port, query.as_deref(), limit)?;
+                    let (page_url, page_title, page_text) = if want_text {
+                        match cdp::read_page_text(port, None, PAGE_TEXT_MAX_CHARS) {
+                            Ok((u, t, txt)) => (
+                                (!u.is_empty()).then_some(u),
+                                (!t.is_empty()).then_some(t),
+                                Some(txt),
+                            ),
+                            Err(_) => (None, None, None),
+                        }
+                    } else {
+                        match cdp::read_page_meta(port, None) {
+                            Ok((u, t)) => (
+                                (!u.is_empty()).then_some(u),
+                                (!t.is_empty()).then_some(t),
+                                None,
+                            ),
+                            Err(_) => (None, None, None),
+                        }
+                    };
+                    Ok((controls, page_url, page_title, page_text))
+                })
+                .await??;
+            let handoff = target_display.and_then(|did| {
+                check_and_handoff_if_sensitive(
+                    &state,
+                    did,
+                    page_url.as_deref(),
+                    page_title.as_deref(),
+                    &controls,
+                )
+            });
+            let mut res = serde_json::json!({
+                "ok": true,
+                "cdp_port": port,
+                "controls": controls,
+                "page_url": page_url,
+                "page_title": page_title,
+                "page_text": page_text,
+            });
+            if let Some(sig) = handoff {
+                if let Some(obj) = res.as_object_mut() {
+                    obj.insert("secret_handoff".into(), serde_json::Value::Bool(true));
+                    obj.insert("secret_handoff_kind".into(), serde_json::Value::String(sig.kind));
+                    obj.insert("secret_handoff_reason".into(), serde_json::Value::String(sig.reason));
+                    obj.insert("control".into(), serde_json::Value::String("human".into()));
+                }
+            }
             Ok(Some(json_resp(StatusCode::OK, &res)))
         }
         "/web/eval" => {
@@ -190,6 +240,62 @@ pub(super) async fn dispatch_web(
                 Ok(p) => p,
                 Err((code, msg)) => return Ok(Some(err_resp(code, msg))),
             };
+            if let Some(did) = target_display {
+                let policy = state.displays.policy_for_display(did);
+                let has_approve = policy.as_ref().is_some_and(|p| !p.approve_actions.is_empty());
+                let has_redact = policy.as_ref().is_some_and(|p| p.redact_secrets);
+                if has_approve || has_redact {
+                    let sel_probe = selector.clone();
+                    let probe_label = tokio::task::spawn_blocking(move || {
+                        resolve_web_element_label(port, &sel_probe)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let combined_label = match probe_label {
+                        Some(ref txt) if !txt.is_empty() => format!("{selector} {txt}"),
+                        _ => selector.clone(),
+                    };
+                    if has_redact {
+                        let synthetic = crate::types::ControlInfo {
+                            id: "web:click".to_string(),
+                            role: "button".to_string(),
+                            name: combined_label.clone(),
+                            enabled: true,
+                            focused: false,
+                            bounds: None,
+                            selector: Some(selector.clone()),
+                        };
+                        if let Some(sig) = check_and_handoff_if_sensitive(
+                            &state,
+                            did,
+                            None,
+                            None,
+                            &[synthetic],
+                        ) {
+                            return Ok(Some(json_resp(
+                                StatusCode::LOCKED,
+                                &serde_json::json!({
+                                    "ok": false,
+                                    "secret_handoff": true,
+                                    "kind": sig.kind,
+                                    "error": format!("secret handoff triggered ({}): {}", sig.kind, sig.reason),
+                                }),
+                            )));
+                        }
+                    }
+                    if let Some(resp) = check_approve_action_gate(
+                        &state,
+                        did,
+                        caller,
+                        "web_click",
+                        &combined_label,
+                        serde_json::json!({ "selector": selector, "port": port }),
+                    ) {
+                        return Ok(Some(resp));
+                    }
+                }
+            }
             let sel_for_task = selector.clone();
             let timeout_ms = req.timeout_ms;
             tokio::task::spawn_blocking(move || -> Result<()> {
@@ -232,6 +338,48 @@ pub(super) async fn dispatch_web(
                 Ok(p) => p,
                 Err((code, msg)) => return Ok(Some(err_resp(code, msg))),
             };
+            if let Some(did) = target_display {
+                if state
+                    .displays
+                    .policy_for_display(did)
+                    .is_some_and(|p| p.redact_secrets)
+                {
+                    let sel_probe = selector.clone();
+                    let probe_label = tokio::task::spawn_blocking(move || {
+                        resolve_web_element_label(port, &sel_probe)
+                    })
+                    .await
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                    let synthetic = crate::types::ControlInfo {
+                        id: "web:fill".to_string(),
+                        role: "textbox".to_string(),
+                        name: probe_label,
+                        enabled: true,
+                        focused: false,
+                        bounds: None,
+                        selector: Some(selector.clone()),
+                    };
+                    if let Some(sig) = check_and_handoff_if_sensitive(
+                        &state,
+                        did,
+                        None,
+                        None,
+                        &[synthetic],
+                    ) {
+                        return Ok(Some(json_resp(
+                            StatusCode::LOCKED,
+                            &serde_json::json!({
+                                "ok": false,
+                                "secret_handoff": true,
+                                "kind": sig.kind,
+                                "error": format!("secret handoff triggered ({}): {}", sig.kind, sig.reason),
+                            }),
+                        )));
+                    }
+                }
+            }
             let sel_for_task = selector.clone();
             let text = req.value;
             let enter = req.enter;

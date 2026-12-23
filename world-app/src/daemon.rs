@@ -1,12 +1,49 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
 pub const BRIDGE_PORT: u16 = 47832;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetEndpoint {
+    Local,
+    Remote { base_url: String },
+}
+
+fn active_target_lock() -> &'static RwLock<TargetEndpoint> {
+    static TARGET: OnceLock<RwLock<TargetEndpoint>> = OnceLock::new();
+    TARGET.get_or_init(|| RwLock::new(TargetEndpoint::Local))
+}
+
+pub fn set_active_target(target: TargetEndpoint) {
+    if let Ok(mut guard) = active_target_lock().write() {
+        *guard = target;
+    }
+}
+
+pub fn active_target() -> TargetEndpoint {
+    active_target_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or(TargetEndpoint::Local)
+}
+
+pub fn is_local_target() -> bool {
+    matches!(active_target(), TargetEndpoint::Local)
+}
+
+pub fn app_web_url(app_id: &str) -> String {
+    match active_target() {
+        TargetEndpoint::Local => format!("http://127.0.0.1:{BRIDGE_PORT}/apps/{app_id}/"),
+        TargetEndpoint::Remote { base_url } => {
+            format!("{}/apps/{app_id}/", base_url.trim_end_matches('/'))
+        }
+    }
+}
 
 /// Local Unix domain socket path for World.app <-> world server bridge IPC (~/.world/bridge.sock).
 pub fn bridge_socket_path() -> PathBuf {
@@ -121,7 +158,7 @@ impl DaemonSupervisor {
             op_lock: Arc::new(Mutex::new(())),
             child: Arc::new(Mutex::new(None)),
         };
-        let snap = fetch_snapshot();
+        let snap = fetch_local_snapshot();
         if !snap.online {
             sup.start(tailscale);
         } else if tailscale
@@ -485,13 +522,12 @@ fn merge_local_apps(snap: &mut DaemonSnapshot) {
 
 /// Try the combined GET /snapshot endpoint (single bridge round-trip).
 /// Returns None if the server is older and does not support /snapshot (404 / error).
-fn try_fetch_combined_snapshot() -> Option<DaemonSnapshot> {
-    let body = http_get("/snapshot")?;
+fn try_fetch_combined_snapshot_for(target: &TargetEndpoint) -> Option<DaemonSnapshot> {
+    let body = http_request_for(target, "GET", "/snapshot", None)?;
     let v: serde_json::Value = serde_json::from_str(&body).ok()?;
     if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
         return None;
     }
-    // Verify it is actually a /snapshot payload (contains at least one expected section).
     let has_sections = v.get("me").is_some()
         || v.get("displays").is_some()
         || v.get("apps").is_some()
@@ -510,7 +546,9 @@ fn try_fetch_combined_snapshot() -> Option<DaemonSnapshot> {
     if let Some(arr) = v.get("apps").and_then(|x| x.as_array()) {
         snap.apps = parse_apps_array(arr);
     }
-    merge_local_apps(&mut snap);
+    if matches!(target, TargetEndpoint::Local) {
+        merge_local_apps(&mut snap);
+    }
     if let Some(arr) = v.get("displays").and_then(|x| x.as_array()) {
         snap.displays = parse_displays_array(arr);
     }
@@ -524,33 +562,35 @@ fn try_fetch_combined_snapshot() -> Option<DaemonSnapshot> {
     Some(snap)
 }
 
-pub fn fetch_snapshot() -> DaemonSnapshot {
-    if let Some(snap) = try_fetch_combined_snapshot() {
+fn fetch_snapshot_for(target: &TargetEndpoint) -> DaemonSnapshot {
+    if let Some(snap) = try_fetch_combined_snapshot_for(target) {
         return snap;
     }
     let mut snap = DaemonSnapshot::default();
-    if let Some(me_body) = http_get("/me") {
+    if let Some(me_body) = http_request_for(target, "GET", "/me", None) {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&me_body) {
             parse_me_fields(&mut snap, &v);
         }
     }
     if snap.online {
-        if let Some(apps_body) = http_get("/apps") {
+        if let Some(apps_body) = http_request_for(target, "GET", "/apps", None) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&apps_body) {
                 if let Some(arr) = v.get("apps").and_then(|x| x.as_array()) {
                     snap.apps = parse_apps_array(arr);
                 }
             }
         }
-        merge_local_apps(&mut snap);
-        if let Some(disp_body) = http_get("/displays") {
+        if matches!(target, TargetEndpoint::Local) {
+            merge_local_apps(&mut snap);
+        }
+        if let Some(disp_body) = http_request_for(target, "GET", "/displays", None) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&disp_body) {
                 if let Some(arr) = v.get("displays").and_then(|x| x.as_array()) {
                     snap.displays = parse_displays_array(arr);
                 }
             }
         }
-        if let Some(apr_body) = http_get("/approvals?pending=1") {
+        if let Some(apr_body) = http_request_for(target, "GET", "/approvals?pending=1", None) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&apr_body) {
                 if let Some(arr) = v.get("approvals").and_then(|x| x.as_array()) {
                     snap.pending_approvals = parse_pending_approvals_array(arr);
@@ -559,6 +599,15 @@ pub fn fetch_snapshot() -> DaemonSnapshot {
         }
     }
     snap
+}
+
+pub fn fetch_local_snapshot() -> DaemonSnapshot {
+    fetch_snapshot_for(&TargetEndpoint::Local)
+}
+
+pub fn fetch_snapshot() -> DaemonSnapshot {
+    let target = active_target();
+    fetch_snapshot_for(&target)
 }
 
 pub fn create_display(name: &str, width: u32, height: u32) -> Option<DisplayEntry> {
@@ -582,16 +631,17 @@ pub fn send_display_input(id: &str, payload: serde_json::Value) -> bool {
 }
 
 /// Fetches a raw RGBA frame from /displays/:id/frame.rgba for zero-dependency Rune GPU rendering
-/// over a dedicated persistent HTTP/1.1 keep-alive connection.
+/// over a dedicated persistent HTTP/1.1 keep-alive connection (or curl for remote HTTPS).
 pub fn fetch_display_frame_rgba(id: &str) -> Option<(u32, u32, Vec<u8>)> {
-    let tok_hdr = token_header_line();
-    let req = format!(
-        "GET /displays/{id}/frame.rgba HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\n{tok_hdr}Connection: keep-alive\r\n\r\n"
-    );
-    let resp = bridge_exchange_pooled(
+    let path = format!("/displays/{id}/frame.rgba");
+    let target = active_target();
+    let resp = exchange_target(
+        &target,
         crate::http_pool::shared_frame_pool(),
-        req.as_bytes(),
-        Duration::from_millis(600),
+        "GET",
+        &path,
+        None,
+        Duration::from_millis(800),
         Duration::from_secs(3),
         Duration::from_secs(2),
     )?;
@@ -621,10 +671,9 @@ pub fn http_post_json(path: &str, body: &str) -> Option<String> {
 }
 
 /// Returns true only if the *local* World server is answering.
-/// When the Unix bridge socket exists (or a local server.pid is absent), we never
-/// let a TCP-forwarded 127.0.0.1:47832 from another host (e.g. Rex/SSH) masquerade as local.
+/// Always checks the local bridge regardless of which remote host is currently selected.
 fn local_server_alive() -> bool {
-    http_get("/me").is_some()
+    http_request_for(&TargetEndpoint::Local, "GET", "/me", None).is_some()
 }
 
 /// Returns true if a local world server appears to be owned by this machine (pid file points to
@@ -678,31 +727,62 @@ fn resolve_bridge_endpoint() -> Option<crate::http_pool::Endpoint> {
     Some(crate::http_pool::Endpoint::Tcp(addr))
 }
 
-fn bridge_exchange_pooled(
+#[allow(clippy::too_many_arguments)]
+fn exchange_target(
+    target: &TargetEndpoint,
     pool: &crate::http_pool::HttpPool,
-    req: &[u8],
+    method: &str,
+    path: &str,
+    body: Option<&str>,
     connect_timeout: Duration,
     read_timeout: Duration,
     write_timeout: Duration,
 ) -> Option<crate::http_pool::HttpResponse> {
-    let endpoint = resolve_bridge_endpoint()?;
-    pool.exchange(&endpoint, req, connect_timeout, read_timeout, write_timeout)
-        .ok()
+    match target {
+        TargetEndpoint::Local => {
+            let endpoint = resolve_bridge_endpoint()?;
+            let tok_hdr = token_header_line();
+            let host = format!("127.0.0.1:{BRIDGE_PORT}");
+            let req = crate::http_pool::format_http11_request(method, path, &host, &tok_hdr, body);
+            pool.exchange(&endpoint, req.as_bytes(), connect_timeout, read_timeout, write_timeout).ok()
+        }
+        TargetEndpoint::Remote { base_url } => {
+            if base_url.starts_with("http://") {
+                let (addr, host_hdr, full_path) =
+                    crate::http_pool::parse_remote_http_target(base_url, path)?;
+                let req = crate::http_pool::format_http11_request(method, &full_path, &host_hdr, "", body);
+                let ep = crate::http_pool::Endpoint::Tcp(addr);
+                pool.exchange(&ep, req.as_bytes(), connect_timeout, read_timeout, write_timeout).ok()
+            } else {
+                crate::http_pool::curl_exchange(base_url, method, path, body, read_timeout)
+            }
+        }
+    }
+}
+
+fn http_request_for(
+    target: &TargetEndpoint,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Option<String> {
+    let resp = exchange_target(
+        target,
+        crate::http_pool::shared_bridge_pool(),
+        method,
+        path,
+        body,
+        Duration::from_millis(900),
+        Duration::from_secs(3),
+        Duration::from_secs(2),
+    )?;
+    if !(200..300).contains(&resp.status) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&resp.body).into_owned())
 }
 
 fn http_request(method: &str, path: &str, body: Option<&str>) -> Option<String> {
-    let payload = body.unwrap_or("");
-    let tok_hdr = token_header_line();
-    let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\n{tok_hdr}Connection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
-        payload.len()
-    );
-    let resp = bridge_exchange_pooled(
-        crate::http_pool::shared_bridge_pool(),
-        req.as_bytes(),
-        Duration::from_millis(800),
-        Duration::from_secs(2),
-        Duration::from_secs(2),
-    )?;
-    Some(String::from_utf8_lossy(&resp.body).into_owned())
+    let target = active_target();
+    http_request_for(&target, method, path, body)
 }

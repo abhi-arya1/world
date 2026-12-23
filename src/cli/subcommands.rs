@@ -75,6 +75,12 @@ pub(crate) enum DisplaysCmd {
         /// Auto-handoff to Human on password/2FA/passkey/CAPTCHA prompts
         #[arg(long)]
         redact_secrets: bool,
+        /// Optional max display lifetime (e.g. "30m", "2h", "900s", or "0" for none)
+        #[arg(long)]
+        ttl: Option<String>,
+        /// Optional idle timeout (e.g. "30m", "900s", or "0" for none; default 30m)
+        #[arg(long)]
+        idle_ttl: Option<String>,
     },
     /// Open a URL or command inside a virtual display (prefer `world -D <id> open <target>`)
     #[command(hide = true)]

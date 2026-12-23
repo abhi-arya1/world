@@ -382,6 +382,50 @@ impl Drop for VirtualDisplayHandle {
     }
 }
 
+/// Launch an isolated macOS Google Chrome instance routed through `egress_proxy_port`
+/// on the virtual display rect so `--allow-domains` is enforced at the network egress layer.
+pub(super) fn launch_proxied_chrome_on_rect(
+    display_id: &str,
+    url: &str,
+    proxy_port: u16,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+) -> Result<(String, u32)> {
+    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+    ensure!(
+        std::path::Path::new(chrome).exists(),
+        "Google Chrome not found at {chrome}"
+    );
+    let profile_dir = crate::config::world_dir()
+        .join("displays")
+        .join(display_id)
+        .join("chrome-profile");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let profile = profile_dir.to_string_lossy().into_owned();
+    let child = std::process::Command::new(chrome)
+        .args([
+            &format!("--user-data-dir={profile}"),
+            &format!("--proxy-server=http://127.0.0.1:{proxy_port}"),
+            "--no-first-run",
+            "--no-default-browser-check",
+            &format!("--window-position={x},{y}"),
+            &format!("--window-size={w},{h}"),
+            "--new-window",
+            url,
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let pid = child.id();
+    Ok((
+        format!("opened {url} in isolated Chrome via egress proxy 127.0.0.1:{proxy_port}"),
+        pid,
+    ))
+}
+
 pub fn display_bounds(display_id: CGDirectDisplayID) -> Option<(i32, i32, u32, u32)> {
     let b = unsafe { CGDisplayBounds(display_id) };
     if !b.size.width.is_finite() || !b.size.height.is_finite() || b.size.width < 1.0 || b.size.height < 1.0 {

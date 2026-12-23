@@ -2,7 +2,7 @@
 use super::linux_xvfb::launch_linux_in_display;
 #[cfg(target_os = "macos")]
 use super::macos_vd as macos_virtual;
-use super::{DisplayControl, DisplayInstance, now_unix_ms};
+use super::{DisplayControl, DisplayInstance, compute_expires_at_ms, now_unix_ms};
 use crate::platform::{CapturedImage, DesktopDriver, LumaSample, PlatformStatus};
 use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::{Result, bail, ensure};
@@ -31,7 +31,14 @@ impl DisplayDriver {
     }
 
     fn note_action(g: &mut DisplayInstance, label: &str) {
-        g.info.last_activity_ms = now_unix_ms();
+        let now = now_unix_ms();
+        g.info.last_activity_ms = now;
+        g.info.expires_at = compute_expires_at_ms(
+            g.info.created_at_ms,
+            now,
+            g.info.ttl_secs,
+            g.info.idle_ttl_secs,
+        );
         g.info.last_action = Some(format!("agent:{label}"));
     }
 
@@ -242,6 +249,14 @@ impl DesktopDriver for DisplayDriver {
             let (ox, oy, rw, rh) = Self::mac_bounds(&g);
             let is_url = target.starts_with("http://") || target.starts_with("https://");
             if is_url {
+                if let Some(proxy_port) = g.info.egress_proxy_port {
+                    let (msg, pid) = macos_virtual::launch_proxied_chrome_on_rect(
+                        &g.info.id, target, proxy_port, ox, oy, rw, rh,
+                    )?;
+                    g.spawned_pids.push(pid);
+                    Self::note_action(&mut g, &format!("open:{target}"));
+                    return Ok(msg);
+                }
                 let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
                 if std::path::Path::new(chrome).exists() {
                     // Use the user's real signed-in Chrome (cookies, sessions, extensions) by

@@ -90,13 +90,32 @@ impl EventBus {
         self.tx.subscribe()
     }
 
+    /// Highest sequence number emitted so far (0 if no events have been emitted).
+    pub fn latest_seq(&self) -> u64 {
+        self.seq.load(Ordering::Relaxed).saturating_sub(1)
+    }
+
+    #[cfg(test)]
     pub fn recent(&self, since_seq: Option<u64>, limit: usize) -> Vec<WorldEvent> {
+        self.recent_filtered(since_seq, &[], limit)
+    }
+
+    /// Return up to `limit` recent events strictly newer than `since_seq` that match `kinds`.
+    /// Filtering happens BEFORE applying `limit` so rare kinds (e.g. `ask_created`) are never
+    /// crowded out by high-frequency OS events in the ring buffer.
+    pub fn recent_filtered(
+        &self,
+        since_seq: Option<u64>,
+        kinds: &[String],
+        limit: usize,
+    ) -> Vec<WorldEvent> {
         let Ok(ring) = self.ring.lock() else {
             return Vec::new();
         };
         let filtered: Vec<WorldEvent> = ring
             .iter()
             .filter(|ev| since_seq.map(|s| ev.seq > s).unwrap_or(true))
+            .filter(|ev| event_matches_filter(ev, kinds))
             .cloned()
             .collect();
         let cap = limit.min(RING_CAP);
@@ -456,6 +475,16 @@ mod tests {
         let recent = bus.recent(Some(1), 10);
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].kind, "clipboard_changed");
+        assert_eq!(bus.latest_seq(), 2);
+
+        // recent_filtered filters BEFORE applying limit so rare events are never crowded out
+        bus.emit("ask_created", "os-inspector", serde_json::json!({"id": "ask-1", "prompt": "fix"}));
+        for i in 0..10 {
+            bus.emit("window_focused", "os", serde_json::json!({"i": i}));
+        }
+        let asks = bus.recent_filtered(Some(0), &["ask_created".to_string()], 2);
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].kind, "ask_created");
 
         assert!(event_matches_filter(&e1, &[]));
         assert!(event_matches_filter(&e1, &["window_focused".to_string()]));

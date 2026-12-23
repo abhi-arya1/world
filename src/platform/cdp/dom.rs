@@ -56,6 +56,7 @@ pub fn list_controls(
           tag === 'textarea' ? 'textbox' :
           tag === 'select' ? 'combobox' :
           tag === 'input' ? (
+            inputType === 'password' ? 'password' :
             inputType === 'checkbox' ? 'checkbox' :
             inputType === 'radio' ? 'radio' :
             (inputType === 'submit' || inputType === 'button' || inputType === 'reset') ? 'button' :

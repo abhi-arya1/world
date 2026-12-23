@@ -113,7 +113,11 @@ pub(super) fn expand_tilde(path: &str) -> PathBuf {
     PathBuf::from(trimmed)
 }
 
-pub(super) async fn execute_shell(req: ExecRequest, display: Option<&str>) -> Result<ExecResponse> {
+pub(super) async fn execute_shell(
+    req: ExecRequest,
+    display: Option<&str>,
+    egress_proxy_port: Option<u16>,
+) -> Result<ExecResponse> {
     use tokio::io::AsyncWriteExt;
     use tokio::process::Command;
 
@@ -158,6 +162,15 @@ pub(super) async fn execute_shell(req: ExecRequest, display: Option<&str>) -> Re
                 .env("QT_ACCESSIBILITY", "1")
                 .env("ACCESSIBILITY_ENABLED", "1");
         }
+    }
+    if let Some(proxy_port) = egress_proxy_port {
+        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+        cmd.env("HTTP_PROXY", &proxy_url)
+            .env("HTTPS_PROXY", &proxy_url)
+            .env("http_proxy", &proxy_url)
+            .env("https_proxy", &proxy_url)
+            .env("ALL_PROXY", &proxy_url)
+            .env("NO_PROXY", "");
     }
     if req.stdin.is_some() {
         cmd.stdin(std::process::Stdio::piped());
@@ -271,6 +284,7 @@ pub(super) async fn dispatch_fs(
     path: &str,
     body: Bytes,
     exec_display_override: Option<String>,
+    target_display: Option<&str>,
 ) -> Result<Option<Response<RespBody>>> {
     match (method, path) {
         (Method::POST, "/exec") => {
@@ -281,7 +295,11 @@ pub(super) async fn dispatch_fs(
                 )));
             }
             let req: ExecRequest = serde_json::from_slice(&body).context("invalid ExecRequest")?;
-            let resp = execute_shell(req, exec_display_override.as_deref()).await?;
+            let proxy_port = target_display.and_then(|did| {
+                state.displays.touch_activity(did, Some("sh"));
+                state.displays.egress_proxy_port_for(did)
+            });
+            let resp = execute_shell(req, exec_display_override.as_deref(), proxy_port).await?;
             Ok(Some(json_resp(StatusCode::OK, &resp)))
         }
         (Method::POST, "/fs/read") => {

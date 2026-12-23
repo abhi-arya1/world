@@ -150,6 +150,14 @@
             Step::Settle { max_ms } => assert_eq!(max_ms, 2_000),
             other => panic!("unexpected: {other:?}"),
         }
+        match parse_step_dsl("wait 400ms").unwrap() {
+            Step::Sleep { ms } => assert_eq!(ms, 400),
+            other => panic!("unexpected: {other:?}"),
+        }
+        match parse_step_dsl("wait 2s").unwrap() {
+            Step::Sleep { ms } => assert_eq!(ms, 2_000),
+            other => panic!("unexpected: {other:?}"),
+        }
 
         // key-hold and sleep with duration units
         match parse_step_dsl("key-hold space 300ms").unwrap() {

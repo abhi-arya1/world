@@ -92,6 +92,7 @@ pub(crate) fn spawn_snapshot_poller(
     let overlay_shown = Arc::new(AtomicBool::new(false));
     let transition_active = Arc::new(AtomicBool::new(true));
     std::thread::spawn(move || {
+        let mut last_target: Option<daemon::TargetEndpoint> = None;
         let mut last_snap: Option<DaemonSnapshot> = None;
         let mut last_perms: Option<inspector::PermissionsStatus> = None;
         let mut last_pip_display: Option<Option<daemon::DisplayEntry>> = None;
@@ -107,17 +108,19 @@ pub(crate) fn spawn_snapshot_poller(
         loop {
             let wake_seq = poll_waker_loop.0.lock().map(|g| *g).unwrap_or(0);
 
+            let active_target = daemon::active_target();
+            let is_local = matches!(active_target, daemon::TargetEndpoint::Local);
             let snap = daemon::fetch_snapshot();
             let perms = inspector::check_permissions();
             let has_approvals = !snap.pending_approvals.is_empty();
             let insp_enabled = poll_insp.is_enabled();
             let transitioning = transition_active.load(Ordering::Relaxed);
 
-            if last_cli_check.elapsed() >= Duration::from_secs(30) {
+            if is_local && last_cli_check.elapsed() >= Duration::from_secs(30) {
                 cached_cli_version = crate::updater::installed_cli_version();
                 last_cli_check = std::time::Instant::now();
             }
-            let restart_target = if snap.online {
+            let restart_target = if is_local && snap.online {
                 crate::updater::server_needs_restart(&snap.version, cached_cli_version.as_deref())
             } else {
                 None
@@ -138,7 +141,8 @@ pub(crate) fn spawn_snapshot_poller(
                 notified_server_mismatch = None;
             }
 
-            let snap_changed = last_snap.as_ref() != Some(&snap);
+            let target_changed = last_target.as_ref() != Some(&active_target);
+            let snap_changed = target_changed || last_snap.as_ref() != Some(&snap);
             let perms_changed = last_perms.as_ref() != Some(&perms);
 
             if snap_changed || perms_changed || transitioning {
@@ -194,6 +198,7 @@ pub(crate) fn spawn_snapshot_poller(
                     h.server_restart_target = restart_for_host;
                     h.sync_stream_target();
                 });
+                last_target = Some(active_target.clone());
                 last_snap = Some(snap.clone());
                 last_perms = Some(perms);
             }

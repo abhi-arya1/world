@@ -9,6 +9,7 @@ mod preview;
 mod schema;
 mod spec;
 mod store;
+mod validate;
 
 #[cfg(test)]
 mod tests;
@@ -20,10 +21,12 @@ pub use notifications::{
     push_notification, push_notification_outcome, push_notification_with_report,
 };
 pub use preview::render_widget_ascii_preview;
-pub use schema::{validate_widget_spec, widget_schema_json};
+pub use schema::widget_schema_json;
+pub use validate::validate_widget_spec;
+#[allow(unused_imports)]
 pub use spec::{
-    UpsertWidgetRequest, WidgetAction, WidgetItem, WidgetSize, WidgetSpec, validate_widget_id,
-    widgets_dir,
+    UpsertWidgetRequest, WidgetAction, WidgetColumn, WidgetItem, WidgetPill, WidgetSize,
+    WidgetSpec, validate_widget_id, widgets_dir,
 };
 pub use store::{
     TriggerWidgetActionRequest, build_pair_url, delete_widget, encode_query_component, get_widget,
