@@ -16,28 +16,18 @@ permissions:
   attestations: write
 
 jobs:
-  build:
-    name: Build CLI ${{ matrix.os_slug }}-${{ matrix.arch_slug }}
+  build-cli-linux:
+    name: Build CLI linux-${{ matrix.arch_slug }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            os_slug: darwin
-            arch_slug: arm64
-          - runner: macos-15
-            target: x86_64-apple-darwin
-            os_slug: darwin
-            arch_slug: x86_64
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-musl
-            os_slug: linux
             arch_slug: x86_64
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-musl
-            os_slug: linux
             arch_slug: arm64
 
     steps:
@@ -53,15 +43,56 @@ jobs:
         with:
           key: release-cli-${{ matrix.target }}
 
-      - name: Install musl tools (Linux)
-        if: matrix.os_slug == 'linux'
+      - name: Install musl tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Sign & notarize macOS binary (when Developer ID secrets are configured)
-        if: matrix.os_slug == 'darwin'
+      - name: Package tarball
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          NAME="world-${TAG}-linux-${{ matrix.arch_slug }}"
+          LATEST_NAME="world-linux-${{ matrix.arch_slug }}"
+          mkdir -p "dist/${NAME}"
+          cp "target/${{ matrix.target }}/release/world" "dist/${NAME}/world"
+          cp LICENSE README.md "dist/${NAME}/"
+          chmod 755 "dist/${NAME}/world"
+          tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
+          cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
+          shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch_slug }}
+          path: |
+            world-*.tar.gz
+            world-*.tar.gz.sha256
+
+  build-cli-macos:
+    name: Build CLI darwin (arm64 + x86_64)
+    runs-on: macos-15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-cli-darwin-universal
+
+      - name: Build release binaries (arm64 + x86_64)
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+
+      - name: Sign & notarize macOS binaries (when Developer ID secrets are configured)
         shell: bash
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -90,46 +121,41 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PW" "$KEYCHAIN"
           chmod +x scripts/sign-macos.sh
-          ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/world" "dev.abhia.world.cli"
+          ./scripts/sign-macos.sh "target/aarch64-apple-darwin/release/world" "dev.abhia.world.cli"
+          ./scripts/sign-macos.sh "target/x86_64-apple-darwin/release/world" "dev.abhia.world.cli"
 
-      - name: Package tarball
+      - name: Package tarballs & browser extension
         shell: bash
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
-          NAME="world-${TAG}-${{ matrix.os_slug }}-${{ matrix.arch_slug }}"
-          LATEST_NAME="world-${{ matrix.os_slug }}-${{ matrix.arch_slug }}"
-          mkdir -p "dist/${NAME}"
-          cp "target/${{ matrix.target }}/release/world" "dist/${NAME}/world"
-          cp LICENSE README.md "dist/${NAME}/"
-          chmod 755 "dist/${NAME}/world"
+          for pair in "aarch64-apple-darwin:arm64" "x86_64-apple-darwin:x86_64"; do
+            TARGET="${pair%%:*}"
+            ARCH_SLUG="${pair##*:}"
+            NAME="world-${TAG}-darwin-${ARCH_SLUG}"
+            LATEST_NAME="world-darwin-${ARCH_SLUG}"
+            mkdir -p "dist/${NAME}"
+            cp "target/${TARGET}/release/world" "dist/${NAME}/world"
+            cp LICENSE README.md "dist/${NAME}/"
+            chmod 755 "dist/${NAME}/world"
+            tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
+            cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
+            shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
+          done
           if [ -d browser-extension ]; then
             zip -rq "world-${TAG}-browser-extension.zip" browser-extension || true
           fi
-          tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
-          cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
-          shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.os_slug }}-${{ matrix.arch_slug }}
+          name: darwin-cli
           path: |
             world-*.tar.gz
             world-*.tar.gz.sha256
             world-*-browser-extension.zip
 
   build-desktop-macos:
-    name: Build World.app (${{ matrix.arch_slug }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-15
-            target: aarch64-apple-darwin
-            arch_slug: arm64
-          - runner: macos-15
-            target: x86_64-apple-darwin
-            arch_slug: x86_64
+    name: Build World.app (arm64 + x86_64)
+    runs-on: macos-15
 
     steps:
       - uses: actions/checkout@v4
@@ -137,18 +163,17 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Cargo dependencies (world-app)
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: world-app -> target
-          key: release-desktop-${{ matrix.target }}
+          key: release-desktop-darwin-universal
 
-      - name: Build, bundle, sign & notarize World.app
+      - name: Build, bundle, sign & notarize World.app (arm64 + x86_64)
         shell: bash
         env:
-          CARGO_TARGET: ${{ matrix.target }}
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
           CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
@@ -177,22 +202,26 @@ jobs:
           fi
 
           chmod +x scripts/sign-macos.sh world-app/bundle-mac.sh
-          DMG="World-${TAG}-darwin-${{ matrix.arch_slug }}.dmg"
-          LATEST_DMG="World-darwin-${{ matrix.arch_slug }}.dmg"
-          ZIP="World-${TAG}-darwin-${{ matrix.arch_slug }}.zip"
-          LATEST_ZIP="World-darwin-${{ matrix.arch_slug }}.zip"
-          ./world-app/bundle-mac.sh \
-            --out "dist-app/World.app" \
-            --version "${TAG#v}" \
-            --dmg "$DMG" \
-            --zip "$ZIP"
-          cp "$DMG" "$LATEST_DMG"
-          cp "$ZIP" "$LATEST_ZIP"
-          shasum -a 256 "$DMG" "$LATEST_DMG" "$ZIP" "$LATEST_ZIP" > "World-${TAG}-darwin-${{ matrix.arch_slug }}.sha256"
+          for pair in "aarch64-apple-darwin:arm64" "x86_64-apple-darwin:x86_64"; do
+            TARGET="${pair%%:*}"
+            ARCH_SLUG="${pair##*:}"
+            DMG="World-${TAG}-darwin-${ARCH_SLUG}.dmg"
+            LATEST_DMG="World-darwin-${ARCH_SLUG}.dmg"
+            ZIP="World-${TAG}-darwin-${ARCH_SLUG}.zip"
+            LATEST_ZIP="World-darwin-${ARCH_SLUG}.zip"
+            CARGO_TARGET="$TARGET" ./world-app/bundle-mac.sh \
+              --out "dist-app-${ARCH_SLUG}/World.app" \
+              --version "${TAG#v}" \
+              --dmg "$DMG" \
+              --zip "$ZIP"
+            cp "$DMG" "$LATEST_DMG"
+            cp "$ZIP" "$LATEST_ZIP"
+            shasum -a 256 "$DMG" "$LATEST_DMG" "$ZIP" "$LATEST_ZIP" > "World-${TAG}-darwin-${ARCH_SLUG}.sha256"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-darwin-${{ matrix.arch_slug }}
+          name: desktop-darwin
           path: |
             World-*.dmg
             World-*.zip
@@ -200,7 +229,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build, build-desktop-macos]
+    needs: [build-cli-linux, build-cli-macos, build-desktop-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
