@@ -1,6 +1,19 @@
 ---
-const repo = "abhi-arya1/world";
-const base = "";
+import { Code } from 'astro:components';
+
+const repo = 'abhi-arya1/world';
+const base = '';
+
+const cliExample = `# Create a private screen for your agent
+world displays create --name "Browser"
+
+# Open a site or app inside it
+world displays open disp-8f2a1c "https://github.com"
+
+# Pause the agent whenever you want to step in
+world displays takeover disp-8f2a1c`;
+
+const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
 ---
 <!doctype html>
 <html lang="en">
@@ -22,10 +35,11 @@ const base = "";
       rel="stylesheet"
     />
     <script is:inline>
-      // Default to system theme; respect saved preference if user picked one in footer
       (function () {
         const pref = localStorage.getItem('world-theme') || 'system';
-        const dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        const dark =
+          pref === 'dark' ||
+          (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         document.documentElement.dataset.themePref = pref;
       })();
@@ -36,11 +50,10 @@ const base = "";
         --surface: #f2f2f4;
         --surface-2: #eaeaee;
         --ink: rgba(17, 17, 19, 0.92);
-        --muted: rgba(17, 17, 19, 0.60);
+        --muted: rgba(17, 17, 19, 0.58);
         --faint: rgba(17, 17, 19, 0.42);
-        --line: rgba(17, 17, 19, 0.09);
+        --line: rgba(17, 17, 19, 0.08);
         --accent: #2563eb;
-        --accent-soft: rgba(37, 99, 235, 0.10);
         --btn-bg: #111113;
         --btn-ink: #ffffff;
         --radius: 10px;
@@ -51,16 +64,19 @@ const base = "";
         --surface: #161618;
         --surface-2: #1e1e22;
         --ink: rgba(255, 255, 255, 0.92);
-        --muted: rgba(255, 255, 255, 0.60);
+        --muted: rgba(255, 255, 255, 0.58);
         --faint: rgba(255, 255, 255, 0.40);
-        --line: rgba(255, 255, 255, 0.09);
+        --line: rgba(255, 255, 255, 0.08);
         --accent: #5294ff;
-        --accent-soft: rgba(82, 148, 255, 0.14);
         --btn-bg: #ffffff;
         --btn-ink: #111113;
       }
 
-      * { box-sizing: border-box; margin: 0; padding: 0; }
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
 
       html {
         background: var(--bg);
@@ -75,7 +91,10 @@ const base = "";
         line-height: 1.55;
       }
 
-      a { color: inherit; text-decoration: none; }
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
 
       .wrap {
         max-width: 780px;
@@ -91,11 +110,10 @@ const base = "";
         background: color-mix(in srgb, var(--bg) 86%, transparent);
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
-        border-bottom: 1px solid var(--line);
       }
 
       .nav {
-        height: 56px;
+        height: 58px;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -121,12 +139,14 @@ const base = "";
       .nav-links {
         display: flex;
         align-items: center;
-        gap: 18px;
+        gap: 20px;
         font-size: 13.5px;
         color: var(--muted);
       }
 
-      .nav-links a:hover { color: var(--ink); }
+      .nav-links a:hover {
+        color: var(--ink);
+      }
 
       .gh-pill {
         display: inline-flex;
@@ -142,8 +162,16 @@ const base = "";
         transition: border-color 120ms ease;
       }
 
-      .gh-pill:hover { border-color: var(--muted); }
-      .gh-pill svg { width: 14px; height: 14px; flex-shrink: 0; }
+      .gh-pill:hover {
+        border-color: var(--muted);
+      }
+
+      .gh-pill svg {
+        width: 14px;
+        height: 14px;
+        flex-shrink: 0;
+      }
+
       .star-count {
         color: var(--muted);
         font-family: 'JetBrains Mono', monospace;
@@ -154,7 +182,7 @@ const base = "";
 
       /* Hero */
       .hero {
-        padding: 64px 0 36px;
+        padding: 68px 0 24px;
       }
 
       h1 {
@@ -187,18 +215,26 @@ const base = "";
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding: 10px 12px 10px 14px;
+        padding: 0 10px 0 14px;
+        min-height: 44px;
         border-radius: var(--radius);
         border: 1px solid var(--line);
         background: var(--surface);
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 12.5px;
         overflow-x: auto;
       }
 
-      .install-box code {
+      .install-box :global(pre.astro-code) {
+        background: transparent !important;
+        margin: 0;
+        padding: 0;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 12.5px;
+        line-height: 1.4;
+        overflow: visible;
+      }
+
+      .install-box :global(code) {
         white-space: nowrap;
-        color: var(--ink);
       }
 
       .copy-btn {
@@ -206,27 +242,37 @@ const base = "";
         border: 1px solid var(--line);
         background: var(--bg);
         color: var(--muted);
-        font-family: inherit;
+        font-family: 'Inter', sans-serif;
         font-size: 11.5px;
-        padding: 4px 9px;
+        font-weight: 500;
+        padding: 5px 10px;
         border-radius: 6px;
         cursor: pointer;
+        transition: color 120ms ease, border-color 120ms ease;
       }
 
-      .copy-btn:hover { color: var(--ink); }
+      .copy-btn:hover {
+        color: var(--ink);
+        border-color: var(--muted);
+      }
 
       .btn-primary {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        padding: 0 16px;
-        min-height: 42px;
+        padding: 0 18px;
+        min-height: 44px;
         border-radius: var(--radius);
         background: var(--btn-bg);
         color: var(--btn-ink);
         font-size: 13.5px;
         font-weight: 500;
         white-space: nowrap;
+        transition: opacity 120ms ease;
+      }
+
+      .btn-primary:hover {
+        opacity: 0.88;
       }
 
       .meta-line {
@@ -237,7 +283,7 @@ const base = "";
 
       /* App Screenshot Showcase */
       .shot-wrap {
-        margin-top: 32px;
+        margin-top: 38px;
       }
 
       .shot-tabs {
@@ -287,30 +333,55 @@ const base = "";
         color: var(--muted);
       }
 
-      /* Show light screenshot in light mode, dark in dark mode */
-      .img-dark { display: none; }
-      .img-light { display: block; }
-      :root[data-theme='dark'] .img-dark { display: block; }
-      :root[data-theme='dark'] .img-light { display: none; }
-      .hidden { display: none !important; }
+      .img-dark {
+        display: none;
+      }
+      .img-light {
+        display: block;
+      }
+      :root[data-theme='dark'] .img-dark {
+        display: block;
+      }
+      :root[data-theme='dark'] .img-light {
+        display: none;
+      }
+      .hidden {
+        display: none !important;
+      }
 
-      /* Sections */
+      /* Sections — clean vertical rhythm, no horizontal divider lines */
       section {
-        padding: 44px 0;
-        border-top: 1px solid var(--line);
+        padding: 56px 0 0;
+      }
+
+      .sec-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        margin-bottom: 18px;
       }
 
       h2 {
-        font-size: 19px;
+        font-size: 18px;
         font-weight: 600;
         letter-spacing: -0.02em;
-        margin-bottom: 18px;
+      }
+
+      .sec-link {
+        font-size: 13px;
+        color: var(--muted);
+        transition: color 120ms ease;
+      }
+
+      .sec-link:hover {
+        color: var(--ink);
       }
 
       .grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 20px 28px;
+        gap: 24px 32px;
       }
 
       .item h3 {
@@ -325,33 +396,62 @@ const base = "";
         line-height: 1.55;
       }
 
-      /* Code snippet */
-      pre.cli {
-        padding: 14px 16px;
+      /* Shiki syntax-highlighted code blocks (dual theme) */
+      .code-card {
+        position: relative;
         border-radius: var(--radius);
         border: 1px solid var(--line);
         background: var(--surface);
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 12.5px;
-        line-height: 1.7;
-        overflow-x: auto;
-        color: var(--ink);
+        overflow: hidden;
       }
 
-      pre.cli .c { color: var(--faint); }
+      .code-card :global(pre.astro-code) {
+        background: transparent !important;
+        padding: 16px 18px;
+        margin: 0;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 12.5px;
+        line-height: 1.72;
+        overflow-x: auto;
+      }
 
-      /* Bench */
+      :root[data-theme='dark'] :global(.astro-code),
+      :root[data-theme='dark'] :global(.astro-code span) {
+        color: var(--shiki-dark) !important;
+      }
+
+      .code-copy {
+        position: absolute;
+        top: 10px;
+        right: 10px;
+      }
+
+      /* Benchmark preview */
+      .bench-lead {
+        font-size: 14px;
+        color: var(--muted);
+        margin-bottom: 18px;
+        max-width: 58ch;
+      }
+
+      .bench-card {
+        padding: 14px 18px;
+        border-radius: var(--radius);
+        border: 1px solid var(--line);
+        background: var(--surface);
+      }
+
       .bench-row {
         display: grid;
-        grid-template-columns: 160px 1fr 72px;
+        grid-template-columns: 160px 1fr 124px;
         align-items: center;
-        gap: 12px;
-        padding: 9px 0;
+        gap: 14px;
+        padding: 8px 0;
         font-size: 13.5px;
       }
 
       .bench-bar-track {
-        height: 8px;
+        height: 7px;
         border-radius: 99px;
         background: var(--surface-2);
         overflow: hidden;
@@ -360,21 +460,30 @@ const base = "";
       .bench-bar {
         height: 100%;
         border-radius: 99px;
-        background: var(--muted);
+        background: var(--faint);
       }
 
-      .bench-bar.world { background: var(--accent); }
+      .bench-bar.world {
+        background: var(--accent);
+      }
+
       .bench-val {
         text-align: right;
         font-family: 'JetBrains Mono', monospace;
-        font-size: 12.5px;
+        font-size: 12px;
         color: var(--muted);
+        white-space: nowrap;
+      }
+
+      .bench-val strong {
+        color: var(--ink);
+        font-weight: 500;
       }
 
       /* Footer */
       footer {
-        border-top: 1px solid var(--line);
-        padding: 28px 0 48px;
+        margin-top: 72px;
+        padding: 24px 0 48px;
         font-size: 13px;
         color: var(--muted);
       }
@@ -391,10 +500,12 @@ const base = "";
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        gap: 16px;
+        gap: 18px;
       }
 
-      .foot-links a:hover { color: var(--ink); }
+      .foot-links a:hover {
+        color: var(--ink);
+      }
 
       .theme-switch {
         display: inline-flex;
@@ -422,10 +533,27 @@ const base = "";
       }
 
       @media (max-width: 640px) {
-        .hero { padding: 40px 0 28px; }
-        .grid { grid-template-columns: 1fr; gap: 18px; }
-        .btn-primary { width: 100%; }
-        .bench-row { grid-template-columns: 120px 1fr 60px; font-size: 12.5px; }
+        .hero {
+          padding: 42px 0 16px;
+        }
+        section {
+          padding: 44px 0 0;
+        }
+        .grid {
+          grid-template-columns: 1fr;
+          gap: 20px;
+        }
+        .btn-primary {
+          width: 100%;
+        }
+        .bench-row {
+          grid-template-columns: 124px 1fr 98px;
+          font-size: 12.5px;
+          gap: 10px;
+        }
+        .hide-sm {
+          display: none;
+        }
       }
     </style>
   </head>
@@ -437,10 +565,11 @@ const base = "";
           <span>World</span>
         </a>
         <nav class="nav-links" aria-label="Primary">
+          <a href={`${base}/docs/benchmarks/`} class="hide-sm">Benchmarks</a>
           <a href={`${base}/docs/`}>Docs</a>
           <a class="gh-pill" href={`https://github.com/${repo}`} target="_blank" rel="noreferrer">
             <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
             </svg>
             <span>GitHub</span>
             <span class="star-count" id="gh-stars" aria-label="GitHub stars">—</span>
@@ -453,13 +582,13 @@ const base = "";
       <div class="hero">
         <h1>Give your AI agent its own screen.</h1>
         <p class="lead">
-          World lets AI agents use apps and browsers on your Mac or Linux machine without touching your mouse or keyboard. Watch what they are doing live, click Take Over when you need to sign in, and hand control right back.
+          World lets AI agents use apps and browsers on your Mac or Linux machine without touching your mouse or keyboard. Watch live, click Take Over when you need to sign in, and hand control right back.
         </p>
 
         <div class="install-row">
           <div class="install-box">
-            <code id="install-cmd">curl -fsSL https://world.abhia.dev/install.sh | sh</code>
-            <button class="copy-btn" id="copy-btn" type="button">Copy</button>
+            <Code code={installCmd} lang="sh" themes={{ light: 'github-light', dark: 'github-dark-default' }} />
+            <button class="copy-btn" data-copy={installCmd} type="button">Copy</button>
           </div>
           <a class="btn-primary" href={`${base}/docs/getting-started/`}>Read the docs</a>
         </div>
@@ -493,15 +622,17 @@ const base = "";
       </div>
 
       <section>
-        <h2>What World does</h2>
+        <div class="sec-head">
+          <h2>What World does</h2>
+        </div>
         <div class="grid">
           <div class="item">
             <h3>Private screens for agents</h3>
-            <p>Spins up a real virtual monitor on macOS or an offscreen display on Linux. Agents click and type in their own window without stealing your focus.</p>
+            <p>Spins up a virtual monitor on macOS or an offscreen display on Linux. Agents click and type in their own space without stealing your focus.</p>
           </div>
           <div class="item">
             <h3>One-click Take Over</h3>
-            <p>Hit a login wall, 2FA prompt, or CAPTCHA? Click Take Over to pause the agent, handle it yourself inside the preview, and click Hand Back.</p>
+            <p>Hit a login wall, 2FA prompt, or CAPTCHA? Click Take Over to pause the agent, handle it inside the preview, and click Hand Back.</p>
           </div>
           <div class="item">
             <h3>Fast computer control</h3>
@@ -515,36 +646,40 @@ const base = "";
       </section>
 
       <section>
-        <h2>Three commands to start</h2>
-        <pre class="cli"><code><span class="c"># Create a private screen for your agent</span>
-world displays create --name "Browser"
-
-<span class="c"># Open a site or app inside it</span>
-world displays open disp-8f2a1c "https://github.com"
-
-<span class="c"># Pause the agent whenever you want to step in</span>
-world displays takeover disp-8f2a1c</code></pre>
+        <div class="sec-head">
+          <h2>Three commands to start</h2>
+          <a class="sec-link" href={`${base}/docs/cli-reference/`}>CLI reference →</a>
+        </div>
+        <div class="code-card">
+          <Code code={cliExample} lang="sh" themes={{ light: 'github-light', dark: 'github-dark-default' }} />
+          <button class="copy-btn code-copy" data-copy={cliExample} type="button">Copy</button>
+        </div>
       </section>
 
       <section>
-        <h2>10-task desktop benchmark</h2>
-        <p style="font-size: 13.5px; color: var(--muted); margin-bottom: 14px;">
-          Same model, same 10 real desktop tasks. Lower cost per run and 10/10 completion.
+        <div class="sec-head">
+          <h2>Benchmarks</h2>
+          <a class="sec-link" href={`${base}/docs/benchmarks/`}>Full methodology &amp; per-task breakdown →</a>
+        </div>
+        <p class="bench-lead">
+          10 public CUA Driver Bench desktop tasks on Linux X11 with the same model and prompts. World passes 10/10 at 6.6× lower cost than computer-use-linux.
         </p>
-        <div class="bench-row">
-          <strong>World</strong>
-          <div class="bench-bar-track"><div class="bench-bar world" style="width: 14%;"></div></div>
-          <span class="bench-val">$0.06</span>
-        </div>
-        <div class="bench-row">
-          <span>computer-use-linux</span>
-          <div class="bench-bar-track"><div class="bench-bar" style="width: 62%;"></div></div>
-          <span class="bench-val">$0.26</span>
-        </div>
-        <div class="bench-row">
-          <span>cua-driver</span>
-          <div class="bench-bar-track"><div class="bench-bar" style="width: 100%;"></div></div>
-          <span class="bench-val">$0.42</span>
+        <div class="bench-card">
+          <div class="bench-row">
+            <strong>World</strong>
+            <div class="bench-bar-track"><div class="bench-bar world" style="width: 15.3%;"></div></div>
+            <span class="bench-val"><strong>$0.060</strong> · 10/10</span>
+          </div>
+          <div class="bench-row">
+            <span>cua-driver</span>
+            <div class="bench-bar-track"><div class="bench-bar" style="width: 61.9%;"></div></div>
+            <span class="bench-val">$0.243 · 8/10</span>
+          </div>
+          <div class="bench-row">
+            <span>computer-use-linux</span>
+            <div class="bench-bar-track"><div class="bench-bar" style="width: 100%;"></div></div>
+            <span class="bench-val">$0.392 · 10/10</span>
+          </div>
         </div>
       </section>
     </main>
@@ -553,6 +688,7 @@ world displays takeover disp-8f2a1c</code></pre>
       <div class="wrap foot-inner">
         <div class="foot-links">
           <a href={`${base}/docs/`}>Docs</a>
+          <a href={`${base}/docs/benchmarks/`}>Benchmarks</a>
           <a href={`https://github.com/${repo}`} target="_blank" rel="noreferrer">GitHub</a>
           <a href={`https://github.com/${repo}/blob/main/LICENSE`} target="_blank" rel="noreferrer">MIT License</a>
         </div>
@@ -565,15 +701,16 @@ world displays takeover disp-8f2a1c</code></pre>
     </footer>
 
     <script is:inline>
-      // Copy install command
-      const copyBtn = document.getElementById('copy-btn');
-      const installCmd = document.getElementById('install-cmd');
-      copyBtn?.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(installCmd.textContent.trim());
-          copyBtn.textContent = 'Copied';
-          setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
-        } catch {}
+      // Copy buttons
+      document.querySelectorAll('[data-copy]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          try {
+            await navigator.clipboard.writeText(btn.dataset.copy || '');
+            const prev = btn.textContent;
+            btn.textContent = 'Copied';
+            setTimeout(() => (btn.textContent = prev), 1400);
+          } catch {}
+        });
       });
 
       // Screenshot tabs

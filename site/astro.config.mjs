@@ -27,6 +27,7 @@ export default defineConfig({
         { label: 'Connect Your AI', slug: 'docs/agents' },
         { label: 'Tailscale & Remote Macs', slug: 'docs/tailscale' },
         { label: 'Customize ~/.world', slug: 'docs/customization' },
+        { label: 'Benchmarks', slug: 'docs/benchmarks' },
         { label: 'CLI Reference', slug: 'docs/cli-reference' },
       ],
     }),
