@@ -1,29 +1,46 @@
 import SwiftUI
 
+enum WorldTab: Hashable {
+    case displays
+    case spaces
+    case widgets
+    case settings
+}
+
 struct ContentView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.worldPalette) private var p
-    @State private var showServersSheet = false
+    @State private var selectedTab: WorldTab = .displays
+    @State private var showPairSheet = false
 
     var body: some View {
         Group {
             if state.servers.isEmpty {
-                OnboardingPairView(showServersSheet: $showServersSheet)
+                OnboardingPairView(showPairSheet: $showPairSheet)
             } else {
-                TabView {
-                    DisplaysTabView(showServersSheet: $showServersSheet)
+                TabView(selection: $selectedTab) {
+                    DisplaysTabView(showPairSheet: $showPairSheet)
+                        .tag(WorldTab.displays)
                         .tabItem {
                             Label("Displays", systemImage: "rectangle.on.rectangle")
                         }
 
-                    SpacesTabView(showServersSheet: $showServersSheet)
+                    SpacesTabView(showPairSheet: $showPairSheet)
+                        .tag(WorldTab.spaces)
                         .tabItem {
                             Label("Spaces", systemImage: "square.grid.2x2")
                         }
 
-                    WidgetsTabView(showServersSheet: $showServersSheet)
+                    WidgetsTabView(showPairSheet: $showPairSheet)
+                        .tag(WorldTab.widgets)
                         .tabItem {
                             Label("Widgets", systemImage: "rectangle.3.group")
+                        }
+
+                    SettingsTabView(showPairSheet: $showPairSheet)
+                        .tag(WorldTab.settings)
+                        .tabItem {
+                            Label("Settings", systemImage: "gearshape")
                         }
                 }
                 .tint(p.ink)
@@ -32,22 +49,43 @@ struct ContentView: View {
                 }
             }
         }
-        .sheet(isPresented: $showServersSheet) {
-            ServersSheet()
+        .sheet(isPresented: $showPairSheet) {
+            PairComputerSheet()
                 .environmentObject(state)
                 .environment(\.worldPalette, p)
         }
     }
 }
 
-struct ServerPickerToolbarButton: View {
+/// Native Liquid Glass dropdown Menu in the navigation toolbar for 1-tap computer switching.
+struct ServerPickerToolbarMenu: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.worldPalette) private var p
-    @Binding var showServersSheet: Bool
+    @Binding var showPairSheet: Bool
 
     var body: some View {
-        Button {
-            showServersSheet = true
+        Menu {
+            ForEach(state.servers) { server in
+                let isActive = state.activeServer?.id == server.id
+                let status = state.serverIsOnline[server.id]
+                Button {
+                    state.selectServer(server)
+                } label: {
+                    let suffix = status == false ? " (Offline)" : (server.isHome ? " · Home" : "")
+                    Label(
+                        "\(server.name)\(suffix)",
+                        systemImage: isActive ? "checkmark" : "desktopcomputer"
+                    )
+                }
+            }
+
+            Divider()
+
+            Button {
+                showPairSheet = true
+            } label: {
+                Label("Pair Computer…", systemImage: "plus")
+            }
         } label: {
             let server = state.activeServer
             HStack(spacing: 6) {
@@ -65,6 +103,11 @@ struct ServerPickerToolbarButton: View {
             }
             .padding(.horizontal, 2)
             .fixedSize(horizontal: true, vertical: false)
+        }
+        .task(id: state.servers.map(\.id)) {
+            for server in state.servers {
+                await state.refreshServerStatus(server)
+            }
         }
     }
 }

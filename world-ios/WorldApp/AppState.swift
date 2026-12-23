@@ -8,6 +8,8 @@ final class AppState: ObservableObject {
     @Published var activeServerID: String?
     @Published var appearance: AppearanceMode = .system
     @Published var themePreset: ThemePreset = .obsidian
+    @Published var notificationsEnabled: Bool = true
+    @Published var notifications: [WorldNotification] = []
 
     @Published var displays: [DisplayInfo] = []
     @Published var spaces: [WorldSpace] = []
@@ -22,6 +24,7 @@ final class AppState: ObservableObject {
         self.servers = SharedStore.shared.loadServers()
         self.appearance = SharedStore.shared.loadAppearance()
         self.themePreset = SharedStore.shared.loadThemePreset()
+        self.notificationsEnabled = SharedStore.shared.loadNotificationsEnabled()
         let savedActive = SharedStore.shared.loadActiveServerID()
         if let savedActive, servers.contains(where: { $0.id == savedActive }) {
             self.activeServerID = savedActive
@@ -61,6 +64,14 @@ final class AppState: ObservableObject {
         themePreset = preset
         SharedStore.shared.saveThemePreset(preset)
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    func setNotificationsEnabled(_ enabled: Bool) {
+        notificationsEnabled = enabled
+        SharedStore.shared.saveNotificationsEnabled(enabled)
+        if enabled {
+            Task { await WorldNotificationManager.shared.requestPermissionIfNeeded() }
+        }
     }
 
     func selectServer(_ server: WorldServer) {
@@ -183,6 +194,13 @@ final class AppState: ObservableObject {
             )
             SharedStore.shared.saveSnapshot(snapshot)
             WidgetCenter.shared.reloadAllTimelines()
+
+            if let incoming = try? await client.listNotifications() {
+                notifications = incoming
+                if notificationsEnabled {
+                    await WorldNotificationManager.shared.deliverNew(incoming, from: server)
+                }
+            }
         } catch {
             isOffline = true
             lastError = error.localizedDescription

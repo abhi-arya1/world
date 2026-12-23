@@ -3,7 +3,7 @@ import SwiftUI
 struct WidgetsTabView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.worldPalette) private var p
-    @Binding var showServersSheet: Bool
+    @Binding var showPairSheet: Bool
 
     var body: some View {
         NavigationStack {
@@ -73,8 +73,8 @@ struct WidgetsTabView: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 24)
+                        .padding(.top, 10)
+                        .padding(.bottom, 108)
                     }
                     .refreshable {
                         await state.refreshAll()
@@ -84,7 +84,7 @@ struct WidgetsTabView: View {
             .navigationTitle("Widgets")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    ServerPickerToolbarButton(showServersSheet: $showServersSheet)
+                    ServerPickerToolbarMenu(showPairSheet: $showPairSheet)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {

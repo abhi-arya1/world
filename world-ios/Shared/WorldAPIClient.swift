@@ -124,6 +124,11 @@ public struct WorldAPIClient {
         return try JSONDecoder().decode(WidgetsListResponse.self, from: data).widgets
     }
 
+    public func listNotifications() async throws -> [WorldNotification] {
+        let data = try await requestData(method: "GET", path: "/notifications")
+        return try JSONDecoder().decode(NotificationsListResponse.self, from: data).notifications
+    }
+
     public func triggerWidgetAction(widgetID: String, actionID: String, device: String = "ios") async throws {
         let body = try JSONSerialization.data(withJSONObject: [
             "action_id": actionID,

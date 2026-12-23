@@ -741,6 +741,8 @@ async fn handle_bridge_request(
         || path.starts_with("/displays/")
         || path == "/widgets"
         || path.starts_with("/widgets/")
+        || path == "/notifications"
+        || path.starts_with("/notifications/")
         || path == "/me"
         || path == "/events/emit"
     {
@@ -1831,6 +1833,24 @@ async fn dispatch_v05(
                 return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
             }
         }
+    }
+
+    // Non-critical notifications (/notifications) — local/widget updates delivered to paired mobile apps
+    if method == Method::GET && path == "/notifications" {
+        let list = crate::widgets::list_notifications(None, 50)?;
+        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "notifications": list }))));
+    }
+    if method == Method::POST && path == "/notifications" {
+        let req: crate::widgets::CreateNotificationRequest = serde_json::from_slice(&body)
+            .context("invalid JSON for POST /notifications")?;
+        let rec = crate::widgets::push_notification(req)?;
+        state.events.emit("notification", &caller, serde_json::json!({
+            "id": rec.id,
+            "title": rec.title,
+            "body": rec.body,
+            "widget_id": rec.widget_id,
+        }));
+        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "notification": rec }))));
     }
 
     // Widgets (/widgets) — declarative glanceable cards for iOS WidgetKit & mobile app

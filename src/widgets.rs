@@ -152,6 +152,9 @@ pub struct WidgetSpec {
     /// Suggested refresh interval in seconds (hint for WidgetKit timeline).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refresh_secs: Option<u64>,
+    /// Optional non-critical notification banner emitted when this widget updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<String>,
     /// Unix timestamp (ms) when this widget was last written.
     #[serde(default)]
     pub updated_at_ms: u64,
@@ -181,6 +184,86 @@ pub struct UpsertWidgetRequest {
     pub open_target: Option<String>,
     #[serde(default)]
     pub refresh_secs: Option<u64>,
+    /// Optional non-critical notification message to also send to paired mobile apps.
+    #[serde(default)]
+    pub notify: Option<String>,
+}
+
+/// Non-critical notification sent to paired mobile apps (stored in ~/.world/notifications.jsonl).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NotificationRecord {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub widget_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub silent: bool,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateNotificationRequest {
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub widget_id: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub silent: bool,
+}
+
+pub fn notifications_path() -> PathBuf {
+    config::world_dir().join("notifications.jsonl")
+}
+
+pub fn push_notification(req: CreateNotificationRequest) -> Result<NotificationRecord> {
+    ensure!(!req.title.trim().is_empty(), "notification title must not be empty");
+    ensure!(!req.body.trim().is_empty(), "notification body must not be empty");
+    config::ensure_private_dir(&config::world_dir())?;
+    let now = now_ms();
+    let rec = NotificationRecord {
+        id: format!("ntf-{now:x}-{}", std::process::id()),
+        title: req.title.trim().to_string(),
+        body: req.body.trim().to_string(),
+        source: req.source.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        widget_id: req.widget_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        target: req.target.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        silent: req.silent,
+        created_at_ms: now,
+    };
+    let path = notifications_path();
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    writeln!(f, "{}", serde_json::to_string(&rec)?)?;
+    Ok(rec)
+}
+
+pub fn list_notifications(since_ms: Option<u64>, limit: usize) -> Result<Vec<NotificationRecord>> {
+    let path = notifications_path();
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let mut items: Vec<NotificationRecord> = raw
+        .lines()
+        .filter_map(|l| serde_json::from_str::<NotificationRecord>(l).ok())
+        .filter(|r| since_ms.map(|s| r.created_at_ms > s).unwrap_or(true))
+        .collect();
+    items.sort_by(|a, b| b.created_at_ms.cmp(&a.created_at_ms));
+    items.truncate(limit.clamp(1, 200));
+    Ok(items)
 }
 
 /// Request body for `POST /widgets/:id/action`.
@@ -256,6 +339,7 @@ pub fn upsert_widget(id: &str, req: UpsertWidgetRequest) -> Result<WidgetSpec> {
         actions: req.actions,
         open_target: req.open_target.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         refresh_secs: req.refresh_secs,
+        notify: req.notify.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         updated_at_ms: now_ms(),
     };
 
@@ -266,6 +350,16 @@ pub fn upsert_widget(id: &str, req: UpsertWidgetRequest) -> Result<WidgetSpec> {
         .with_context(|| format!("write temp widget {}", tmp.display()))?;
     std::fs::rename(&tmp, &path)
         .with_context(|| format!("commit widget {}", path.display()))?;
+    if let Some(msg) = spec.notify.clone() {
+        let _ = push_notification(CreateNotificationRequest {
+            title: spec.title.clone(),
+            body: msg,
+            source: Some("widget".to_string()),
+            widget_id: Some(spec.id.clone()),
+            target: spec.open_target.clone(),
+            silent: false,
+        });
+    }
     Ok(spec)
 }
 
@@ -418,6 +512,7 @@ mod tests {
                 }],
                 open_target: Some("app:triage-deck".into()),
                 refresh_secs: Some(60),
+                notify: Some("Deploy healthy: 4/4 live".into()),
             },
         )
         .unwrap();

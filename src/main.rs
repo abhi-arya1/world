@@ -617,6 +617,23 @@ enum Command {
         cmd: WidgetsCmd,
     },
 
+    /// Send a non-critical notification to paired World mobile apps
+    Notify {
+        /// Notification title
+        title: String,
+        /// Notification body text
+        body: String,
+        /// Optional widget ID this notification relates to
+        #[arg(long)]
+        widget: Option<String>,
+        /// Optional target deep link (e.g. "app:triage-deck" or "display:disp-1")
+        #[arg(long)]
+        target: Option<String>,
+        /// Deliver silently without sound
+        #[arg(long)]
+        silent: bool,
+    },
+
     /// Print a direct pairing URL & QR code to connect World on iOS to this server
     Pair {
         /// Override the server URL encoded in the pairing link (defaults to Tailscale URL or local URL)
@@ -1131,6 +1148,22 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         Command::Config { cmd } => handle_config(cmd, cli.json),
         Command::Displays { cmd } => handle_displays(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
         Command::Widgets { cmd } => handle_widgets(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
+        Command::Notify { title, body, widget, target, silent } => {
+            let rec = crate::widgets::push_notification(crate::widgets::CreateNotificationRequest {
+                title,
+                body,
+                source: Some("cli".into()),
+                widget_id: widget,
+                target,
+                silent,
+            })?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "notification": rec }))?);
+            } else {
+                ui::kv("notify", &format!("{} ({})", ui::bold(&rec.title), ui::dim(&rec.id)));
+            }
+            Ok(())
+        }
         Command::Pair { url, name, no_qr } => {
             handle_pair(url, name, no_qr, cli.server.as_deref(), timeout, autostart, cli.json).await
         }

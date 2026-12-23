@@ -4,7 +4,7 @@ import SwiftUI
 struct OnboardingPairView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.worldPalette) private var p
-    @Binding var showServersSheet: Bool
+    @Binding var showPairSheet: Bool
 
     var body: some View {
         NavigationStack {
@@ -14,7 +14,6 @@ struct OnboardingPairView: View {
                 VStack(spacing: 24) {
                     Spacer()
 
-                    // Real desktop World app icon
                     Image("WorldLogo")
                         .resizable()
                         .interpolation(.high)
@@ -58,7 +57,7 @@ struct OnboardingPairView: View {
                     .worldSurface(p, radius: WorldRadius.frame)
 
                     Button {
-                        showServersSheet = true
+                        showPairSheet = true
                     } label: {
                         Text("Pair a Computer")
                             .frame(maxWidth: .infinity)
@@ -74,19 +73,11 @@ struct OnboardingPairView: View {
     }
 }
 
-struct ServersSheet: View {
+/// 4th bottom tab: Appearance, Color Theme, and Paired Computers management.
+struct SettingsTabView: View {
     @EnvironmentObject private var state: AppState
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var manualName = ""
-    @State private var manualURL = ""
-    @State private var showQRScanner = false
-    @State private var scanError: String?
-
-    private var p: WorldPalette {
-        WorldPalette.themed(dark: colorScheme == .dark, preset: state.themePreset)
-    }
+    @Environment(\.worldPalette) private var p
+    @Binding var showPairSheet: Bool
 
     var body: some View {
         NavigationStack {
@@ -94,55 +85,199 @@ struct ServersSheet: View {
                 p.bgDeep.ignoresSafeArea()
 
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 20) {
-                        if !state.servers.isEmpty {
-                            pairedComputersSection
-                        }
-
-                        pairDirectlySection
+                    VStack(alignment: .leading, spacing: 22) {
                         appearanceSection
                         colorThemeSection
+                        notificationsSection
+                        pairedComputersSection
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 14)
-                    .padding(.bottom, 32)
+                    .padding(.top, 12)
+                    .padding(.bottom, 108)
                 }
             }
-            .navigationTitle("Computers & Theme")
-            .navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Settings")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(p.ink)
-                }
-            }
-            .sheet(isPresented: $showQRScanner) {
-                QRScannerSheet { code in
-                    showQRScanner = false
-                    if let url = URL(string: code), let parsed = WorldServer.parsePairingURL(url) {
-                        state.addOrUpdateServer(name: parsed.name, baseURL: parsed.url)
-                        dismiss()
-                    } else if code.hasPrefix("http://") || code.hasPrefix("https://") {
-                        state.addOrUpdateServer(name: "", baseURL: code)
-                        dismiss()
-                    } else {
-                        scanError = "QR code is not a World pairing link."
+                    Button {
+                        showPairSheet = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(p.ink)
                     }
+                    .accessibilityLabel("Pair Computer")
                 }
             }
         }
-        .preferredColorScheme(state.preferredColorScheme)
-        .environment(\.worldPalette, p)
+    }
+
+    // MARK: - Appearance
+
+    private var appearanceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Appearance")
+                .worldSectionHeader(p)
+                .padding(.horizontal, 4)
+
+            HStack(spacing: 4) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    let active = state.appearance == mode
+                    Button {
+                        state.setAppearance(mode)
+                    } label: {
+                        Text(mode.label)
+                            .font(.system(size: 13, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? p.ink : p.inkSecondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 32)
+                            .background {
+                                if active {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(p.surface)
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(
+                                                    LinearGradient(
+                                                        colors: [p.rimTop, p.rimBottom],
+                                                        startPoint: .top,
+                                                        endPoint: .bottom
+                                                    ),
+                                                    lineWidth: 0.75
+                                                )
+                                        }
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(4)
+            .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.panel, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: WorldRadius.panel, style: .continuous)
+                    .strokeBorder(p.hairline, lineWidth: 0.75)
+            }
+        }
+    }
+
+    // MARK: - Color Theme
+
+    private var colorThemeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Color Theme")
+                    .worldSectionHeader(p)
+                Spacer()
+                Text("Applies to app & widgets")
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.inkTertiary)
+            }
+            .padding(.horizontal, 4)
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(ThemePreset.allCases) { preset in
+                    themeCard(preset)
+                }
+            }
+        }
+    }
+
+    private func themeCard(_ preset: ThemePreset) -> some View {
+        let active = state.themePreset == preset
+        let preview = WorldPalette.themed(dark: p.dark, preset: preset)
+        let dots: [Color] = [preview.accent, preview.live, preview.pending, preview.danger, preview.inkSecondary]
+
+        return Button {
+            state.setThemePreset(preset)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 5) {
+                    ForEach(Array(dots.enumerated()), id: \.offset) { _, color in
+                        Circle()
+                            .fill(color)
+                            .frame(width: 7, height: 7)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(preview.bgDeep, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(preview.hairline, lineWidth: 0.5)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(preset.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                    Text(preset.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.inkTertiary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .worldSurface(
+                p,
+                radius: WorldRadius.card,
+                border: active ? p.accent : nil,
+                borderWidth: active ? 1.5 : 0.75
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Notifications (Non-Critical)
+
+    private var notificationsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Notifications")
+                .worldSectionHeader(p)
+                .padding(.horizontal, 4)
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Widget & Agent Updates")
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                    Text("Standard non-critical alerts from your paired computers")
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.inkSecondary)
+                }
+                Spacer(minLength: 8)
+                Toggle("", isOn: Binding(
+                    get: { state.notificationsEnabled },
+                    set: { state.setNotificationsEnabled($0) }
+                ))
+                .labelsHidden()
+                .tint(p.accent)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .worldSurface(p, radius: WorldRadius.card)
+        }
     }
 
     // MARK: - Paired Computers
 
     private var pairedComputersSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Paired Computers")
-                .worldSectionHeader(p)
-                .padding(.horizontal, 4)
+            HStack {
+                Text("Paired Computers")
+                    .worldSectionHeader(p)
+                Spacer()
+                Button {
+                    showPairSheet = true
+                } label: {
+                    Text("Pair New")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(p.inkSecondary)
+                }
+            }
+            .padding(.horizontal, 4)
 
             VStack(spacing: 0) {
                 ForEach(Array(state.servers.enumerated()), id: \.element.id) { idx, server in
@@ -164,7 +299,6 @@ struct ServersSheet: View {
         return HStack(spacing: 10) {
             Button {
                 state.selectServer(server)
-                dismiss()
             } label: {
                 HStack(spacing: 10) {
                     ServerStatusDot(isOnline: state.serverIsOnline[server.id])
@@ -228,207 +362,134 @@ struct ServersSheet: View {
             await state.refreshServerStatus(server)
         }
     }
+}
 
-    // MARK: - Pair Directly
+/// Focused sheet for pairing a new Mac or Linux computer via QR or direct URL.
+struct PairComputerSheet: View {
+    @EnvironmentObject private var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dismiss) private var dismiss
 
-    private var pairDirectlySection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Pair Directly")
-                .worldSectionHeader(p)
-                .padding(.horizontal, 4)
+    @State private var manualName = ""
+    @State private var manualURL = ""
+    @State private var showQRScanner = false
+    @State private var scanError: String?
 
-            VStack(spacing: 10) {
-                Button {
-                    showQRScanner = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "qrcode.viewfinder")
-                            .font(.system(size: 14, weight: .medium))
-                        Text("Scan QR from `world pair`")
-                        Spacer()
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(p.inkTertiary)
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(WorldQuietButtonStyle(p))
-
-                TextField("Name (e.g. MacBook Pro)", text: $manualName)
-                    .font(.system(size: 14))
-                    .foregroundStyle(p.ink)
-                    .textInputAutocapitalization(.words)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 40)
-                    .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
-                            .strokeBorder(p.hairline, lineWidth: 0.75)
-                    }
-
-                TextField("Server URL (https://world-mac.tail….ts.net)", text: $manualURL)
-                    .font(.system(size: 13.5, design: .monospaced))
-                    .foregroundStyle(p.ink)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 40)
-                    .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous))
-                    .overlay {
-                        RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
-                            .strokeBorder(p.hairline, lineWidth: 0.75)
-                    }
-
-                Button {
-                    let trimmed = manualURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !trimmed.isEmpty else { return }
-                    if let parsedURL = URL(string: trimmed),
-                       let pair = WorldServer.parsePairingURL(parsedURL) {
-                        state.addOrUpdateServer(name: pair.name, baseURL: pair.url)
-                    } else {
-                        state.addOrUpdateServer(name: manualName, baseURL: trimmed)
-                    }
-                    manualName = ""
-                    manualURL = ""
-                    dismiss()
-                } label: {
-                    Text("Add Computer")
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(WorldPrimaryButtonStyle(p))
-                .disabled(manualURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .opacity(manualURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
-
-                if let scanError {
-                    Text(scanError)
-                        .font(.system(size: 12))
-                        .foregroundStyle(p.danger)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-            }
-            .padding(14)
-            .worldSurface(p, radius: WorldRadius.card)
-        }
+    private var p: WorldPalette {
+        WorldPalette.themed(dark: colorScheme == .dark, preset: state.themePreset)
     }
 
-    // MARK: - Appearance (Desktop-matched segmented control)
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                p.bgDeep.ignoresSafeArea()
 
-    private var appearanceSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Appearance")
-                .worldSectionHeader(p)
-                .padding(.horizontal, 4)
-
-            HStack(spacing: 4) {
-                ForEach(AppearanceMode.allCases) { mode in
-                    let active = state.appearance == mode
-                    Button {
-                        state.setAppearance(mode)
-                    } label: {
-                        Text(mode.label)
-                            .font(.system(size: 13, weight: active ? .semibold : .medium))
-                            .foregroundStyle(active ? p.ink : p.inkSecondary)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 32)
-                            .background {
-                                if active {
-                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                        .fill(p.surface)
-                                        .overlay {
-                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                                .strokeBorder(
-                                                    LinearGradient(
-                                                        colors: [p.rimTop, p.rimBottom],
-                                                        startPoint: .top,
-                                                        endPoint: .bottom
-                                                    ),
-                                                    lineWidth: 0.75
-                                                )
-                                        }
-                                }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        Button {
+                            showQRScanner = true
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: "qrcode.viewfinder")
+                                    .font(.system(size: 15, weight: .medium))
+                                Text("Scan QR from `world pair`")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(p.inkTertiary)
                             }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(WorldQuietButtonStyle(p))
+
+                        VStack(spacing: 10) {
+                            TextField("Name (e.g. MacBook Pro)", text: $manualName)
+                                .font(.system(size: 14))
+                                .foregroundStyle(p.ink)
+                                .textInputAutocapitalization(.words)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
+                                        .strokeBorder(p.hairline, lineWidth: 0.75)
+                                }
+
+                            TextField("Server URL (https://world-mac.tail….ts.net)", text: $manualURL)
+                                .font(.system(size: 13.5, design: .monospaced))
+                                .foregroundStyle(p.ink)
+                                .keyboardType(.URL)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 40)
+                                .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
+                                        .strokeBorder(p.hairline, lineWidth: 0.75)
+                                }
+
+                            Button {
+                                let trimmed = manualURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !trimmed.isEmpty else { return }
+                                if let parsedURL = URL(string: trimmed),
+                                   let pair = WorldServer.parsePairingURL(parsedURL) {
+                                    state.addOrUpdateServer(name: pair.name, baseURL: pair.url)
+                                } else {
+                                    state.addOrUpdateServer(name: manualName, baseURL: trimmed)
+                                }
+                                manualName = ""
+                                manualURL = ""
+                                dismiss()
+                            } label: {
+                                Text("Add Computer")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(WorldPrimaryButtonStyle(p))
+                            .disabled(manualURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .opacity(manualURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
+
+                            if let scanError {
+                                Text(scanError)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(p.danger)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        .padding(14)
+                        .worldSurface(p, radius: WorldRadius.card)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 32)
                 }
             }
-            .padding(4)
-            .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.panel, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: WorldRadius.panel, style: .continuous)
-                    .strokeBorder(p.hairline, lineWidth: 0.75)
-            }
-        }
-    }
-
-    // MARK: - Color Theme (Desktop World 6-preset swatch grid)
-
-    private var colorThemeSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Color Theme")
-                    .worldSectionHeader(p)
-                Spacer()
-                Text("Applies to app & widgets")
-                    .font(.system(size: 11))
-                    .foregroundStyle(p.inkTertiary)
-            }
-            .padding(.horizontal, 4)
-
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(ThemePreset.allCases) { preset in
-                    themeCard(preset)
+            .navigationTitle("Pair Computer")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cancel") { dismiss() }
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(p.inkSecondary)
                 }
             }
-        }
-    }
-
-    private func themeCard(_ preset: ThemePreset) -> some View {
-        let active = state.themePreset == preset
-        let preview = WorldPalette.themed(dark: p.dark, preset: preset)
-        let dots: [Color] = [preview.accent, preview.live, preview.pending, preview.danger, preview.inkSecondary]
-
-        return Button {
-            state.setThemePreset(preset)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                // Mini preview swatch bar matching desktop settings_view.rs
-                HStack(spacing: 5) {
-                    ForEach(Array(dots.enumerated()), id: \.offset) { _, color in
-                        Circle()
-                            .fill(color)
-                            .frame(width: 7, height: 7)
+            .sheet(isPresented: $showQRScanner) {
+                QRScannerSheet { code in
+                    showQRScanner = false
+                    if let url = URL(string: code), let parsed = WorldServer.parsePairingURL(url) {
+                        state.addOrUpdateServer(name: parsed.name, baseURL: parsed.url)
+                        dismiss()
+                    } else if code.hasPrefix("http://") || code.hasPrefix("https://") {
+                        state.addOrUpdateServer(name: "", baseURL: code)
+                        dismiss()
+                    } else {
+                        scanError = "QR code is not a World pairing link."
                     }
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(preview.bgDeep, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(preview.hairline, lineWidth: 0.5)
-                }
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(preset.name)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(p.ink)
-                    Text(preset.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundStyle(p.inkTertiary)
-                        .lineLimit(1)
                 }
             }
-            .padding(11)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .worldSurface(
-                p,
-                radius: WorldRadius.card,
-                border: active ? p.accent : nil,
-                borderWidth: active ? 1.5 : 0.75
-            )
         }
-        .buttonStyle(.plain)
+        .preferredColorScheme(state.preferredColorScheme)
+        .environment(\.worldPalette, p)
     }
 }
 

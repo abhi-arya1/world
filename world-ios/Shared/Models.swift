@@ -276,6 +276,28 @@ public struct WidgetsListResponse: Codable {
     public let widgets: [WidgetSpec]
 }
 
+public struct WorldNotification: Identifiable, Codable, Equatable {
+    public let id: String
+    public let title: String
+    public let body: String
+    public let source: String?
+    public let widgetID: String?
+    public let target: String?
+    public let silent: Bool?
+    public let createdAtMs: UInt64
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, body, source, target, silent
+        case widgetID = "widget_id"
+        case createdAtMs = "created_at_ms"
+    }
+}
+
+public struct NotificationsListResponse: Codable {
+    public let ok: Bool
+    public let notifications: [WorldNotification]
+}
+
 public struct WidgetSnapshot: Codable, Equatable {
     public let serverID: String
     public let serverName: String

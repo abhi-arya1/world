@@ -4,7 +4,7 @@ import WebKit
 struct SpacesTabView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.worldPalette) private var p
-    @Binding var showServersSheet: Bool
+    @Binding var showPairSheet: Bool
 
     var body: some View {
         NavigationStack {
@@ -48,8 +48,8 @@ struct SpacesTabView: View {
                             }
                         }
                         .padding(.horizontal, 16)
-                        .padding(.top, 12)
-                        .padding(.bottom, 24)
+                        .padding(.top, 10)
+                        .padding(.bottom, 108)
                     }
                     .refreshable {
                         await state.refreshAll()
@@ -59,7 +59,7 @@ struct SpacesTabView: View {
             .navigationTitle("Spaces")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    ServerPickerToolbarButton(showServersSheet: $showServersSheet)
+                    ServerPickerToolbarMenu(showPairSheet: $showPairSheet)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -79,7 +79,7 @@ struct SpacesTabView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
                     .fill(p.canvas)
-                    .frame(width: 36, height: 36)
+                    .frame(width: 38, height: 38)
                     .overlay {
                         RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
                             .strokeBorder(p.hairline, lineWidth: 0.75)
@@ -124,8 +124,10 @@ struct SpaceWebView: View {
     var body: some View {
         WebViewRepresentable(url: url, reloadToken: reloadToken)
             .background(p.bgDeep)
+            .ignoresSafeArea(edges: .bottom)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .tabBar)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {

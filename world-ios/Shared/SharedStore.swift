@@ -88,4 +88,29 @@ public final class SharedStore {
     public func loadAllSnapshots() -> [WidgetSnapshot] {
         loadServers().compactMap { loadSnapshot(serverID: $0.id) }
     }
+
+    private func seenNotifKey(for serverID: String) -> String {
+        "world.notifications.seen.\(serverID)"
+    }
+
+    public func loadSeenNotificationIDs(serverID: String) -> Set<String> {
+        let arr = defaults.stringArray(forKey: seenNotifKey(for: serverID)) ?? []
+        return Set(arr)
+    }
+
+    public func saveSeenNotificationIDs(_ ids: Set<String>, serverID: String) {
+        let capped = Array(ids.sorted().suffix(200))
+        defaults.set(capped, forKey: seenNotifKey(for: serverID))
+    }
+
+    private let notifEnabledKey = "world.notifications.enabled.v1"
+
+    public func loadNotificationsEnabled() -> Bool {
+        if defaults.object(forKey: notifEnabledKey) == nil { return true }
+        return defaults.bool(forKey: notifEnabledKey)
+    }
+
+    public func saveNotificationsEnabled(_ enabled: Bool) {
+        defaults.set(enabled, forKey: notifEnabledKey)
+    }
 }
