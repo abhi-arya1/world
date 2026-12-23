@@ -1140,9 +1140,135 @@ mod macos_virtual {
         fn objc_autoreleasePoolPop(pool: *mut c_void);
     }
 
+    type CGDisplayConfigRef = *mut c_void;
+    type CGError = i32;
+    const K_CG_ERROR_SUCCESS: CGError = 0;
+    const K_CG_NULL_DIRECT_DISPLAY: CGDirectDisplayID = 0;
+    const K_CG_CONFIGURE_FOR_SESSION: u32 = 1;
+
     #[link(name = "CoreGraphics", kind = "framework")]
     unsafe extern "C" {
+        fn CGMainDisplayID() -> CGDirectDisplayID;
         fn CGDisplayBounds(display: CGDirectDisplayID) -> CGRect;
+        fn CGDisplayMirrorsDisplay(display: CGDirectDisplayID) -> CGDirectDisplayID;
+        fn CGDisplayIsInMirrorSet(display: CGDirectDisplayID) -> u32;
+        fn CGGetOnlineDisplayList(
+            max_displays: u32,
+            online_displays: *mut CGDirectDisplayID,
+            display_count: *mut u32,
+        ) -> CGError;
+        fn CGBeginDisplayConfiguration(config: *mut CGDisplayConfigRef) -> CGError;
+        fn CGConfigureDisplayOrigin(
+            config: CGDisplayConfigRef,
+            display: CGDirectDisplayID,
+            x: i32,
+            y: i32,
+        ) -> CGError;
+        fn CGConfigureDisplayMirrorOfDisplay(
+            config: CGDisplayConfigRef,
+            display: CGDirectDisplayID,
+            master: CGDirectDisplayID,
+        ) -> CGError;
+        fn CGCompleteDisplayConfiguration(config: CGDisplayConfigRef, option: u32) -> CGError;
+        fn CGCancelDisplayConfiguration(config: CGDisplayConfigRef) -> CGError;
+    }
+
+    /// Ensure the newly created virtual display NEVER mirrors the user's physical display
+    /// and NEVER steals main-display status (origin 0,0) from it.
+    ///
+    /// macOS WindowServer sometimes defaults a newly attached `CGVirtualDisplay` into a
+    /// mirror set with the built-in display (which forces the built-in display to match the
+    /// virtual display's resolution/scaling — "zooming in" and hijacking the whole screen),
+    /// or promotes the virtual display to `CGMainDisplayID()`.
+    fn ensure_extended_and_preserve_main(prev_main: CGDirectDisplayID, virt_id: CGDirectDisplayID) {
+        // Give WindowServer a brief moment to settle its initial arrangement, then enforce twice
+        // in case a late CoreGraphics topology pass re-applies a remembered mirror arrangement.
+        for delay_ms in [0u64, 150u64] {
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            unsafe {
+                let cur_main = CGMainDisplayID();
+                let main_mirrors = CGDisplayMirrorsDisplay(prev_main);
+                let virt_in_mirror = CGDisplayIsInMirrorSet(virt_id) != 0;
+                let main_in_mirror = CGDisplayIsInMirrorSet(prev_main) != 0;
+                let virt_bounds = CGDisplayBounds(virt_id);
+                let overlaps_main = prev_main != 0
+                    && prev_main != virt_id
+                    && virt_bounds.origin.x.abs() < 1.0
+                    && virt_bounds.origin.y.abs() < 1.0;
+
+                let needs_fix = (prev_main != 0 && prev_main != virt_id && cur_main == virt_id)
+                    || main_mirrors == virt_id
+                    || virt_in_mirror
+                    || main_in_mirror
+                    || overlaps_main;
+
+                if !needs_fix {
+                    continue;
+                }
+
+                // 1. Dissolve any mirroring involving either the physical main display or the virtual display.
+                if main_mirrors == virt_id || virt_in_mirror || main_in_mirror {
+                    let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
+                    if CGBeginDisplayConfiguration(&mut cfg) == K_CG_ERROR_SUCCESS && !cfg.is_null() {
+                        let mut ok = true;
+                        if main_mirrors == virt_id || main_in_mirror {
+                            if CGConfigureDisplayMirrorOfDisplay(cfg, prev_main, K_CG_NULL_DIRECT_DISPLAY)
+                                != K_CG_ERROR_SUCCESS
+                            {
+                                ok = false;
+                            }
+                        }
+                        if virt_in_mirror {
+                            let _ = CGConfigureDisplayMirrorOfDisplay(cfg, virt_id, K_CG_NULL_DIRECT_DISPLAY);
+                        }
+                        if ok {
+                            let _ = CGCompleteDisplayConfiguration(cfg, K_CG_CONFIGURE_FOR_SESSION);
+                        } else {
+                            let _ = CGCancelDisplayConfiguration(cfg);
+                        }
+                    }
+                }
+
+                // 2. Keep prev_main at (0, 0) and park the virtual display to the far right of all
+                //    existing displays so it acts as an extended space and never touches the main screen.
+                if prev_main != 0 && prev_main != virt_id {
+                    let mut max_right: i32 = 0;
+                    let mut ids = [0u32; 16];
+                    let mut count: u32 = 0;
+                    if CGGetOnlineDisplayList(16, ids.as_mut_ptr(), &mut count) == K_CG_ERROR_SUCCESS {
+                        for &d in &ids[..(count as usize).min(16)] {
+                            if d == virt_id {
+                                continue;
+                            }
+                            let b = CGDisplayBounds(d);
+                            if b.size.width.is_finite() && b.size.width > 0.0 {
+                                let right = (b.origin.x + b.size.width).round() as i32;
+                                if right > max_right {
+                                    max_right = right;
+                                }
+                            }
+                        }
+                    }
+                    if max_right <= 0 {
+                        let mb = CGDisplayBounds(prev_main);
+                        max_right = mb.size.width.round().max(1920.0) as i32;
+                    }
+
+                    let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
+                    if CGBeginDisplayConfiguration(&mut cfg) == K_CG_ERROR_SUCCESS && !cfg.is_null() {
+                        let e1 = CGConfigureDisplayOrigin(cfg, prev_main, 0, 0);
+                        let e2 = CGConfigureDisplayOrigin(cfg, virt_id, max_right, 0);
+                        if e1 == K_CG_ERROR_SUCCESS && e2 == K_CG_ERROR_SUCCESS {
+                            let _ = CGCompleteDisplayConfiguration(cfg, K_CG_CONFIGURE_FOR_SESSION);
+                        } else {
+                            let _ = CGCancelDisplayConfiguration(cfg);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     unsafe extern "C" {
@@ -1245,6 +1371,7 @@ mod macos_virtual {
 
     impl VirtualDisplayHandle {
         pub fn create(name: &str, width: u32, height: u32, serial: u32) -> Result<Self> {
+            let prev_main = unsafe { CGMainDisplayID() };
             let _pool = AutoreleasePool::new();
             let sel_alloc = sel("alloc")?;
             let sel_init = sel("init")?;
@@ -1329,6 +1456,7 @@ mod macos_virtual {
 
             let display_id = unsafe { msg0_u32(display_obj, sel("displayID")?) };
             ensure!(display_id != 0, "CGVirtualDisplay returned displayID 0");
+            ensure_extended_and_preserve_main(prev_main, display_id);
             Ok(Self {
                 display_obj,
                 queue,
