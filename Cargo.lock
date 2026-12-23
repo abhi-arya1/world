@@ -1208,7 +1208,7 @@ dependencies = [
 
 [[package]]
 name = "world"
-version = "0.3.1"
+version = "0.4.0-prerelease"
 dependencies = [
  "anyhow",
  "base64",

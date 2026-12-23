@@ -1,6 +1,6 @@
 [package]
 name = "world-app"
-version = "0.3.1"
+version = "0.4.0-prerelease"
 edition = "2024"
 description = "Native cross-platform World desktop host built on Rune"
 
