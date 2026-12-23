@@ -12,7 +12,9 @@
 
 use crate::platform::{CapturedImage, DesktopDriver, LumaSample, PlatformStatus};
 use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
-use anyhow::{Context, Result, anyhow, bail, ensure};
+#[cfg(target_os = "linux")]
+use anyhow::Context;
+use anyhow::{Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[cfg(target_os = "linux")]
@@ -877,13 +879,10 @@ impl DesktopDriver for DisplayDriver {
         ensure!(!target.is_empty(), "open target cannot be empty");
         let mut g = self.inst.lock().unwrap();
         Self::ensure_agent_control(&g)?;
-        let display_ref = g.info.display_ref.clone();
-        let w = g.info.width;
-        let h = g.info.height;
-
         #[cfg(target_os = "linux")]
         {
-            let _ = &display_ref;
+            let w = g.info.width;
+            let h = g.info.height;
             let (pid, _) = launch_linux_in_display(&mut g, target, w, h)?;
             Self::note_action(&mut g, &format!("open:{target}"));
             Ok(match pid {

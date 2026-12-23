@@ -9,6 +9,7 @@ final class LiveActivityManager: ObservableObject {
     static let shared = LiveActivityManager()
 
     private var pushToStartTask: Task<Void, Never>?
+    private var activityUpdatesTask: Task<Void, Never>?
     private var tokenObservationTasks: [String: Task<Void, Never>] = [:]
     private var latestPushToStartToken: String?
 
@@ -24,14 +25,38 @@ final class LiveActivityManager: ObservableObject {
             Task { await registerPushToStart(token: existing, servers: currentServers) }
         }
 
-        guard pushToStartTask == nil else { return }
-        pushToStartTask = Task { [weak self] in
-            for await tokenData in Activity<WorldActivityAttributes>.pushToStartTokenUpdates {
-                guard !Task.isCancelled, let self else { break }
-                let hex = tokenData.map { String(format: "%02x", $0) }.joined()
-                self.latestPushToStartToken = hex
-                let currentServers = servers()
-                await self.registerPushToStart(token: hex, servers: currentServers)
+        if pushToStartTask == nil {
+            pushToStartTask = Task { [weak self] in
+                for await tokenData in Activity<WorldActivityAttributes>.pushToStartTokenUpdates {
+                    guard !Task.isCancelled, let self else { break }
+                    let hex = tokenData.map { String(format: "%02x", $0) }.joined()
+                    self.latestPushToStartToken = hex
+                    let currentServers = servers()
+                    await self.registerPushToStart(token: hex, servers: currentServers)
+                }
+            }
+        }
+
+        // Also observe remote push-to-start created Live Activities as soon as the app launches
+        // so their per-activity update push tokens are immediately bound to all paired servers.
+        if activityUpdatesTask == nil {
+            activityUpdatesTask = Task { [weak self] in
+                guard let self else { return }
+                for existing in Activity<WorldActivityAttributes>.activities {
+                    self.observePushTokensAcrossServers(
+                        for: existing,
+                        activityID: existing.attributes.activityId,
+                        servers: servers
+                    )
+                }
+                for await activity in Activity<WorldActivityAttributes>.activityUpdates {
+                    guard !Task.isCancelled else { break }
+                    self.observePushTokensAcrossServers(
+                        for: activity,
+                        activityID: activity.attributes.activityId,
+                        servers: servers
+                    )
+                }
             }
         }
     }
@@ -134,6 +159,43 @@ final class LiveActivityManager: ObservableObject {
                     deviceName: deviceName,
                     pushSecret: secret
                 )
+            }
+            await MainActor.run {
+                self?.tokenObservationTasks.removeValue(forKey: activityID)
+            }
+        }
+    }
+
+    private func observePushTokensAcrossServers(
+        for activity: Activity<WorldActivityAttributes>,
+        activityID: String,
+        servers: @escaping () -> [WorldServer]
+    ) {
+        guard tokenObservationTasks[activityID] == nil else { return }
+        tokenObservationTasks[activityID] = Task { [weak self] in
+            for await tokenData in activity.pushTokenUpdates {
+                guard !Task.isCancelled else { break }
+                let hex = tokenData.map { String(format: "%02x", $0) }.joined()
+                let secret = SharedStore.shared.loadOrCreatePushSecret()
+                await WorldAPIClient.registerPushSecretOnRelay(token: hex, pushSecret: secret)
+
+                #if DEBUG
+                let sandbox = true
+                #else
+                let sandbox = false
+                #endif
+                let deviceName = await MainActor.run { UIDevice.current.name }
+                let targets = await MainActor.run { servers() }
+                for server in targets {
+                    let client = WorldAPIClient(baseURL: server.baseURL)
+                    try? await client.registerActivityToken(
+                        activityID: activityID,
+                        token: hex,
+                        sandbox: sandbox,
+                        deviceName: deviceName,
+                        pushSecret: secret
+                    )
+                }
             }
             await MainActor.run {
                 self?.tokenObservationTasks.removeValue(forKey: activityID)
