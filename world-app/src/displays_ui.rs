@@ -1,10 +1,7 @@
-//! Live Displays panel + Floating PiP Takeover Tile for World.app (Rune GPU).
+//! Live Displays view + floating Picture-in-Picture tile for World.app.
 //!
-//! - Renders a live-streaming frame from `/displays/:id/frame.rgba` via `Pixels::from_rgba`.
-//! - 1-click **Take Over** / **Hand Back** button toggles human lock (`/displays/:id/takeover|handback`).
-//! - While in Human Takeover mode, clicking on the live surface maps element-local coordinates
-//!   proportionally to display coordinates and forwards `click` / `right_click` + keyboard input
-//!   directly to `/displays/:id/input` with `human: true`.
+//! - Streams a live view of each virtual display.
+//! - One-click **Take Over** / **Hand Back** pauses agent input while you click or type.
 
 use rune::{
     Color, Cx, El, Key, KeyEvent, Phase, Pixels, SurfaceFit, Tx, col, el, row, text,
@@ -51,7 +48,7 @@ fn key_event_to_display_input(ev: &KeyEvent) -> Option<serde_json::Value> {
     }
 }
 
-/// Floating PiP tile (always-on-top overlay in bottom-right corner) with 1-click Take Over / Hand Back.
+/// Floating picture-in-picture window (bottom-right) with one-click Take Over / Hand Back.
 pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>) -> El {
     let p = Palette::for_settings(&s.settings, cx.system_dark());
     let Some(disp) = &s.display else {
@@ -71,7 +68,7 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
     let mode_label = if human {
         "You have control"
     } else {
-        "Agent active"
+        "Agent in control"
     };
 
     let toggle_id = disp_id.clone();
@@ -92,7 +89,7 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
             if let Some(d) = &mut st.display {
                 d.control = "human".to_string();
             }
-            st.status_line = Some("Human takeover active — click or type".to_string());
+            st.status_line = Some("You have control".to_string());
             std::thread::spawn(move || {
                 daemon::set_display_control(&id, true);
             });
@@ -101,7 +98,7 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
 
     let header = row()
         .w_full()
-        .h(38.0)
+        .h(42.0)
         .px(12.0)
         .gap(8.0)
         .center_y()
@@ -113,7 +110,7 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
                 .gap(1.0)
                 .child(text(disp.name.clone()).font(ty::CONTROL).color(p.ink))
                 .child(
-                    text(format!("{} · {}×{}", mode_label, disp.width, disp.height))
+                    text(mode_label)
                         .font(ty::LABEL)
                         .color(if human { p.pending } else { p.ink_tertiary }),
                 ),
@@ -127,8 +124,8 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
     let mut viewport = el()
         .key("pip-viewport")
         .w_full()
-        .h(220.0)
-        .radius(rad::CARD)
+        .h(216.0)
+        .radius(rad::CONTROL)
         .continuous_corners()
         .fill(p.bg_deep)
         .border(
@@ -136,15 +133,11 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
             if human { p.pending } else { p.hairline },
         )
         .on_drag(move |st: &mut DisplayPipState, drag, _tx| {
-            if drag.phase != Phase::Up || drag.cancelled {
-                return;
-            }
-            if drag.w <= 1.0 || drag.h <= 1.0 {
+            if drag.phase != Phase::Up || drag.cancelled || drag.w <= 1.0 || drag.h <= 1.0 {
                 return;
             }
             let is_human = st.display.as_ref().is_some_and(|d| d.control == "human");
             if !is_human {
-                // Clicking while agent is running automatically takes over so 1 click works!
                 if let Some(d) = &mut st.display {
                     d.control = "human".to_string();
                 }
@@ -156,7 +149,6 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
             let tx = ((drag.x / drag.w).clamp(0.0, 1.0) * disp_w).round() as i32;
             let ty_px = ((drag.y / drag.h).clamp(0.0, 1.0) * disp_h).round() as i32;
             let op = if drag.clicks >= 2 { "double_click" } else { "click" };
-            st.status_line = Some(format!("Click ({tx}, {ty_px})"));
             let id = click_id.clone();
             std::thread::spawn(move || {
                 daemon::send_display_input(
@@ -171,7 +163,7 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
                 return;
             }
             let tx = ((ev.x / 376.0).clamp(0.0, 1.0) * disp_w).round() as i32;
-            let ty_px = ((ev.y / 220.0).clamp(0.0, 1.0) * disp_h).round() as i32;
+            let ty_px = ((ev.y / 216.0).clamp(0.0, 1.0) * disp_h).round() as i32;
             let id = rclick_id.clone();
             std::thread::spawn(move || {
                 daemon::send_display_input(
@@ -205,7 +197,7 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
                 .center()
                 .gap(6.0)
                 .child(ui_icon(&icons::SCREEN, p.ink_tertiary))
-                .child(text("Streaming display…").font(ty::LABEL).color(p.ink_tertiary)),
+                .child(text("Starting display…").font(ty::LABEL).color(p.ink_tertiary)),
         );
     }
 
@@ -219,18 +211,15 @@ pub(crate) fn display_pip_view(s: &DisplayPipState, cx: &mut Cx<DisplayPipState>
     floating_panel(p, "display-pip-card", rad::CARD, body)
 }
 
-/// Main window **Displays** view (sidebar tab) — manage displays, preview live stream,
-/// pop out the floating PiP tile, or take over directly inline.
-pub(crate) fn displays_panel_view(
-    s: &crate::HostState,
-    p: Palette,
-) -> El {
+/// Main window **Displays** view — clean, jargon-free display switcher, live preview,
+/// one-click Take Over / Hand Back, and floating window toggle.
+pub(crate) fn displays_panel_view(s: &crate::HostState, p: Palette) -> El {
     let displays = &s.snap.displays;
 
     let create_btn = primary_button(p, "new-display-btn", "New Display", |s: &mut crate::HostState, _| {
         s.status_note = Some("Creating display…".to_string());
         std::thread::spawn(move || {
-            let _ = daemon::create_display("Agent Display", 1280, 800);
+            let _ = daemon::create_display("Display", 1280, 800);
         });
     });
 
@@ -240,26 +229,26 @@ pub(crate) fn displays_panel_view(
             .w_full()
             .h_full()
             .center()
-            .gap(12.0)
+            .gap(10.0)
             .px(32.0)
             .child(
                 el().size(44.0, 44.0)
                     .radius(12.0)
                     .continuous_corners()
                     .fill(p.surface)
-                    .border(0.5, p.hairline)
+                    .border_gradient(0.5, p.rim_top, p.rim_bottom)
                     .center()
                     .child(ui_icon(&icons::SCREEN, p.ink_secondary)),
             )
-            .child(text("No isolated displays running").font(ty::TITLE).color(p.ink))
+            .child(text("No displays open").font(ty::TITLE).color(p.ink))
             .child(
-                text("Give an agent its own off-screen display so it never touches your real monitor or cursor. Pop out a PiP tile anytime to watch or take over in one click.")
+                text("Give an agent its own screen so it works without moving your cursor. Watch live or take over with a click.")
                     .font(ty::BODY)
                     .color(p.ink_secondary)
                     .wrap()
-                    .max_w(420.0),
+                    .max_w(380.0),
             )
-            .child(el().h(4.0))
+            .child(el().h(6.0))
             .child(create_btn);
     }
 
@@ -270,7 +259,15 @@ pub(crate) fn displays_panel_view(
         .or_else(|| displays.first())
         .cloned();
 
-    let mut list_row = row().w_full().gap(8.0).px(20.0).pt(14.0).pb(10.0).center_y();
+    let mut list_row = row()
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .px(20.0)
+        .pt(14.0)
+        .pb(10.0)
+        .center_y();
+
     for d in displays.iter().take(6) {
         let active = selected.as_ref().is_some_and(|sel| sel.id == d.id);
         let human = d.control == "human";
@@ -296,12 +293,7 @@ pub(crate) fn displays_panel_view(
                         .radius(3.0)
                         .fill(if human { p.pending } else { p.live }),
                 )
-                .child(text(d.name.clone()).font(ty::CONTROL).color(p.ink))
-                .child(
-                    text(d.display_ref.clone())
-                        .font(ty::LABEL)
-                        .color(p.ink_tertiary),
-                ),
+                .child(text(d.name.clone()).font(ty::CONTROL).color(p.ink)),
         );
     }
     list_row = list_row.child(el().grow(1.0)).child(create_btn);
@@ -341,7 +333,7 @@ pub(crate) fn displays_panel_view(
     let pip_btn = quiet_button(
         p,
         "disp-pip-toggle",
-        if s.pip_visible { "Hide PiP" } else { "Float PiP" },
+        if s.pip_visible { "Unfloat" } else { "Float" },
         |s: &mut crate::HostState, _| {
             s.pip_visible = !s.pip_visible;
             if let Some(ov) = &s.pip_overlay {
@@ -374,7 +366,7 @@ pub(crate) fn displays_panel_view(
         .gap(8.0)
         .center_y()
         .child(
-            el().size(8.0, 8.0)
+            el().size(7.0, 7.0)
                 .radius(4.0)
                 .fill(if human { p.pending } else { p.live }),
         )
@@ -383,9 +375,9 @@ pub(crate) fn displays_panel_view(
                 .min_w(0.0)
                 .child(
                     text(if human {
-                        "Human Takeover · agent input paused".to_string()
+                        "You have control · Agent paused".to_string()
                     } else {
-                        format!("Agent Active · {} ({}×{})", disp.backend, disp.width, disp.height)
+                        format!("Agent in control · {}×{}", disp.width, disp.height)
                     })
                     .font(ty::LABEL)
                     .color(if human { p.pending } else { p.ink_secondary }),
@@ -470,7 +462,7 @@ pub(crate) fn displays_panel_view(
                 .center()
                 .gap(8.0)
                 .child(ui_icon(&icons::SCREEN, p.ink_tertiary))
-                .child(text("Waiting for live display frame…").font(ty::LABEL).color(p.ink_tertiary)),
+                .child(text("Starting display…").font(ty::LABEL).color(p.ink_tertiary)),
         );
     }
 
@@ -479,7 +471,7 @@ pub(crate) fn displays_panel_view(
         .w_full()
         .h_full()
         .min_w(0.0)
-        .child(list_row.min_w(0.0))
+        .child(list_row)
         .child(toolbar)
         .child(el().w_full().min_w(0.0).min_h(0.0).grow(1.0).px(20.0).pb(20.0).child(stage))
 }

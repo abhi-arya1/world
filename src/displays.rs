@@ -485,6 +485,15 @@ impl DisplayManager {
                 }
             }
             let msg = g.driver.open(target)?;
+            // Give the launched app a brief beat to present its window, then place it on the display.
+            let mut moved = false;
+            for _ in 0..8 {
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                if crate::platform::move_focused_window_to_rect(ox, oy, rw, rh) {
+                    moved = true;
+                    break;
+                }
+            }
             g.info.last_activity_ms = now_unix_ms();
             g.info.last_action = Some(format!("open:{target}"));
             Ok(serde_json::json!({
@@ -494,6 +503,7 @@ impl DisplayManager {
                 "target": target,
                 "message": msg,
                 "origin": [ox, oy],
+                "placed": moved,
             }))
         }
 

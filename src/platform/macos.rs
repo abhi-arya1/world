@@ -277,6 +277,7 @@ unsafe extern "C" {
     static kAXTrustedCheckOptionPrompt: CFStringRef;
     fn AXUIElementGetTypeID() -> CFTypeID;
     fn AXValueGetTypeID() -> CFTypeID;
+    fn AXValueCreate(the_type: i32, value_ptr: *const c_void) -> CFTypeRef;
     fn AXValueGetValue(value: CFTypeRef, the_type: i32, value_ptr: *mut c_void) -> u8;
     fn AXUIElementCreateSystemWide() -> AXUIElementRef;
     fn AXUIElementCreateApplication(pid: i32) -> AXUIElementRef;
@@ -2385,6 +2386,36 @@ pub(crate) fn move_cursor_global(x: i32, y: i32, instant: bool) -> Result<()> {
 }
 
 /// Scroll at global Quartz coordinates (supports virtual displays).
+/// Move and resize the currently focused macOS window onto the given global rect (e.g. a virtual display).
+pub(crate) fn move_focused_window_to_rect(x: i32, y: i32, w: u32, h: u32) -> bool {
+    let Some(sys) = CfOwned::new(unsafe { AXUIElementCreateSystemWide() }) else {
+        return false;
+    };
+    let Some(app) = ax_copy_attr(sys.as_ptr(), "AXFocusedApplication") else {
+        return false;
+    };
+    let win = ax_copy_attr(app.as_ptr(), "AXFocusedWindow")
+        .or_else(|| ax_copy_attr(app.as_ptr(), "AXMainWindow"));
+    let Some(win) = win else {
+        return false;
+    };
+    let pt = CGPoint { x: f64::from(x), y: f64::from(y) };
+    let sz = CGSize { width: f64::from(w), height: f64::from(h) };
+    let Some(pos_val) = CfOwned::new(unsafe { AXValueCreate(1, ptr::addr_of!(pt).cast()) }) else {
+        return false;
+    };
+    let Some(size_val) = CfOwned::new(unsafe { AXValueCreate(2, ptr::addr_of!(sz).cast()) }) else {
+        return false;
+    };
+    let Ok(pos_attr) = cf_string("AXPosition") else { return false };
+    let Ok(size_attr) = cf_string("AXSize") else { return false };
+    unsafe {
+        let e1 = AXUIElementSetAttributeValue(win.as_ptr(), pos_attr.as_ptr(), pos_val.as_ptr());
+        let e2 = AXUIElementSetAttributeValue(win.as_ptr(), size_attr.as_ptr(), size_val.as_ptr());
+        e1 == K_AX_ERROR_SUCCESS || e2 == K_AX_ERROR_SUCCESS
+    }
+}
+
 pub(crate) fn scroll_global(x: i32, y: i32, dx: i32, dy: i32, modifiers: &[String]) -> Result<()> {
     ensure_ax()?;
     let pt = CGPoint { x: f64::from(x), y: f64::from(y) };
