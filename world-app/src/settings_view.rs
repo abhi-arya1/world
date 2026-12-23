@@ -714,6 +714,7 @@ fn permissions_card(s: &HostState, p: Palette) -> El {
     let sr_ok = s.perms.screen_recording;
 
     let perm_row = |key: &'static str,
+                    allow_key: &'static str,
                     ic: &'static Icon,
                     title: &'static str,
                     desc: &'static str,
@@ -729,7 +730,7 @@ fn permissions_card(s: &HostState, p: Palette) -> El {
                 .child(ui_icon(&icons::CHECK, p.live))
                 .child(text("Allowed").font(ty::CONTROL).color(p.ink_secondary))
         } else {
-            primary_button(p, &format!("{key}-allow"), "Allow", on_allow)
+            primary_button(p, allow_key, "Allow", on_allow)
         };
 
         row()
@@ -772,6 +773,7 @@ fn permissions_card(s: &HostState, p: Palette) -> El {
         .w_full()
         .child(perm_row(
             "settings-perm-ax",
+            "settings-perm-ax-allow",
             &icons::POINTER,
             "Accessibility",
             "Inspect elements and act across your apps.",
@@ -784,6 +786,7 @@ fn permissions_card(s: &HostState, p: Palette) -> El {
         .child(el().w_full().h(1.0).fill(p.hairline))
         .child(perm_row(
             "settings-perm-sr",
+            "settings-perm-sr-allow",
             &icons::SCREEN,
             "Screen Recording",
             "See windows and displays when you ask for help.",
