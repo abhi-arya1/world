@@ -1,6 +1,7 @@
 #!/bin/sh
 # Standalone installer for world (macOS & Linux).
-# On macOS, installs both the `world` CLI and `World.app` into /Applications.
+# Installs the `world` CLI and the native desktop app (World.app on macOS,
+# `world-desktop` + .desktop launcher on Linux), and checks Linux virtual display deps.
 #
 # Usage:
 #   curl -fsSL https://world.abhia.dev/install.sh | sh
@@ -34,17 +35,17 @@ Options:
   --version <tag>   Install a specific GitHub release tag (e.g. v0.4.0). Default: latest
   --bin-dir <dir>   Destination directory for the world binary.
                     Default: first writable PATH dir (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin)
-  --app-dir <dir>   Destination directory for World.app on macOS.
-                    Default: /Applications (falls back to ~/Applications if not writable)
-  --no-app          Skip installing World.app on macOS (CLI only)
-  --source          Build the CLI from source via cargo instead of downloading a release binary
+  --app-dir <dir>   Destination directory for the desktop app.
+                    Default: /Applications (macOS) or --bin-dir (Linux)
+  --no-app          Skip installing the desktop app (CLI only)
+  --source          Build from source via cargo instead of downloading release binaries
   -h, --help        Show this help message
 
 Environment:
   WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.4.0)
   WORLD_BIN_DIR     Same as --bin-dir
   WORLD_APP_DIR     Same as --app-dir
-  WORLD_NO_APP      Set to 1 to skip installing World.app on macOS
+  WORLD_NO_APP      Set to 1 to skip installing the desktop app
 EOF
 }
 
@@ -303,6 +304,16 @@ install_from_source() {
   tar -xzf "$TMP_DIR/source.tar.gz" --strip-components=1 -C "$TMP_DIR/src"
   (cd "$TMP_DIR/src" && cargo build --release --locked 2>/dev/null || cargo build --release)
   install -m 755 "$TMP_DIR/src/target/release/world" "$BIN_DIR/world"
+  if [ "$OS_SLUG" = "linux" ] && [ "$INSTALL_APP" -eq 1 ] && [ -f "$TMP_DIR/src/world-app/Cargo.toml" ]; then
+    echo "Building world-desktop from source via cargo..."
+    if (cd "$TMP_DIR/src" && cargo build --manifest-path world-app/Cargo.toml --release --locked 2>/dev/null || cargo build --manifest-path world-app/Cargo.toml --release); then
+      app_bin_dir="${APP_DIR:-$BIN_DIR}"
+      mkdir -p "$app_bin_dir"
+      install -m 755 "$TMP_DIR/src/world-app/target/release/World" "$app_bin_dir/world-desktop"
+      install_linux_desktop_entry "$app_bin_dir/world-desktop" "$TMP_DIR/src/world-app/assets/AppIcon.png"
+      INSTALLED_APP_PATH="$app_bin_dir/world-desktop"
+    fi
+  fi
 }
 
 pick_default_app_dir() {
@@ -397,16 +408,129 @@ if [ "$INSTALLED" -eq 0 ]; then
   install_from_source "$RESOLVED_TAG"
 fi
 
+install_linux_desktop_entry() {
+  bin_path="$1"
+  icon_src="$2"
+  data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  apps_dir="$data_home/applications"
+  icons_dir="$data_home/icons/hicolor/256x256/apps"
+  if mkdir -p "$apps_dir" "$icons_dir" 2>/dev/null; then
+    if [ -n "$icon_src" ] && [ -f "$icon_src" ]; then
+      cp "$icon_src" "$icons_dir/world.png" 2>/dev/null || true
+    fi
+    cat > "$apps_dir/world.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=World
+Comment=Native computer-use & virtual display control surface
+Exec=$bin_path
+Icon=world
+Terminal=false
+Categories=Utility;Development;
+StartupWMClass=World
+EOF
+    chmod 644 "$apps_dir/world.desktop" 2>/dev/null || true
+  fi
+}
+
+install_linux_app() {
+  tag="$1"
+  if [ "$OS_SLUG" != "linux" ] || [ "$INSTALL_APP" -eq 0 ]; then
+    return 1
+  fi
+  if [ -n "$INSTALLED_APP_PATH" ]; then
+    return 0
+  fi
+
+  dest_dir="${APP_DIR:-$BIN_DIR}"
+  app_tgz="$TMP_DIR/world-desktop.tar.gz"
+  downloaded=0
+
+  if [ -n "$tag" ]; then
+    app_asset="world-desktop-${tag}-linux-${ARCH_SLUG}.tar.gz"
+    app_url="https://github.com/${REPO}/releases/download/${tag}/${app_asset}"
+    echo "Downloading world-desktop ${tag} (linux/${ARCH_SLUG})..."
+    if fetch "$app_url" "$app_tgz" 2>/dev/null; then
+      downloaded=1
+    fi
+  fi
+
+  if [ "$downloaded" -eq 0 ] && [ "$VERSION" = "latest" ]; then
+    latest_app_url="https://github.com/${REPO}/releases/latest/download/world-desktop-linux-${ARCH_SLUG}.tar.gz"
+    if fetch "$latest_app_url" "$app_tgz" 2>/dev/null; then
+      downloaded=1
+    fi
+  fi
+
+  if [ "$downloaded" -eq 0 ]; then
+    if command -v cargo >/dev/null 2>&1; then
+      echo "Prebuilt world-desktop archive not published for this release; skipping desktop app (use --source to build locally)."
+    else
+      echo "Note: world-desktop archive not published for this release; skipping desktop app install."
+    fi
+    return 1
+  fi
+
+  app_extract="$TMP_DIR/linux-app-extract"
+  mkdir -p "$app_extract"
+  tar -xzf "$app_tgz" -C "$app_extract"
+  extracted_bin="$(find "$app_extract" -maxdepth 3 -type f -name "world-desktop" | head -n 1 || true)"
+  if [ -z "$extracted_bin" ] || [ ! -s "$extracted_bin" ]; then
+    echo "Warning: world-desktop binary not found inside downloaded archive." >&2
+    return 1
+  fi
+
+  mkdir -p "$dest_dir"
+  install -m 755 "$extracted_bin" "$dest_dir/world-desktop"
+  extracted_icon="$(find "$app_extract" -maxdepth 3 -type f -name "world.png" | head -n 1 || true)"
+  install_linux_desktop_entry "$dest_dir/world-desktop" "$extracted_icon"
+
+  INSTALLED_APP_PATH="$dest_dir/world-desktop"
+  return 0
+}
+
+check_linux_display_deps() {
+  if [ "$OS_SLUG" != "linux" ]; then
+    return 0
+  fi
+  missing=""
+  command -v Xvfb >/dev/null 2>&1 || missing="$missing xvfb"
+  if ! command -v xfwm4 >/dev/null 2>&1 && ! command -v openbox >/dev/null 2>&1; then
+    missing="$missing xfwm4"
+  fi
+  if ! command -v xclip >/dev/null 2>&1 && ! command -v xsel >/dev/null 2>&1; then
+    missing="$missing xclip"
+  fi
+  if [ -n "$missing" ]; then
+    echo ""
+    echo "Note: Linux virtual displays (`world displays create`) need:$missing"
+    if command -v apt-get >/dev/null 2>&1; then
+      echo "  Install with: sudo apt-get install -y$missing"
+    elif command -v dnf >/dev/null 2>&1; then
+      echo "  Install with: sudo dnf install -y xorg-x11-server-Xvfb xfwm4 xclip"
+    elif command -v pacman >/dev/null 2>&1; then
+      echo "  Install with: sudo pacman -S xorg-server-xvfb xfwm4 xclip"
+    fi
+  fi
+}
+
 if [ "$OS_SLUG" = "darwin" ] && [ "$INSTALL_APP" -eq 1 ]; then
   install_macos_app "$RESOLVED_TAG" || true
+elif [ "$OS_SLUG" = "linux" ] && [ "$INSTALL_APP" -eq 1 ]; then
+  install_linux_app "$RESOLVED_TAG" || true
 fi
 
 INSTALLED_VER="$("$BIN_DIR/world" --version 2>/dev/null || echo "world")"
 echo ""
 echo "Installed ${INSTALLED_VER} -> ${BIN_DIR}/world"
 if [ -n "$INSTALLED_APP_PATH" ]; then
-  echo "Installed World.app -> ${INSTALLED_APP_PATH}"
+  if [ "$OS_SLUG" = "darwin" ]; then
+    echo "Installed World.app -> ${INSTALLED_APP_PATH}"
+  else
+    echo "Installed world-desktop -> ${INSTALLED_APP_PATH}"
+  fi
 fi
+check_linux_display_deps
 
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
@@ -424,7 +548,11 @@ esac
 echo ""
 echo "Next steps:"
 if [ -n "$INSTALLED_APP_PATH" ]; then
-  echo "  Open the desktop app:        open -a World"
+  if [ "$OS_SLUG" = "darwin" ]; then
+    echo "  Open the desktop app:        open -a World"
+  else
+    echo "  Open the desktop app:        world-desktop"
+  fi
 fi
 echo "  On the machine to control:   world server start --tailscale"
 echo "  Auto-start at login:         world server install"

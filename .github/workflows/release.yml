@@ -227,9 +227,55 @@ jobs:
             World-*.zip
             World-*.sha256
 
+  build-desktop-linux:
+    name: Build World desktop linux-${{ matrix.arch_slug }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch_slug: x86_64
+          - runner: ubuntu-24.04-arm
+            arch_slug: arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies (world-app)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: world-app -> target
+          key: release-desktop-linux-${{ matrix.arch_slug }}
+
+      - name: Build & package World desktop app
+        shell: bash
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          ARCH_SLUG="${{ matrix.arch_slug }}"
+          TARBALL="world-desktop-${TAG}-linux-${ARCH_SLUG}.tar.gz"
+          LATEST_TARBALL="world-desktop-linux-${ARCH_SLUG}.tar.gz"
+          chmod +x world-app/bundle-linux.sh
+          ./world-app/bundle-linux.sh \
+            --tag "$TAG" \
+            --arch "$ARCH_SLUG" \
+            --tarball "$TARBALL"
+          cp "$TARBALL" "$LATEST_TARBALL"
+          shasum -a 256 "$TARBALL" "$LATEST_TARBALL" > "world-desktop-${TAG}-linux-${ARCH_SLUG}.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux-${{ matrix.arch_slug }}
+          path: |
+            world-desktop-*.tar.gz
+            world-desktop-*.tar.gz.sha256
+
   publish:
     name: Publish GitHub Release
-    needs: [build-cli-linux, build-cli-macos, build-desktop-macos]
+    needs: [build-cli-linux, build-cli-macos, build-desktop-macos, build-desktop-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
