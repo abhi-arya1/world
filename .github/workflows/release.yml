@@ -27,7 +27,7 @@ jobs:
             target: aarch64-apple-darwin
             os_slug: darwin
             arch_slug: arm64
-          - runner: macos-15-intel
+          - runner: macos-15
             target: x86_64-apple-darwin
             os_slug: darwin
             arch_slug: x86_64
@@ -47,6 +47,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-cli-${{ matrix.target }}
 
       - name: Install musl tools (Linux)
         if: matrix.os_slug == 'linux'
@@ -122,7 +127,7 @@ jobs:
           - runner: macos-15
             target: aarch64-apple-darwin
             arch_slug: arm64
-          - runner: macos-15-intel
+          - runner: macos-15
             target: x86_64-apple-darwin
             arch_slug: x86_64
 
@@ -133,6 +138,12 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+
+      - name: Cache Cargo dependencies (world-app)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: world-app -> target
+          key: release-desktop-${{ matrix.target }}
 
       - name: Build, bundle, sign & notarize World.app
         shell: bash

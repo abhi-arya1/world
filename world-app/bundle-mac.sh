@@ -76,8 +76,8 @@ mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources"
 cp "$BIN" "$OUT_APP/Contents/MacOS/World"
 chmod 755 "$OUT_APP/Contents/MacOS/World"
 
-# Free multi-GB Cargo build artifacts in CI before ditto/hdiutil so macos-15-intel doesn't run out of disk
-if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -d "$APP_DIR/target" ]; then
+# Optional target cleanup for disk-constrained environments (off by default so rust-cache can persist target/)
+if [ "${WORLD_CLEAN_TARGET:-0}" = "1" ] && [ -d "$APP_DIR/target" ]; then
   rm -rf "$APP_DIR/target"
 fi
 
