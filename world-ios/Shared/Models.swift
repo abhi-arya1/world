@@ -284,11 +284,11 @@ public indirect enum WidgetItem: Codable, Equatable, Identifiable {
         case let .text(text, _, _, _, _, _, _): return "text:\(text)"
         case let .columns(cols, children, _): return "cols:\(cols.count):\(children.count)"
         case let .vstack(children, _, _): return "vstack:\(children.count)"
-        case let .card(title, children, _, _, _): return "card:\(title ?? ""):(children.count)"
+        case let .card(title, children, _, _, _): return "card:\(title ?? ""):\(children.count)"
         case .divider: return "divider"
         case let .spacer(minLength): return "spacer:\(minLength ?? 0)"
         case let .pills(items): return "pills:" + items.map(\.label).joined(separator: "|")
-        case let .sparkline(label, values, _, _, _, _, _): return "spark:\(label ?? ""):(values.count)"
+        case let .sparkline(label, values, _, _, _, _, _): return "spark:\(label ?? ""):\(values.count)"
         case let .gauge(label, value, _, _, _, _): return "gauge:\(label):\(value)"
         case let .image(displayID, _, url, caption, _): return "image:\(displayID ?? url ?? caption ?? "")"
         }
@@ -350,8 +350,8 @@ public indirect enum WidgetItem: Codable, Equatable, Identifiable {
             )
         case "columns", "hstack":
             let cols = try c.decodeIfPresent([WidgetColumn].self, forKey: .columns) ?? []
-            let kids = (try c.decodeIfPresent([WidgetItem].self, forKey: .children))
-                ?? (try c.decodeIfPresent([WidgetItem].self, forKey: .items))
+            let kids = try c.decodeIfPresent([WidgetItem].self, forKey: .children)
+                ?? c.decodeIfPresent([WidgetItem].self, forKey: .items)
                 ?? []
             self = .columns(
                 columns: cols,
@@ -359,8 +359,8 @@ public indirect enum WidgetItem: Codable, Equatable, Identifiable {
                 spacing: try c.decodeIfPresent(Int.self, forKey: .spacing)
             )
         case "vstack":
-            let kids = (try c.decodeIfPresent([WidgetItem].self, forKey: .children))
-                ?? (try c.decodeIfPresent([WidgetItem].self, forKey: .items))
+            let kids = try c.decodeIfPresent([WidgetItem].self, forKey: .children)
+                ?? c.decodeIfPresent([WidgetItem].self, forKey: .items)
                 ?? []
             self = .vstack(
                 children: kids,
@@ -368,8 +368,8 @@ public indirect enum WidgetItem: Codable, Equatable, Identifiable {
                 align: try c.decodeIfPresent(String.self, forKey: .align)
             )
         case "card":
-            let kids = (try c.decodeIfPresent([WidgetItem].self, forKey: .children))
-                ?? (try c.decodeIfPresent([WidgetItem].self, forKey: .items))
+            let kids = try c.decodeIfPresent([WidgetItem].self, forKey: .children)
+                ?? c.decodeIfPresent([WidgetItem].self, forKey: .items)
                 ?? []
             self = .card(
                 title: try c.decodeIfPresent(String.self, forKey: .title),
@@ -383,8 +383,8 @@ public indirect enum WidgetItem: Codable, Equatable, Identifiable {
         case "spacer":
             self = .spacer(minLength: try c.decodeIfPresent(Int.self, forKey: .minLength))
         case "pills", "badge", "badges":
-            let list = (try c.decodeIfPresent([WidgetPill].self, forKey: .items))
-                ?? (try c.decodeIfPresent([WidgetPill].self, forKey: .pills))
+            let list = try c.decodeIfPresent([WidgetPill].self, forKey: .items)
+                ?? c.decodeIfPresent([WidgetPill].self, forKey: .pills)
                 ?? []
             self = .pills(items: list)
         case "sparkline":
