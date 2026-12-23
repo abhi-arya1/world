@@ -74,6 +74,12 @@ pub fn bridge_token_path() -> PathBuf {
     state_dir().join("bridge.token")
 }
 
+/// Local Unix domain socket for World.app <-> world server bridge IPC (~/.world/bridge.sock).
+/// Immune to TCP port-forwarding collisions on 127.0.0.1:47832 (e.g. Rex / SSH / VS Code).
+pub fn bridge_socket_path() -> PathBuf {
+    state_dir().join("bridge.sock")
+}
+
 /// Load or create a random 0600 loopback bridge token for the local Chrome extension + HUD.
 pub fn load_or_create_bridge_token() -> Result<String> {
     let path = bridge_token_path();

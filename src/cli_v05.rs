@@ -844,7 +844,7 @@ pub(crate) async fn handle_displays(
             }
             let list = v.get("displays").and_then(|x| x.as_array()).cloned().unwrap_or_default();
             if list.is_empty() {
-                println!("{} no virtual agent displays active — run `world vad create`", ui::dim("·"));
+                println!("{} no virtual agent displays active — run `world displays create`", ui::dim("·"));
                 return Ok(());
             }
             ui::heading("Virtual Agent Displays");

@@ -2258,6 +2258,30 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         .await
         .ok();
 
+    // Local Unix domain socket bridge (~/.world/bridge.sock, 0600) for World.app <-> server IPC.
+    // Immune to TCP port-forwarding collisions on 127.0.0.1:47832 (e.g. Rex / SSH / VS Code).
+    let bridge_sock_path = config::bridge_socket_path();
+    if let Some(parent) = bridge_sock_path.parent() {
+        let _ = config::ensure_private_dir(parent);
+    }
+    if bridge_sock_path.exists() {
+        let _ = std::fs::remove_file(&bridge_sock_path);
+    }
+    let bridge_unix_listener = match UnixListener::bind(&bridge_sock_path) {
+        Ok(l) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&bridge_sock_path, std::fs::Permissions::from_mode(0o600));
+            }
+            Some(l)
+        }
+        Err(e) => {
+            tracing::warn!("failed to bind bridge Unix socket {}: {e}", bridge_sock_path.display());
+            None
+        }
+    };
+
     let login_watcher = if let Some(ref node) = managed_node {
         if node.identity.is_none() {
             let watch_state = state.clone();
@@ -2321,6 +2345,9 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
 
     eprintln!("world server v{} listening:", env!("CARGO_PKG_VERSION"));
     eprintln!("  local:     unix://{}", sock_path.display());
+    if bridge_unix_listener.is_some() {
+        eprintln!("  app-ipc:   unix://{}", bridge_sock_path.display());
+    }
     if bridge_listener.is_some() {
         eprintln!("  bridge:    http://127.0.0.1:{bridge_port} (mods + HUD, token in ~/.world/bridge.token)");
     }
@@ -2371,6 +2398,25 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                     let io = TokioIo::new(stream);
                     let svc = service_fn(move |req| {
                         handle_request(st.clone(), req, "local-bridge".to_string(), TransportKind::LocalBridge)
+                    });
+                    let _ = http1::Builder::new().serve_connection(io, svc).await;
+                });
+            }
+        })
+    });
+
+    let bridge_unix_task = bridge_unix_listener.map(|listener| {
+        let bridge_state = state.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let st = bridge_state.clone();
+                tokio::spawn(async move {
+                    let io = TokioIo::new(stream);
+                    let svc = service_fn(move |req| {
+                        handle_request(st.clone(), req, "local-bridge-unix".to_string(), TransportKind::LocalBridge)
                     });
                     let _ = http1::Builder::new().serve_connection(io, svc).await;
                 });
@@ -2451,6 +2497,9 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
     if let Some(t) = bridge_task {
         t.abort();
     }
+    if let Some(t) = bridge_unix_task {
+        t.abort();
+    }
     if let Some(t) = login_watcher {
         t.abort();
     }
@@ -2472,6 +2521,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         if let Some(p) = serve_sock_to_clean {
             let _ = std::fs::remove_file(p);
         }
+        let _ = std::fs::remove_file(&bridge_sock_path);
         let _ = std::fs::remove_file(&sock_path);
         let _ = std::fs::remove_file(&pid_path);
     }

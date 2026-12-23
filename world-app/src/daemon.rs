@@ -1,5 +1,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -8,6 +10,11 @@ use std::time::Duration;
 use serde::Deserialize;
 
 pub const BRIDGE_PORT: u16 = 47832;
+
+/// Local Unix domain socket path for World.app <-> world server bridge IPC (~/.world/bridge.sock).
+pub fn bridge_socket_path() -> PathBuf {
+    crate::settings::world_home_dir().join("bridge.sock")
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct WorldAppEntry {
@@ -91,7 +98,7 @@ impl DaemonSupervisor {
     }
 
     pub fn start(&self, tailscale: bool) {
-        if http_get("/me").is_some() {
+        if local_server_alive() {
             return;
         }
         self.spawn_child(tailscale);
@@ -101,7 +108,7 @@ impl DaemonSupervisor {
         self.stop();
         // Wait up to 2s for the old bridge socket to release before spawning
         for _ in 0..20 {
-            if http_get("/me").is_none() {
+            if !local_server_alive() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -369,16 +376,15 @@ pub fn send_display_input(id: &str, payload: serde_json::Value) -> bool {
 
 /// Fetches a raw RGBA frame from /displays/:id/frame.rgba for zero-dependency Rune GPU rendering.
 pub fn fetch_display_frame_rgba(id: &str) -> Option<(u32, u32, Vec<u8>)> {
-    let addr: SocketAddr = format!("127.0.0.1:{BRIDGE_PORT}").parse().ok()?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(600)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let req = format!(
-        "GET /displays/{id}/frame.rgba HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\nConnection: close\r\n\r\n"
+        "GET /displays/{id}/frame.rgba HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
     );
-    stream.write_all(req.as_bytes()).ok()?;
-    let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
+    let raw = bridge_exchange(
+        req.as_bytes(),
+        Duration::from_millis(600),
+        Duration::from_secs(3),
+        Duration::from_secs(2),
+    )?;
     let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let headers = String::from_utf8_lossy(&raw[..sep]);
     let status_line = headers.lines().next().unwrap_or("");
@@ -417,20 +423,93 @@ pub fn http_post_json(path: &str, body: &str) -> Option<String> {
     http_request("POST", path, Some(body))
 }
 
-fn http_request(method: &str, path: &str, body: Option<&str>) -> Option<String> {
-    let addr: SocketAddr = format!("127.0.0.1:{BRIDGE_PORT}").parse().ok()?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(800)).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+/// Returns true only if the *local* World server is answering.
+/// When the Unix bridge socket exists (or a local server.pid is absent), we never
+/// let a TCP-forwarded 127.0.0.1:47832 from another host (e.g. Rex/SSH) masquerade as local.
+fn local_server_alive() -> bool {
+    http_get("/me").is_some()
+}
 
-    let payload = body.unwrap_or("");
-    let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
-        payload.len()
-    );
-    stream.write_all(req.as_bytes()).ok()?;
+/// Returns true if a local world server appears to be owned by this machine (pid file points to
+/// a live process) so TCP fallback only activates for legacy pre-bridge.sock local servers,
+/// never for an SSH/Rex port-forward from another host.
+fn has_local_server_pid() -> bool {
+    let pid_path = crate::settings::world_home_dir().join("server.pid");
+    let Ok(raw) = std::fs::read_to_string(&pid_path) else {
+        return false;
+    };
+    let Ok(pid) = raw.trim().parse::<i32>() else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        // kill(pid, 0) returns 0 if process exists (or -1 with EPERM if owned by another user)
+        unsafe { kill(pid, 0) == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Send an HTTP/1.1 request to the local World bridge and return the raw response bytes.
+/// Prefers `~/.world/bridge.sock` (immune to TCP port-forwarding collisions on 127.0.0.1:47832).
+/// Falls back to `127.0.0.1:BRIDGE_PORT` only when `bridge.sock` does not exist AND a local
+/// `server.pid` is alive (backwards compatibility with older local servers).
+fn bridge_exchange(
+    req: &[u8],
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    write_timeout: Duration,
+) -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        let sock = bridge_socket_path();
+        if sock.exists() {
+            let mut stream = UnixStream::connect(&sock).ok()?;
+            let _ = stream.set_read_timeout(Some(read_timeout));
+            let _ = stream.set_write_timeout(Some(write_timeout));
+            stream.write_all(req).ok()?;
+            let mut raw = Vec::new();
+            let _ = stream.read_to_end(&mut raw);
+            return Some(raw);
+        }
+    }
+
+    // Legacy fallback: only talk to 127.0.0.1:BRIDGE_PORT if a local server PID is alive
+    // (prevents Rex/SSH/VS Code forwards on 47832 from hijacking World.app).
+    if !has_local_server_pid() {
+        return None;
+    }
+
+    let addr: SocketAddr = format!("127.0.0.1:{BRIDGE_PORT}").parse().ok()?;
+    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout).ok()?;
+    let _ = stream.set_read_timeout(Some(read_timeout));
+    let _ = stream.set_write_timeout(Some(write_timeout));
+    stream.write_all(req).ok()?;
     let mut raw = Vec::new();
     let _ = stream.read_to_end(&mut raw);
+    Some(raw)
+}
+
+fn http_request(method: &str, path: &str, body: Option<&str>) -> Option<String> {
+    let payload = body.unwrap_or("");
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+        payload.len()
+    );
+    let raw = bridge_exchange(
+        req.as_bytes(),
+        Duration::from_millis(800),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    )?;
     let text = String::from_utf8_lossy(&raw);
     let (_, body_part) = text.split_once("\r\n\r\n")?;
     Some(body_part.to_string())
