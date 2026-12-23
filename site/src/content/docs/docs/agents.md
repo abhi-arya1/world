@@ -27,7 +27,7 @@ Instead of guessing from raw screenshots alone, World gives agents:
 
 ## Remote machines
 
-Pass `-S <host>` (or set `WORLD_SERVER`) to let an agent running on a Linux server or cloud VM control your Mac over [Tailscale](https://tailscale.com):
+Pass `-S <host>` (or set `WORLD_SERVER`) to let an agent running on another machine or cloud VM control any Mac or Linux desktop over [Tailscale](https://tailscale.com):
 
 ```bash
 world -S my-mac status

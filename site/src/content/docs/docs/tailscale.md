@@ -1,6 +1,6 @@
 ---
-title: "Tailscale & Remote Macs"
-description: "Control your Mac from a Linux dev box or cloud agent over your private Tailnet."
+title: "Tailscale & Remote Desktops"
+description: "Control any Mac or Linux desktop from another machine or cloud agent over your private Tailnet."
 ---
 
 World has [Tailscale](https://tailscale.com) built in (via `tsnet`) so you never have to open ports, set up SSH tunnels, or send traffic through a third-party cloud.
@@ -12,8 +12,8 @@ World has [Tailscale](https://tailscale.com) built in (via `tsnet`) so you never
 3. On any other machine in your Tailnet, register it once:
 
 ```bash
-world hosts add my-mac https://world-my-mac.tailXXXX.ts.net
-world -S my-mac status
+world hosts add workbox https://world-workbox.tailXXXX.ts.net
+world -S workbox status
 ```
 
 All traffic stays end-to-end encrypted inside your own Tailnet. No third-party servers ever see your screen or keystrokes.

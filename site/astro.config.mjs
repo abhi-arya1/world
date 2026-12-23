@@ -25,7 +25,7 @@ export default defineConfig({
         { label: 'Isolated Displays', slug: 'docs/displays' },
         { label: 'World app', slug: 'docs/world-app' },
         { label: 'Connect Your AI', slug: 'docs/agents' },
-        { label: 'Tailscale & Remote Macs', slug: 'docs/tailscale' },
+        { label: 'Tailscale & Remote Desktops', slug: 'docs/tailscale' },
         { label: 'Customize ~/.world', slug: 'docs/customization' },
         { label: 'Benchmarks', slug: 'docs/benchmarks' },
         { label: 'CLI Reference', slug: 'docs/cli-reference' },

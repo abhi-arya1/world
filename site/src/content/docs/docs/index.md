@@ -13,7 +13,7 @@ Every agent gets its own private screen. You can watch what it is doing in a liv
 - [Isolated Displays](/docs/displays/) — how private agent screens and 1-click takeover work.
 - [World app](/docs/world-app/) — the native desktop app for watching displays, settings, and quick actions.
 - [Connect Your AI](/docs/agents/) — hook up Claude Code, Codex, Pi, or any MCP client.
-- [Tailscale & Remote Macs](/docs/tailscale/) — let a Linux box or cloud agent use your Mac over your private Tailnet.
+- [Tailscale & Remote Desktops](/docs/tailscale/) — let an agent on another machine or cloud VM use your Mac or Linux desktop over your private Tailnet.
 - [Customize ~/.world](/docs/customization/) — change shortcuts, themes, and custom commands in `~/.world/config.js`.
 - [Benchmarks](/docs/benchmarks/) — 10-task CUA Driver Bench cost, speed, and pass-rate comparison.
 - [CLI Reference](/docs/cli-reference/) — every command and flag.

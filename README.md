@@ -50,7 +50,7 @@ Full docs live at **[world.abhia.dev/docs](https://world.abhia.dev/docs/)** (sou
 - [Isolated Displays](https://world.abhia.dev/docs/displays/)
 - [World app](https://world.abhia.dev/docs/world-app/)
 - [Connect Your AI](https://world.abhia.dev/docs/agents/)
-- [Tailscale & Remote Macs](https://world.abhia.dev/docs/tailscale/)
+- [Tailscale & Remote Desktops](https://world.abhia.dev/docs/tailscale/)
 - [Customize `~/.world`](https://world.abhia.dev/docs/customization/)
 - [Benchmarks](https://world.abhia.dev/docs/benchmarks/)
 - [CLI Reference](https://world.abhia.dev/docs/cli-reference/)
