@@ -59,9 +59,11 @@ jobs:
         run: |
           sed "s/__APPLE_TEAM_ID__/${APPLE_TEAM_ID}/g" world-ios/ExportOptions.plist > "$RUNNER_TEMP/ExportOptions.plist"
 
-      - name: Archive WorldMobile (unsigned; exportArchive signs for App Store)
+      - name: Archive WorldMobile (signed so entitlements are embedded)
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           BUILD_NUM: ${{ inputs.build_number || github.run_number }}
         run: |
           set -euo pipefail
@@ -73,9 +75,10 @@ jobs:
             -archivePath "$RUNNER_TEMP/WorldMobile.xcarchive" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
             CURRENT_PROJECT_VERSION="$BUILD_NUM" \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_${ASC_KEY_ID}.p8" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
 
       - name: Export & Upload to TestFlight
         env:
