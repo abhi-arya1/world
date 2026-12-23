@@ -1,1225 +1,946 @@
 ---
-// Mildly interactive miniature World.app showcase for the landing page.
 ---
-
-<div class="wd-shell" id="world-demo" data-view="displays" data-host="mac" data-takeover="false" data-display="d1">
-  <!-- Window chrome -->
-  <div class="wd-chrome">
-    <div class="wd-dots" aria-hidden="true">
-      <span></span><span></span><span></span>
-    </div>
-    <div class="wd-chrome-title">World — <span id="wd-chrome-host">This Machine</span></div>
-    <div class="wd-chrome-hint">Interactive preview</div>
-  </div>
-
-  <div class="wd-body">
-    <!-- Sidebar -->
-    <aside class="wd-side" aria-label="Demo navigation">
+<div class="wd-shell" id="world-demo" data-theme-preset="default">
+  <div class="wd-app" role="region" aria-label="Interactive World.app preview">
+    <!-- Left Rail (208px) -->
+    <aside class="wd-rail">
       <div class="wd-host-wrap">
         <button class="wd-host-pill" id="wd-host-btn" type="button" aria-expanded="false">
-          <span class="wd-host-dot"></span>
-          <span class="wd-host-name" id="wd-host-label">This Machine</span>
-          <svg class="wd-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="m6 9 6 6 6-6"/>
-          </svg>
+          <span class="wd-dot wd-dot-live"></span>
+          <span class="wd-host-label" id="wd-host-label">This Machine</span>
+          <svg class="wd-chev" id="wd-host-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
         </button>
-        <div class="wd-host-menu hidden" id="wd-host-menu" role="menu">
-          <button type="button" role="menuitem" data-pick-host="mac" class="active">
-            <span class="wd-host-dot"></span>
-            <span>This Machine</span>
-            <span class="wd-host-os">macOS</span>
+        <div class="wd-host-list" id="wd-host-list" hidden>
+          <button class="wd-host-row active" data-host="local" data-name="This Machine" data-title="abhia-mbp" type="button">
+            <span class="wd-dot wd-dot-live"></span>
+            <span class="wd-host-row-name">This Machine</span>
+            <span class="wd-host-badge">Local</span>
           </button>
-          <button type="button" role="menuitem" data-pick-host="linux">
-            <span class="wd-host-dot"></span>
-            <span>world-dev-box</span>
-            <span class="wd-host-os">Linux</span>
+          <button class="wd-host-row" data-host="linux" data-name="world-dev-box" data-title="world-dev-box" type="button">
+            <span class="wd-dot wd-dot-live"></span>
+            <span class="wd-host-row-name">world-dev-box</span>
+            <span class="wd-host-badge">Tailscale</span>
           </button>
         </div>
       </div>
 
+      <button class="wd-cmdk" id="wd-cmdk-btn" type="button" title="Open Command Palette">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5" stroke-linecap="round"/></svg>
+        <span>Jump to…</span>
+        <span class="wd-grow"></span>
+        <kbd class="wd-kbd">⌘ K</kbd>
+      </button>
+
       <nav class="wd-nav">
-        <button class="wd-nav-btn" type="button" data-nav="home">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+        <button class="wd-nav-row" data-view="home" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10.5L12 3.5l8.5 7M5.5 9.5V19a1.5 1.5 0 0 0 1.5 1.5h10a1.5 1.5 0 0 0 1.5-1.5V9.5"/></svg>
           <span>Home</span>
         </button>
-        <button class="wd-nav-btn active" type="button" data-nav="displays">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><line x1="8" x2="16" y1="21" y2="21"/><line x1="12" x2="12" y1="17" y2="21"/></svg>
+
+        <button class="wd-nav-row active" data-view="displays" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M8.5 20h7M12 17v3"/></svg>
           <span>Displays</span>
-          <span class="wd-badge" id="wd-disp-count">2</span>
+          <span class="wd-grow"></span>
+          <span class="wd-nav-count">
+            <span class="wd-dot-sm" id="wd-rail-disp-dot"></span>
+            <span id="wd-rail-disp-count">1</span>
+          </span>
         </button>
-        <button class="wd-nav-btn" type="button" data-nav="spaces">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="7" x="3" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="3" rx="1.5"/><rect width="7" height="7" x="14" y="14" rx="1.5"/><rect width="7" height="7" x="3" y="14" rx="1.5"/></svg>
-          <span>Spaces</span>
-          <span class="wd-badge" id="wd-pending-count">1</span>
+
+        <div class="wd-sec-label">SPACES</div>
+        <button class="wd-nav-row" data-view="space-triage" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13V6.5A2 2 0 0 1 6 4.5h12a2 2 0 0 1 2 2V13M4 13h4.5l1.5 2.5h4L15.5 13H20M4 13v4.5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V13"/></svg>
+          <span>Triage Deck</span>
         </button>
       </nav>
 
-      <div class="wd-side-foot">
-        <button class="wd-nav-btn" type="button" data-nav="settings">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          <span>Settings</span>
-          <span class="wd-kbd">⌘,</span>
-        </button>
+      <div class="wd-grow"></div>
+
+      <button class="wd-nav-row wd-foot-row" data-view="settings" type="button">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        <span>Settings</span>
+        <span class="wd-grow"></span>
+        <kbd class="wd-kbd">⌘ ,</kbd>
+      </button>
+      <div class="wd-inspect-foot">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="6"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>
+        <span>Inspect</span>
+        <span class="wd-grow"></span>
+        <kbd class="wd-kbd">⌥ ⇧ Click</kbd>
       </div>
     </aside>
 
-    <!-- Main pane -->
-    <div class="wd-main">
-      <!-- DISPLAYS VIEW -->
-      <div class="wd-pane" data-pane="displays">
-        <div class="wd-pane-head">
-          <div class="wd-disp-pills">
-            <button type="button" class="wd-pill active" data-pick-disp="d1">
-              <span class="wd-live-dot"></span>
-              <span>chrome-release</span>
-            </button>
-            <button type="button" class="wd-pill" data-pick-disp="d2">
-              <span class="wd-live-dot idle"></span>
-              <span>qa-sandbox</span>
-            </button>
-          </div>
-          <div class="wd-pane-actions">
-            <span class="wd-policy-tag" id="wd-policy-tag">allow: github.com</span>
-            <button type="button" class="wd-takeover-btn" id="wd-takeover-btn">Take Over</button>
-          </div>
+    <!-- Raised Content Panel -->
+    <section class="wd-panel">
+      <header class="wd-topbar">
+        <button class="wd-icon-btn" id="wd-toggle-rail" type="button" title="Toggle Sidebar">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg>
+        </button>
+        <span class="wd-topbar-title" id="wd-topbar-title">Displays</span>
+      </header>
+
+      <!-- VIEW: DISPLAYS (1:1 with displays_ui.rs) -->
+      <div class="wd-view active" data-panel="displays">
+        <div class="wd-disp-chips">
+          <button class="wd-disp-chip active" data-disp="slack" type="button">
+            <span class="wd-dot" id="wd-chip-dot-slack"></span>
+            <span>Slack</span>
+          </button>
+          <span class="wd-grow"></span>
+          <button class="wd-btn-primary" id="wd-new-disp" type="button">New Display</button>
         </div>
 
-        <div class="wd-screen" id="wd-screen" tabindex="0">
-          <!-- Simulated isolated app window inside the virtual display -->
-          <div class="wd-sim-bar">
-            <span class="wd-sim-url" id="wd-sim-url">github.com/abhia/world/releases</span>
-            <span class="wd-sim-state" id="wd-sim-state">Agent in control</span>
-          </div>
-          <div class="wd-sim-content" id="wd-sim-content">
-            <div class="wd-sim-row">
-              <span class="wd-sim-pill ok">v0.5.1</span>
-              <span class="wd-sim-title" id="wd-sim-title">Draft Release · 22 artifacts verified</span>
-            </div>
-            <div class="wd-sim-cards">
-              <button type="button" class="wd-sim-btn" data-sim-click="checksums">
-                <span class="wd-sim-check">✓</span>
-                <span>SHA256SUMS.txt</span>
-              </button>
-              <button type="button" class="wd-sim-btn" data-sim-click="notarize">
-                <span class="wd-sim-check">✓</span>
-                <span>World.app notarized</span>
-              </button>
-              <button type="button" class="wd-sim-btn primary" data-sim-click="publish" id="wd-sim-publish">
-                Publish release
-              </button>
-            </div>
-            <div class="wd-sim-log" id="wd-sim-log">
-              <code>$ world do @e12 --then ax</code>
-              <span id="wd-sim-log-status">19ms · 0 screenshots</span>
-            </div>
-          </div>
+        <div class="wd-disp-toolbar">
+          <span class="wd-dot-lg" id="wd-tb-dot"></span>
+          <span class="wd-tb-status" id="wd-tb-status">Agent in control · 1280×800</span>
+          <button class="wd-btn-quiet" id="wd-takeover-btn" type="button">Take Over</button>
+          <button class="wd-btn-quiet" id="wd-float-btn" type="button">Float</button>
+          <button class="wd-btn-quiet" id="wd-close-btn" type="button">Close</button>
+        </div>
 
-          <!-- Animated agent cursor -->
-          <div class="wd-cursor" id="wd-cursor" aria-hidden="true">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="#3b82f6" stroke="#ffffff" stroke-width="1.8">
-              <path d="M4 3l7.2 17.5 2.5-6.8 6.8-2.5z"/>
-            </svg>
-            <span class="wd-cursor-tag">Claude</span>
-          </div>
-
-          <!-- Takeover banner overlay -->
-          <div class="wd-takeover-bar hidden" id="wd-takeover-bar">
-            <span>You have control — agent input paused (HTTP 423). Click anything inside.</span>
+        <div class="wd-stage-pad">
+          <div class="wd-stage" id="wd-stage" title="Click inside to take over">
+            <!-- 1:1 Slack scene from the real World.app capture -->
+            <div class="wd-slack">
+              <div class="wd-slack-top">
+                <div class="wd-slack-search">Search Engineering</div>
+              </div>
+              <div class="wd-slack-body">
+                <div class="wd-slack-side">
+                  <div class="wd-slack-ws">Engineering <span>▾</span></div>
+                  <div class="wd-slack-grp">Channels</div>
+                  <div class="wd-slack-ch"># general</div>
+                  <div class="wd-slack-ch active"># launch-world</div>
+                  <div class="wd-slack-ch"># design-review</div>
+                  <div class="wd-slack-ch"># deploys</div>
+                  <div class="wd-slack-ch"># support</div>
+                  <div class="wd-slack-grp">Direct messages</div>
+                  <div class="wd-slack-dm"><i class="on"></i>Maya Chen</div>
+                  <div class="wd-slack-dm"><i class="on"></i>Sam Patel</div>
+                  <div class="wd-slack-dm"><i></i>Alex Rivera</div>
+                </div>
+                <div class="wd-slack-main">
+                  <div class="wd-slack-head">
+                    <strong># launch-world</strong>
+                    <span>14 members</span>
+                  </div>
+                  <div class="wd-slack-msgs" id="wd-slack-msgs">
+                    <div class="wd-msg">
+                      <div class="wd-av av-mc">MC</div>
+                      <div>
+                        <div class="wd-msg-meta"><strong>Maya Chen</strong> <span>2:14 PM</span></div>
+                        <p>Did the macOS virtual display build finish? Want to test takeover with the new cursor.</p>
+                      </div>
+                    </div>
+                    <div class="wd-msg">
+                      <div class="wd-av av-sp">SP</div>
+                      <div>
+                        <div class="wd-msg-meta"><strong>Sam Patel</strong> <span>2:15 PM</span></div>
+                        <p>Yep, verified on macOS 26.6. Agent clicks get blocked immediately the second you hit Take Over.</p>
+                      </div>
+                    </div>
+                    <div class="wd-msg">
+                      <div class="wd-av av-ar">AR</div>
+                      <div>
+                        <div class="wd-msg-meta"><strong>Alex Rivera</strong> <span>2:17 PM</span></div>
+                        <p>Docs and landing page are ready too. Can someone post the install command in #general?</p>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="wd-composer">
+                    <div class="wd-composer-text" id="wd-composer-text">Posting the v0.5.1 install script and docs link to #general now — ready to send.</div>
+                    <div class="wd-composer-bar">
+                      <span class="wd-composer-tools">+ &nbsp; Aa &nbsp; @</span>
+                      <button class="wd-slack-send" id="wd-slack-send" type="button">Send</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <!-- Codex-style blue agent cursor -->
+              <svg class="wd-agent-cursor" id="wd-agent-cursor" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M5 3.5l14.5 8.5-6.4 1.8-2.8 6.2L5 3.5z" fill="#3b82f6" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
+              </svg>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- HOME VIEW -->
-      <div class="wd-pane hidden" data-pane="home">
-        <div class="wd-home-head">
-          <div class="wd-home-title" id="wd-home-host">Abhi's MacBook Pro</div>
-          <div class="wd-home-ver">v0.5.1</div>
-        </div>
+      <!-- VIEW: HOME (1:1 with home_view.rs v0.5.1) -->
+      <div class="wd-view" data-panel="home">
+        <div class="wd-home-wrap">
+          <div class="wd-home-col">
+            <div class="wd-home-head">
+              <span class="wd-orbital" aria-hidden="true">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6" opacity="0.28"/><circle cx="12" cy="12" r="4.5" fill="currentColor"/></svg>
+              </span>
+              <h3 id="wd-home-hostname">abhia-mbp</h3>
+            </div>
 
-        <div class="wd-card">
-          <div class="wd-card-row">
-            <span class="wd-status-dot"></span>
-            <div class="wd-card-text">
-              <strong>World Server</strong>
-              <span>Running v0.5.1 on <em id="wd-home-sub">macOS arm64</em></span>
+            <div class="wd-card">
+              <div class="wd-check-row">
+                <span class="wd-dot-lg wd-dot-live"></span>
+                <div class="wd-check-copy">
+                  <div class="wd-row-title">World Server</div>
+                  <div class="wd-row-sub" id="wd-server-sub">Running v0.5.1 on This Machine</div>
+                </div>
+                <span class="wd-running">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--wd-live)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+                  Running
+                </span>
+              </div>
+              <div class="wd-hairline"></div>
+              <div class="wd-check-row">
+                <span class="wd-facepile" aria-hidden="true">
+                  <span class="wd-fp-badge" style="color:#D97757">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M17.3 3.4l-2.1 6.2 5.6-3.4-3.5-2.8zm-1.1 8.5l6.5.9-5.2 3.9-1.3-4.8zm-1.8 4.4l2.7 5.9-4.7-4.5 2-1.4zm-4.1.6l-3.9 5.2.9-6.5 3 1.3zm-3.6-2.4L1.3 15l5.9-2.7-.5 2.2zm.7-4.2L2.1 6.4l6.5.9-1.2 3zm2.9-3L9.8 1.5l3.5 5.4-3 .4z"/></svg>
+                  </span>
+                  <span class="wd-fp-badge wd-fp-overlap">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a4.5 4.5 0 0 1 4 2.5A4.5 4.5 0 0 1 19 12a4.5 4.5 0 0 1-2.5 4 4.5 4.5 0 0 1-4.5 5 4.5 4.5 0 0 1-4-2.5A4.5 4.5 0 0 1 5 12a4.5 4.5 0 0 1 2.5-4A4.5 4.5 0 0 1 12 3z"/></svg>
+                  </span>
+                  <span class="wd-fp-badge wd-fp-overlap">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2L3 7v10l9 5 9-5V7l-9-5zm0 2.3L18.5 8 12 11.7 5.5 8 12 4.3z"/></svg>
+                  </span>
+                </span>
+                <div class="wd-check-copy">
+                  <div class="wd-row-title">Connect an Agent</div>
+                </div>
+                <div class="wd-btn-pair">
+                  <button class="wd-btn-quiet" id="wd-copy-skill" type="button">Copy Skill</button>
+                  <a class="wd-btn-quiet" href="/docs/guides/agents">Docs</a>
+                </div>
+              </div>
+            </div>
+
+            <div class="wd-tiles">
+              <button class="wd-tile" data-jump="displays" type="button">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2.5"/><path d="M8.5 20h7M12 17v3"/></svg>
+                <div class="wd-tile-body">
+                  <span class="wd-row-title">Displays</span>
+                  <span class="wd-row-sub">1 active</span>
+                </div>
+              </button>
+              <button class="wd-tile" data-jump="space-triage" type="button">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M3.5 9.5h17"/></svg>
+                <div class="wd-tile-body">
+                  <span class="wd-row-title">Spaces</span>
+                  <span class="wd-row-sub">1 space</span>
+                </div>
+              </button>
+              <button class="wd-tile" id="wd-inspect-tile" type="button">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="6"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg>
+                <div class="wd-tile-body">
+                  <span class="wd-row-title">Inspect</span>
+                  <span class="wd-row-sub">⌥⇧ Click</span>
+                </div>
+              </button>
             </div>
           </div>
-          <div class="wd-divider"></div>
-          <div class="wd-card-row">
-            <div class="wd-facepile" aria-hidden="true">
-              <span class="wd-fp claude">C</span>
-              <span class="wd-fp codex">O</span>
-              <span class="wd-fp cursor">▲</span>
-            </div>
-            <div class="wd-card-text">
-              <strong>Connect an Agent</strong>
-            </div>
-            <button type="button" class="wd-mini-btn" id="wd-demo-copy-skill">Copy Skill</button>
-          </div>
-        </div>
-
-        <div class="wd-tiles">
-          <button type="button" class="wd-tile" data-nav="displays">
-            <strong>Displays</strong>
-            <span>2 active</span>
-          </button>
-          <button type="button" class="wd-tile" data-nav="spaces">
-            <strong>Spaces</strong>
-            <span>1 pending</span>
-          </button>
-          <button type="button" class="wd-tile" id="wd-inspect-tile">
-            <strong>Inspect</strong>
-            <span id="wd-inspect-sub">⌥⇧ Click</span>
-          </button>
         </div>
       </div>
 
-      <!-- SPACES / APPROVALS VIEW -->
-      <div class="wd-pane hidden" data-pane="spaces">
-        <div class="wd-pane-head">
-          <strong class="wd-pane-title">Spaces &amp; Approvals</strong>
-          <span class="wd-policy-tag">Live Activity synced</span>
-        </div>
-
-        <div class="wd-approval-card" id="wd-approval-card">
-          <div class="wd-approval-top">
-            <span class="wd-approval-badge" id="wd-approval-badge">Pending approval</span>
-            <span class="wd-approval-meta">chrome-release · just now</span>
+      <!-- VIEW: SPACE (Triage Deck) -->
+      <div class="wd-view" data-panel="space-triage">
+        <div class="wd-space-wrap">
+          <div class="wd-space-head">
+            <div>
+              <div class="wd-space-title">Triage Deck</div>
+              <div class="wd-row-sub">Custom Space · live via @world/api</div>
+            </div>
+            <span class="wd-row-sub" id="wd-triage-count">2 open</span>
           </div>
-          <div class="wd-approval-title">Publish v0.5.1 to GitHub Releases?</div>
-          <p class="wd-approval-desc">Agent paused before clicking "Publish release" because <code>--approve-actions</code> is enabled on this display.</p>
-          <div class="wd-approval-actions" id="wd-approval-actions">
-            <button type="button" class="wd-btn-approve" data-decide="approved">Approve</button>
-            <button type="button" class="wd-btn-deny" data-decide="denied">Deny</button>
+          <div class="wd-card">
+            <div class="wd-check-row" id="wd-triage-1">
+              <span class="wd-dot-lg wd-dot-pending"></span>
+              <div class="wd-check-copy">
+                <div class="wd-row-title">Post v0.5.1 release notes to #general</div>
+                <div class="wd-row-sub">Slack · waiting on your approval</div>
+              </div>
+              <div class="wd-btn-pair">
+                <button class="wd-btn-quiet" data-triage="1" data-act="Deny" type="button">Deny</button>
+                <button class="wd-btn-primary" data-triage="1" data-act="Approve" type="button">Approve</button>
+              </div>
+            </div>
+            <div class="wd-hairline"></div>
+            <div class="wd-check-row" id="wd-triage-2">
+              <span class="wd-dot-lg wd-dot-live"></span>
+              <div class="wd-check-copy">
+                <div class="wd-row-title">PR #418 · Egress proxy allowlist</div>
+                <div class="wd-row-sub">GitHub · 115/115 checks green</div>
+              </div>
+              <div class="wd-btn-pair">
+                <button class="wd-btn-quiet" data-triage="2" data-act="Archive" type="button">Archive</button>
+              </div>
+            </div>
           </div>
-        </div>
-
-        <div class="wd-webhook-row">
-          <span class="wd-status-dot"></span>
-          <span>Webhook <code>display.*</code>, <code>approval.*</code> → iPhone &amp; Slack</span>
         </div>
       </div>
 
-      <!-- SETTINGS VIEW -->
-      <div class="wd-pane hidden" data-pane="settings">
-        <div class="wd-pane-head">
-          <strong class="wd-pane-title">Settings</strong>
-          <span class="wd-policy-tag">World v0.5.1</span>
-        </div>
+      <!-- VIEW: SETTINGS (1:1 with settings_view/mod.rs) -->
+      <div class="wd-view" data-panel="settings">
+        <div class="wd-settings-split">
+          <div class="wd-settings-nav">
+            <button class="wd-snav-row" data-ssec="server" type="button">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3.5" y="4.5" width="17" height="6" rx="1.8"/><rect x="3.5" y="13.5" width="17" height="6" rx="1.8"/></svg>
+              <div><div class="wd-snav-t">Server</div><div class="wd-snav-s">Running</div></div>
+            </button>
+            <button class="wd-snav-row active" data-ssec="themes" type="button">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="13" cy="8.5" r="1.2" fill="currentColor"/><circle cx="16" cy="11.5" r="1.2" fill="currentColor"/></svg>
+              <div><div class="wd-snav-t">Themes</div><div class="wd-snav-s" id="wd-theme-sub">Default</div></div>
+            </button>
+            <button class="wd-snav-row" data-ssec="shortcuts" type="button">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="6" width="18" height="12" rx="2.5"/><path d="M7 10h2M11 10h2M15 10h2M8 14h8" stroke-linecap="round"/></svg>
+              <div><div class="wd-snav-t">Shortcuts</div></div>
+            </button>
+          </div>
 
-        <div class="wd-card">
-          <div class="wd-setting-row">
-            <div>
-              <strong>Appearance</strong>
-              <span>Syncs with this site's theme</span>
+          <div class="wd-settings-body">
+            <!-- Themes pane (default, 1:1 with screenshot) -->
+            <div class="wd-spane active" data-spane="themes">
+              <div class="wd-stitle">Appearance</div>
+              <div class="wd-card wd-app-row">
+                <div>
+                  <div class="wd-row-title">Color scheme</div>
+                  <div class="wd-row-sub">Applies to all spaces</div>
+                </div>
+                <div class="wd-seg" id="wd-scheme-seg">
+                  <button class="wd-seg-btn" data-scheme="system" type="button">System</button>
+                  <button class="wd-seg-btn active" data-scheme="dark" type="button">Dark</button>
+                  <button class="wd-seg-btn" data-scheme="light" type="button">Light</button>
+                </div>
+              </div>
+
+              <div class="wd-stitle" style="margin-top:16px">Color Theme</div>
+              <div class="wd-theme-grid">
+                <button class="wd-tcard active" data-preset="default" data-name="Default" type="button">
+                  <div class="wd-tprev" style="background:#111113">
+                    <div class="wd-tprev-r"><span>Aa</span><code style="color:#4b8ef5">~/world</code><i class="wd-tsq"></i></div>
+                    <div class="wd-tprev-r"><b class="b1"></b><b class="b2" style="background:#4b8ef573"></b><span class="wd-dots"><i style="background:#4b8ef5"></i><i style="background:#3ec97a"></i><i style="background:#e5a93c"></i><i style="background:#e05a4f"></i></span></div>
+                  </div>
+                  <div class="wd-row-title">Default</div>
+                  <div class="wd-row-sub">Clean neutral with blue accent</div>
+                </button>
+                <button class="wd-tcard" data-preset="nord" data-name="Nord" type="button">
+                  <div class="wd-tprev" style="background:#0c1118">
+                    <div class="wd-tprev-r"><span>Aa</span><code style="color:#38a3c7">~/world</code><i class="wd-tsq"></i></div>
+                    <div class="wd-tprev-r"><b class="b1"></b><b class="b2" style="background:#38a3c773"></b><span class="wd-dots"><i style="background:#38a3c7"></i><i style="background:#3ec97a"></i><i style="background:#e5a93c"></i><i style="background:#e05a4f"></i></span></div>
+                  </div>
+                  <div class="wd-row-title">Nord</div>
+                  <div class="wd-row-sub">Cool slate &amp; arctic blue</div>
+                </button>
+                <button class="wd-tcard" data-preset="solarized" data-name="Solarized" type="button">
+                  <div class="wd-tprev" style="background:#13110e">
+                    <div class="wd-tprev-r"><span>Aa</span><code style="color:#d99032">~/world</code><i class="wd-tsq"></i></div>
+                    <div class="wd-tprev-r"><b class="b1"></b><b class="b2" style="background:#d9903273"></b><span class="wd-dots"><i style="background:#d99032"></i><i style="background:#3ec97a"></i><i style="background:#e5a93c"></i><i style="background:#e05a4f"></i></span></div>
+                  </div>
+                  <div class="wd-row-title">Solarized</div>
+                  <div class="wd-row-sub">Warm charcoal &amp; soft amber</div>
+                </button>
+                <button class="wd-tcard" data-preset="everforest" data-name="Everforest" type="button">
+                  <div class="wd-tprev" style="background:#0d1310">
+                    <div class="wd-tprev-r"><span>Aa</span><code style="color:#3cb371">~/world</code><i class="wd-tsq"></i></div>
+                    <div class="wd-tprev-r"><b class="b1"></b><b class="b2" style="background:#3cb37173"></b><span class="wd-dots"><i style="background:#3cb371"></i><i style="background:#3ec97a"></i><i style="background:#e5a93c"></i><i style="background:#e05a4f"></i></span></div>
+                  </div>
+                  <div class="wd-row-title">Everforest</div>
+                  <div class="wd-row-sub">Muted forest &amp; sage green</div>
+                </button>
+              </div>
             </div>
-            <div class="wd-seg">
-              <button type="button" data-demo-theme="light">Light</button>
-              <button type="button" data-demo-theme="dark">Dark</button>
+
+            <!-- Server pane -->
+            <div class="wd-spane" data-spane="server">
+              <div class="wd-stitle">Server</div>
+              <div class="wd-card">
+                <div class="wd-check-row">
+                  <span class="wd-dot-lg wd-dot-live"></span>
+                  <div class="wd-check-copy">
+                    <div class="wd-row-title">World Server v0.5.1</div>
+                    <div class="wd-row-sub">127.0.0.1:47831 · Unix socket active</div>
+                  </div>
+                  <span class="wd-row-sub">Running</span>
+                </div>
+                <div class="wd-hairline"></div>
+                <div class="wd-check-row">
+                  <div class="wd-check-copy">
+                    <div class="wd-row-title">Tailscale</div>
+                    <div class="wd-row-sub">world-abhia.tailnet.ts.net</div>
+                  </div>
+                  <span class="wd-row-sub">Connected</span>
+                </div>
+              </div>
             </div>
-          </div>
-          <div class="wd-divider"></div>
-          <div class="wd-setting-row">
-            <div>
-              <strong>Tailscale Remote Access</strong>
-              <span id="wd-ts-sub">world-mbp.tailnet.ts.net</span>
+
+            <!-- Shortcuts pane -->
+            <div class="wd-spane" data-spane="shortcuts">
+              <div class="wd-stitle">Shortcuts</div>
+              <div class="wd-card">
+                <div class="wd-check-row"><div class="wd-check-copy"><div class="wd-row-title">Command Palette</div></div><kbd class="wd-kbd">⌘ K</kbd></div>
+                <div class="wd-hairline"></div>
+                <div class="wd-check-row"><div class="wd-check-copy"><div class="wd-row-title">OS Inspector</div></div><kbd class="wd-kbd">⌥ ⇧ Click</kbd></div>
+                <div class="wd-hairline"></div>
+                <div class="wd-check-row"><div class="wd-check-copy"><div class="wd-row-title">Settings</div></div><kbd class="wd-kbd">⌘ ,</kbd></div>
+              </div>
             </div>
-            <button type="button" class="wd-toggle on" id="wd-ts-toggle" aria-pressed="true">
-              <span></span>
-            </button>
-          </div>
-          <div class="wd-divider"></div>
-          <div class="wd-setting-row">
-            <div>
-              <strong>Desktop Notifications</strong>
-              <span>Notify on approvals &amp; handoffs</span>
-            </div>
-            <button type="button" class="wd-toggle on" id="wd-notif-toggle" aria-pressed="true">
-              <span></span>
-            </button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- Floating Command Palette (⌘K) -->
+    <div class="wd-pal-backdrop" id="wd-pal" hidden>
+      <div class="wd-pal-card">
+        <div class="wd-pal-in">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5" stroke-linecap="round"/></svg>
+          <span>Jump to Space or view…</span>
+          <span class="wd-grow"></span>
+          <kbd class="wd-kbd">esc</kbd>
+        </div>
+        <button class="wd-pal-row" data-jump="displays" type="button"><span>Displays</span><span class="wd-row-sub">1 active</span></button>
+        <button class="wd-pal-row" data-jump="home" type="button"><span>Home</span><span class="wd-row-sub">Quickstart</span></button>
+        <button class="wd-pal-row" data-jump="space-triage" type="button"><span>Triage Deck</span><span class="wd-row-sub">Space</span></button>
+        <button class="wd-pal-row" data-jump="settings" type="button"><span>Settings</span><span class="wd-row-sub">⌘ ,</span></button>
       </div>
     </div>
   </div>
 </div>
 
-<p class="shot-caption" id="shot-caption">
-  Click around: switch hosts, inspect an isolated display, hit <strong>Take Over</strong>, or approve a gated agent action.
-</p>
-
 <style>
   .wd-shell {
-    margin-top: 38px;
+    --wd-deep: #111113;
+    --wd-canvas: #161618;
+    --wd-surface: #1d1d20;
+    --wd-hover: rgba(255,255,255,0.065);
+    --wd-press: rgba(255,255,255,0.105);
+    --wd-rim-top: rgba(255,255,255,0.14);
+    --wd-hairline: rgba(255,255,255,0.075);
+    --wd-hairline-strong: rgba(255,255,255,0.16);
+    --wd-ink: rgba(255,255,255,0.92);
+    --wd-ink2: rgba(255,255,255,0.56);
+    --wd-ink3: rgba(255,255,255,0.36);
+    --wd-accent: #4b8ef5;
+    --wd-primary-bg: rgba(255,255,255,0.93);
+    --wd-primary-ink: #121214;
+    --wd-live: #3ec97a;
+    --wd-pending: #e5a93c;
+  }
+  :global(html[data-theme="light"]) .wd-shell {
+    --wd-deep: #f2f2f4;
+    --wd-canvas: #fafafb;
+    --wd-surface: #ffffff;
+    --wd-hover: rgba(0,0,0,0.05);
+    --wd-press: rgba(0,0,0,0.085);
+    --wd-rim-top: rgba(0,0,0,0.08);
+    --wd-hairline: rgba(0,0,0,0.075);
+    --wd-hairline-strong: rgba(0,0,0,0.15);
+    --wd-ink: rgba(0,0,0,0.88);
+    --wd-ink2: rgba(0,0,0,0.54);
+    --wd-ink3: rgba(0,0,0,0.36);
+    --wd-accent: #2563eb;
+    --wd-primary-bg: #18181b;
+    --wd-primary-ink: rgba(255,255,255,0.96);
+    --wd-live: #16a34a;
+    --wd-pending: #d97706;
+  }
+  .wd-shell[data-theme-preset="nord"] { --wd-deep:#0c1118; --wd-canvas:#101722; --wd-surface:#16202f; --wd-accent:#38a3c7; }
+  .wd-shell[data-theme-preset="solarized"] { --wd-deep:#13110e; --wd-canvas:#191612; --wd-surface:#221e18; --wd-accent:#d99032; }
+  .wd-shell[data-theme-preset="everforest"] { --wd-deep:#0d1310; --wd-canvas:#121a16; --wd-surface:#18231d; --wd-accent:#3cb371; }
+  :global(html[data-theme="light"]) .wd-shell[data-theme-preset="nord"] { --wd-deep:#ecf1f6; --wd-canvas:#f6f9fc; --wd-surface:#ffffff; }
+  :global(html[data-theme="light"]) .wd-shell[data-theme-preset="solarized"] { --wd-deep:#f4f0e8; --wd-canvas:#fbf8f2; --wd-surface:#ffffff; }
+  :global(html[data-theme="light"]) .wd-shell[data-theme-preset="everforest"] { --wd-deep:#edf3ef; --wd-canvas:#f7fbf8; --wd-surface:#ffffff; }
+
+  .wd-app {
+    position: relative;
+    display: grid;
+    grid-template-columns: 208px 1fr;
+    height: 576px;
+    background: var(--wd-deep);
+    color: var(--wd-ink);
     border-radius: 14px;
-    border: 1px solid var(--line);
-    background: var(--surface);
+    border: 1px solid var(--wd-hairline-strong);
+    box-shadow: 0 24px 64px rgba(0,0,0,0.38);
     overflow: hidden;
-    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.08);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
     user-select: none;
   }
+  .wd-app.rail-collapsed { grid-template-columns: 0 1fr; }
+  .wd-app.rail-collapsed .wd-rail { display: none; }
 
-  :root[data-theme='dark'] .wd-shell {
-    box-shadow: 0 16px 44px rgba(0, 0, 0, 0.36);
-  }
-
-  .wd-chrome {
-    height: 36px;
-    padding: 0 14px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid var(--line);
-    background: var(--bg);
-    font-size: 12px;
-    color: var(--muted);
-  }
-
-  .wd-dots {
-    display: inline-flex;
-    gap: 6px;
-  }
-
-  .wd-dots span {
-    width: 10px;
-    height: 10px;
-    border-radius: 50%;
-    background: var(--line);
-  }
-
-  .wd-chrome-title {
-    font-weight: 500;
-    color: var(--ink);
-    font-size: 12px;
-  }
-
-  .wd-chrome-hint {
-    font-size: 11px;
-    color: var(--faint);
-  }
-
-  .wd-body {
-    display: grid;
-    grid-template-columns: 196px minmax(0, 1fr);
-    min-height: 348px;
-  }
-
-  .wd-side {
-    border-right: 1px solid var(--line);
-    padding: 12px 10px;
+  /* Left rail */
+  .wd-rail {
     display: flex;
     flex-direction: column;
-    gap: 10px;
-    background: var(--surface);
+    padding: 14px 10px 10px;
+    background: var(--wd-deep);
   }
-
-  .wd-host-wrap {
-    position: relative;
-  }
-
+  .wd-host-wrap { position: relative; margin-bottom: 8px; }
   .wd-host-pill {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 7px 9px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    background: var(--bg);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-    text-align: left;
+    width: 100%; height: 30px; padding: 0 10px;
+    display: flex; align-items: center; gap: 7px;
+    border-radius: 8px; border: 0.5px solid var(--wd-rim-top);
+    background: var(--wd-surface); color: var(--wd-ink);
+    font-size: 13px; font-weight: 500; cursor: pointer;
   }
-
-  .wd-host-pill:hover {
-    border-color: var(--muted);
+  .wd-host-pill:hover { background: var(--wd-hover); }
+  .wd-host-label { flex: 1; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .wd-chev { color: var(--wd-ink3); transition: transform .15s; }
+  .wd-host-pill[aria-expanded="true"] .wd-chev { transform: rotate(180deg); }
+  .wd-host-list {
+    position: absolute; left: 0; right: 0; top: 34px; z-index: 20;
+    padding: 4px; border-radius: 10px;
+    background: var(--wd-surface); border: 0.5px solid var(--wd-hairline-strong);
+    box-shadow: 0 12px 28px rgba(0,0,0,0.35);
+    display: flex; flex-direction: column; gap: 2px;
   }
-
-  .wd-host-name {
-    flex: 1;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .wd-host-list[hidden] { display: none; }
+  .wd-host-row {
+    width: 100%; height: 28px; padding: 0 8px; border: 0; border-radius: 6px;
+    background: transparent; color: var(--wd-ink2); cursor: pointer;
+    display: flex; align-items: center; gap: 7px; font-size: 12px;
   }
+  .wd-host-row:hover { background: var(--wd-hover); color: var(--wd-ink); }
+  .wd-host-row.active { background: var(--wd-press); color: var(--wd-ink); }
+  .wd-host-row-name { flex: 1; text-align: left; }
+  .wd-host-badge { font-size: 10.5px; color: var(--wd-ink3); }
 
-  .wd-chev {
-    color: var(--muted);
-    flex-shrink: 0;
+  .wd-cmdk {
+    width: 100%; height: 32px; padding: 0 10px; margin-bottom: 14px;
+    display: flex; align-items: center; gap: 7px;
+    border-radius: 8px; border: 0.5px solid var(--wd-rim-top);
+    background: var(--wd-surface); color: var(--wd-ink3);
+    font-size: 12px; cursor: pointer;
   }
+  .wd-cmdk:hover { background: var(--wd-hover); color: var(--wd-ink2); }
 
-  .wd-host-dot,
-  .wd-status-dot,
-  .wd-live-dot {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #22c55e;
-    flex-shrink: 0;
+  .wd-nav { display: flex; flex-direction: column; gap: 2px; }
+  .wd-nav-row {
+    width: 100%; height: 32px; padding: 0 10px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--wd-ink2); cursor: pointer;
+    display: flex; align-items: center; gap: 9px; font-size: 13px; font-weight: 500;
   }
-
-  .wd-live-dot.idle {
-    background: var(--muted);
+  .wd-nav-row:hover { background: var(--wd-hover); color: var(--wd-ink); }
+  .wd-nav-row.active { background: var(--wd-press); color: var(--wd-ink); }
+  .wd-sec-label {
+    padding: 16px 10px 6px; font-size: 10.5px; font-weight: 600;
+    letter-spacing: 0.05em; color: var(--wd-ink3);
   }
-
-  .wd-host-menu {
-    position: absolute;
-    top: calc(100% + 4px);
-    left: 0;
-    right: 0;
-    z-index: 10;
-    padding: 4px;
-    border-radius: 9px;
-    border: 1px solid var(--line);
-    background: var(--bg);
-    box-shadow: 0 10px 24px rgba(0, 0, 0, 0.16);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
+  .wd-nav-count {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 11px; color: var(--wd-ink3);
   }
-
-  .wd-host-menu button {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    padding: 6px 8px;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    text-align: left;
+  .wd-foot-row { margin-bottom: 2px; }
+  .wd-inspect-foot {
+    height: 32px; padding: 0 10px; display: flex; align-items: center; gap: 9px;
+    font-size: 13px; font-weight: 500; color: var(--wd-ink3);
   }
-
-  .wd-host-menu button:hover,
-  .wd-host-menu button.active {
-    background: var(--surface);
-  }
-
-  .wd-host-os {
-    margin-left: auto;
-    font-size: 11px;
-    color: var(--faint);
-  }
-
-  .wd-nav {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-
-  .wd-side-foot {
-    margin-top: auto;
-    padding-top: 8px;
-    border-top: 1px solid var(--line);
-  }
-
-  .wd-nav-btn {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 7px 9px;
-    border: 0;
-    border-radius: 7px;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 500;
-    cursor: pointer;
-    text-align: left;
-    transition: background 100ms ease, color 100ms ease;
-  }
-
-  .wd-nav-btn:hover {
-    color: var(--ink);
-    background: color-mix(in srgb, var(--ink) 5%, transparent);
-  }
-
-  .wd-nav-btn.active {
-    color: var(--ink);
-    background: var(--bg);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-  }
-
-  .wd-badge,
   .wd-kbd {
-    margin-left: auto;
-    font-size: 11px;
-    color: var(--muted);
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: color-mix(in srgb, var(--ink) 7%, transparent);
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif;
+    font-size: 10.5px; font-weight: 500; color: var(--wd-ink2);
+    padding: 2px 5px; border-radius: 5px;
+    background: var(--wd-hover); border: 0.5px solid var(--wd-hairline);
   }
+  .wd-grow { flex: 1; }
+  .wd-dot, .wd-dot-sm, .wd-dot-lg { border-radius: 999px; flex-shrink: 0; background: var(--wd-live); }
+  .wd-dot { width: 6px; height: 6px; }
+  .wd-dot-sm { width: 5px; height: 5px; }
+  .wd-dot-lg { width: 7px; height: 7px; }
+  .wd-dot-pending { background: var(--wd-pending) !important; }
 
-  .wd-main {
-    padding: 16px 18px;
-    background: var(--bg);
-    display: flex;
-    flex-direction: column;
-  }
-
-  .wd-pane {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-    flex: 1;
-  }
-
-  .wd-pane-head {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .wd-pane-title {
-    font-size: 14px;
-    font-weight: 600;
-  }
-
-  .wd-disp-pills {
-    display: inline-flex;
-    gap: 4px;
-  }
-
-  .wd-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 10px;
-    border-radius: 7px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--muted);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .wd-pill.active {
-    color: var(--ink);
-    border-color: color-mix(in srgb, var(--ink) 25%, transparent);
-  }
-
-  .wd-pane-actions {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-  }
-
-  .wd-policy-tag {
-    font-size: 11px;
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: var(--muted);
-    padding: 3px 8px;
-    border-radius: 6px;
-    background: var(--surface);
-    border: 1px solid var(--line);
-  }
-
-  .wd-takeover-btn {
-    padding: 5px 11px;
-    border-radius: 7px;
-    border: 1px solid transparent;
-    background: var(--btn-bg);
-    color: var(--btn-ink);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    transition: opacity 120ms ease;
-  }
-
-  .wd-takeover-btn:hover {
-    opacity: 0.88;
-  }
-
-  .wd-shell[data-takeover='true'] .wd-takeover-btn {
-    background: #ef4444;
-    color: #ffffff;
-  }
-
-  .wd-screen {
-    position: relative;
-    flex: 1;
-    min-height: 252px;
+  /* Raised Panel */
+  .wd-panel {
+    margin: 6px 6px 6px 0;
+    background: var(--wd-canvas);
     border-radius: 10px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    outline: none;
+    border: 0.5px solid var(--wd-rim-top);
+    display: flex; flex-direction: column; min-width: 0; overflow: hidden;
   }
-
-  .wd-shell[data-takeover='true'] .wd-screen {
-    border-color: #3b82f6;
-    box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.22);
-    cursor: crosshair;
+  .wd-app.rail-collapsed .wd-panel { margin-left: 6px; }
+  .wd-topbar {
+    height: 44px; padding: 0 12px; flex-shrink: 0;
+    display: flex; align-items: center; gap: 8px;
+    border-bottom: 0.5px solid var(--wd-hairline);
   }
-
-  .wd-sim-bar {
-    height: 32px;
-    padding: 0 12px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    border-bottom: 1px solid var(--line);
-    background: var(--bg);
-    font-size: 11.5px;
+  .wd-icon-btn {
+    width: 28px; height: 28px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--wd-ink2); cursor: pointer;
+    display: grid; place-items: center;
   }
+  .wd-icon-btn:hover { background: var(--wd-hover); color: var(--wd-ink); }
+  .wd-topbar-title { font-size: 13.5px; font-weight: 560; color: var(--wd-ink); }
 
-  .wd-sim-url {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: var(--muted);
+  .wd-view { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  .wd-view.active { display: flex; }
+
+  /* Buttons (1:1 with design.rs primary_button & quiet_button) */
+  .wd-btn-primary, .wd-btn-quiet {
+    height: 28px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; font-weight: 520;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    cursor: pointer; text-decoration: none; white-space: nowrap;
   }
-
-  .wd-sim-state {
-    font-size: 11px;
-    font-weight: 500;
-    color: var(--accent);
+  .wd-btn-primary {
+    background: var(--wd-primary-bg); color: var(--wd-primary-ink); border: 0;
   }
-
-  .wd-shell[data-takeover='true'] .wd-sim-state {
-    color: #ef4444;
+  .wd-btn-primary:hover { opacity: 0.92; }
+  .wd-btn-quiet {
+    background: var(--wd-surface); color: var(--wd-ink);
+    border: 0.5px solid var(--wd-rim-top);
   }
+  .wd-btn-quiet:hover { background: var(--wd-hover); }
 
-  .wd-sim-content {
-    padding: 16px;
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    flex: 1;
+  /* Displays view */
+  .wd-disp-chips {
+    display: flex; align-items: center; gap: 8px; padding: 12px 18px 8px;
   }
-
-  .wd-sim-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
+  .wd-disp-chip {
+    height: 28px; padding: 0 10px; border-radius: 8px;
+    display: inline-flex; align-items: center; gap: 7px;
+    background: var(--wd-surface); color: var(--wd-ink);
+    border: 0.5px solid var(--wd-hairline); font-size: 12.5px; font-weight: 500; cursor: pointer;
   }
-
-  .wd-sim-pill {
-    font-size: 11px;
-    font-weight: 600;
-    padding: 2px 7px;
-    border-radius: 999px;
-    background: rgba(34, 197, 94, 0.14);
-    color: #16a34a;
+  .wd-disp-chip.active { background: var(--wd-press); border-color: var(--wd-hairline-strong); }
+  .wd-disp-toolbar {
+    display: flex; align-items: center; gap: 8px; padding: 0 18px 10px;
   }
+  .wd-tb-status { flex: 1; font-size: 12px; color: var(--wd-ink2); }
+  .wd-tb-status.human { color: var(--wd-pending); }
 
-  :root[data-theme='dark'] .wd-sim-pill {
-    color: #4ade80;
-  }
-
-  .wd-sim-title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .wd-sim-cards {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-  }
-
-  .wd-sim-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 7px 11px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    background: var(--bg);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 500;
+  .wd-stage-pad { flex: 1; min-height: 0; padding: 0 18px 18px; display: flex; }
+  .wd-stage {
+    position: relative; flex: 1; min-height: 0;
+    border-radius: 12px; overflow: hidden;
+    background: #141418;
+    border: 0.5px solid var(--wd-hairline);
     cursor: pointer;
-    transition: border-color 120ms ease, transform 80ms ease;
   }
+  .wd-stage.human { border: 1.5px solid var(--wd-pending); cursor: default; }
 
-  .wd-sim-btn:hover {
-    border-color: var(--accent);
+  /* 1:1 Slack scene inside display */
+  .wd-slack { display: flex; flex-direction: column; height: 100%; color: #e5e7eb; font-size: 11.5px; }
+  .wd-slack-top {
+    height: 30px; background: #19171d; border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; justify-content: center;
   }
-
-  .wd-sim-btn:active {
-    transform: scale(0.98);
+  .wd-slack-search {
+    width: 44%; height: 18px; border-radius: 4px; background: rgba(255,255,255,0.09);
+    color: rgba(255,255,255,0.45); font-size: 10px; display: flex; align-items: center; padding: 0 8px;
   }
-
-  .wd-sim-btn.primary {
-    background: var(--accent);
-    border-color: transparent;
-    color: #ffffff;
+  .wd-slack-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 142px 1fr; }
+  .wd-slack-side {
+    background: #19171d; border-right: 1px solid rgba(255,255,255,0.06);
+    padding: 10px 8px; display: flex; flex-direction: column; gap: 3px;
   }
-
-  .wd-sim-check {
-    color: #22c55e;
-    font-weight: 700;
+  .wd-slack-ws { font-weight: 600; font-size: 12px; padding: 2px 6px 8px; color: #f3f4f6; }
+  .wd-slack-ws span { opacity: .5; font-size: 10px; }
+  .wd-slack-grp { font-size: 10px; color: rgba(255,255,255,0.4); padding: 6px 6px 2px; }
+  .wd-slack-ch, .wd-slack-dm {
+    padding: 3px 8px; border-radius: 5px; font-size: 11px; color: rgba(255,255,255,0.68);
+    display: flex; align-items: center; gap: 6px;
   }
+  .wd-slack-ch.active { background: #1164a3; color: #fff; font-weight: 500; }
+  .wd-slack-dm i { width: 6px; height: 6px; border-radius: 999px; background: rgba(255,255,255,0.28); display: inline-block; }
+  .wd-slack-dm i.on { background: #2bac76; }
 
-  .wd-sim-log {
-    margin-top: auto;
-    padding: 8px 10px;
-    border-radius: 8px;
-    border: 1px solid var(--line);
-    background: var(--bg);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: 11.5px;
-    color: var(--muted);
+  .wd-slack-main { background: #1a1d21; display: flex; flex-direction: column; min-height: 0; }
+  .wd-slack-head {
+    padding: 9px 14px; border-bottom: 1px solid rgba(255,255,255,0.06);
+    display: flex; align-items: center; justify-content: space-between;
   }
-
-  .wd-sim-log code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    color: var(--ink);
+  .wd-slack-head strong { font-size: 12.5px; color: #f8fafc; }
+  .wd-slack-head span { font-size: 10.5px; color: rgba(255,255,255,0.4); }
+  .wd-slack-msgs { flex: 1; padding: 10px 14px; display: flex; flex-direction: column; gap: 11px; overflow: hidden; }
+  .wd-msg { display: flex; gap: 9px; align-items: flex-start; }
+  .wd-av {
+    width: 24px; height: 24px; border-radius: 5px; flex-shrink: 0;
+    display: grid; place-items: center; font-size: 9.5px; font-weight: 700; color: #fff;
   }
+  .av-mc { background: #2b7de9; } .av-sp { background: #2ea043; } .av-ar { background: #e66a1f; } .av-you { background: #6366f1; }
+  .wd-msg-meta { display: flex; align-items: baseline; gap: 6px; margin-bottom: 2px; }
+  .wd-msg-meta strong { font-size: 11.5px; color: #f1f5f9; }
+  .wd-msg-meta span { font-size: 9.5px; color: rgba(255,255,255,0.38); }
+  .wd-msg p { margin: 0; font-size: 11px; line-height: 1.4; color: rgba(255,255,255,0.78); }
 
-  .wd-cursor {
-    position: absolute;
-    left: 56%;
-    top: 46%;
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    pointer-events: none;
-    transition: left 650ms cubic-bezier(0.22, 1, 0.36, 1), top 650ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
+  .wd-composer {
+    margin: 0 12px 12px; padding: 8px 10px; border-radius: 7px;
+    background: #222529; border: 1px solid rgba(255,255,255,0.1);
   }
-
-  .wd-shell[data-takeover='true'] .wd-cursor {
-    opacity: 0.25;
+  .wd-composer-text { font-size: 11px; color: rgba(255,255,255,0.78); margin-bottom: 8px; }
+  .wd-composer-bar { display: flex; align-items: center; justify-content: space-between; }
+  .wd-composer-tools { font-size: 10.5px; color: rgba(255,255,255,0.4); }
+  .wd-slack-send {
+    height: 22px; padding: 0 10px; border-radius: 4px; border: 0;
+    background: #007a5a; color: #fff; font-size: 11px; font-weight: 600; cursor: pointer;
   }
+  .wd-slack-send:hover { background: #148567; }
 
-  .wd-cursor-tag {
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 1px 6px;
-    border-radius: 999px;
-    background: #3b82f6;
-    color: #ffffff;
-    box-shadow: 0 2px 8px rgba(59, 130, 246, 0.35);
+  .wd-agent-cursor {
+    position: absolute; right: 24px; bottom: 14px;
+    pointer-events: none; transition: transform .7s ease, opacity .2s ease;
+    filter: drop-shadow(0 2px 6px rgba(0,0,0,0.45));
   }
+  .wd-stage.human .wd-agent-cursor { opacity: 0.15; }
 
-  .wd-takeover-bar {
-    padding: 6px 12px;
-    background: rgba(59, 130, 246, 0.12);
-    border-top: 1px solid rgba(59, 130, 246, 0.25);
-    color: var(--ink);
-    font-size: 11.5px;
-  }
-
-  /* Home view */
-  .wd-home-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-  }
-
-  .wd-home-title {
-    font-size: 15px;
-    font-weight: 600;
-  }
-
-  .wd-home-ver {
-    font-size: 11.5px;
-    color: var(--faint);
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  }
-
+  /* Home view (1:1 with home_view.rs) */
+  .wd-home-wrap { flex: 1; display: grid; place-items: center; padding: 24px; }
+  .wd-home-col { width: 100%; max-width: 520px; display: flex; flex-direction: column; gap: 14px; }
+  .wd-home-head { display: flex; align-items: center; gap: 12px; }
+  .wd-home-head h3 { margin: 0; font-size: 21px; font-weight: 560; letter-spacing: -0.02em; }
+  .wd-orbital { display: grid; place-items: center; color: var(--wd-ink); }
   .wd-card {
-    border-radius: 10px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    padding: 4px 14px;
+    background: var(--wd-surface); border-radius: 12px;
+    border: 0.5px solid var(--wd-rim-top); overflow: hidden;
   }
-
-  .wd-card-row,
-  .wd-setting-row {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 11px 0;
+  .wd-check-row {
+    display: flex; align-items: center; gap: 12px; padding: 12px 16px;
   }
-
-  .wd-setting-row {
-    justify-content: space-between;
+  .wd-check-copy { flex: 1; min-width: 0; }
+  .wd-row-title { font-size: 13px; font-weight: 520; color: var(--wd-ink); }
+  .wd-row-sub { font-size: 11.5px; color: var(--wd-ink3); }
+  .wd-running { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--wd-ink2); }
+  .wd-hairline { height: 0.5px; background: var(--wd-hairline); }
+  .wd-facepile { display: inline-flex; align-items: center; }
+  .wd-fp-badge {
+    width: 22px; height: 22px; border-radius: 999px;
+    background: var(--wd-canvas); border: 1.5px solid var(--wd-surface);
+    display: grid; place-items: center; color: var(--wd-ink);
   }
-
-  .wd-card-text,
-  .wd-setting-row > div:first-child {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-
-  .wd-card-text strong,
-  .wd-setting-row strong {
-    font-size: 13px;
-    font-weight: 600;
-  }
-
-  .wd-card-text span,
-  .wd-setting-row span {
-    font-size: 12px;
-    color: var(--muted);
-  }
-
-  .wd-card-text em {
-    font-style: normal;
-  }
-
-  .wd-divider {
-    height: 1px;
-    background: var(--line);
-  }
-
-  .wd-facepile {
-    display: inline-flex;
-    align-items: center;
-  }
-
-  .wd-fp {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-size: 10.5px;
-    font-weight: 700;
-    border: 1.5px solid var(--surface);
-  }
-
-  .wd-fp + .wd-fp {
-    margin-left: -6px;
-  }
-
-  .wd-fp.claude {
-    background: #d97757;
-    color: #fff;
-  }
-
-  .wd-fp.codex {
-    background: var(--ink);
-    color: var(--bg);
-  }
-
-  .wd-fp.cursor {
-    background: var(--bg);
-    color: var(--ink);
-    border-color: var(--line);
-  }
-
-  .wd-mini-btn {
-    margin-left: auto;
-    padding: 5px 10px;
-    border-radius: 7px;
-    border: 1px solid var(--line);
-    background: var(--bg);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-
-  .wd-tiles {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 10px;
-  }
-
+  .wd-fp-overlap { margin-left: -6px; }
+  .wd-btn-pair { display: flex; gap: 6px; }
+  .wd-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
   .wd-tile {
-    padding: 12px;
-    border-radius: 10px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--ink);
-    font: inherit;
-    text-align: left;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    cursor: pointer;
-    transition: border-color 120ms ease;
+    padding: 14px; border-radius: 12px; text-align: left;
+    background: var(--wd-surface); border: 0.5px solid var(--wd-rim-top);
+    color: var(--wd-ink2); cursor: pointer;
+    display: flex; flex-direction: column; gap: 10px;
   }
+  .wd-tile:hover { background: var(--wd-hover); }
+  .wd-tile-body { display: flex; flex-direction: column; gap: 2px; }
 
-  .wd-tile:hover {
-    border-color: var(--muted);
+  /* Space view */
+  .wd-space-wrap { padding: 20px 24px; display: flex; flex-direction: column; gap: 14px; max-width: 580px; }
+  .wd-space-head { display: flex; align-items: flex-end; justify-content: space-between; }
+  .wd-space-title { font-size: 16px; font-weight: 560; color: var(--wd-ink); }
+
+  /* Settings view (1:1 with settings_view/mod.rs) */
+  .wd-settings-split { flex: 1; min-height: 0; display: grid; grid-template-columns: 168px 1fr; }
+  .wd-settings-nav {
+    padding: 14px 10px; border-right: 0.5px solid var(--wd-hairline);
+    display: flex; flex-direction: column; gap: 4px;
   }
-
-  .wd-tile strong {
-    font-size: 13px;
-    font-weight: 600;
+  .wd-snav-row {
+    width: 100%; padding: 8px 10px; border: 0; border-radius: 8px; text-align: left;
+    background: transparent; color: var(--wd-ink2); cursor: pointer;
+    display: flex; align-items: center; gap: 9px;
   }
-
-  .wd-tile span {
-    font-size: 12px;
-    color: var(--muted);
+  .wd-snav-row:hover { background: var(--wd-hover); color: var(--wd-ink); }
+  .wd-snav-row.active { background: var(--wd-press); color: var(--wd-ink); }
+  .wd-snav-t { font-size: 13px; font-weight: 520; }
+  .wd-snav-s { font-size: 11px; color: var(--wd-ink3); }
+  .wd-settings-body { padding: 18px 20px; overflow-y: auto; }
+  .wd-spane { display: none; }
+  .wd-spane.active { display: block; }
+  .wd-stitle { font-size: 15px; font-weight: 560; margin-bottom: 10px; color: var(--wd-ink); }
+  .wd-app-row {
+    padding: 11px 14px; display: flex; align-items: center; justify-content: space-between; gap: 12px;
   }
-
-  /* Spaces / Approvals */
-  .wd-approval-card {
-    border-radius: 10px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    padding: 14px;
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-  }
-
-  .wd-approval-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    font-size: 11.5px;
-  }
-
-  .wd-approval-badge {
-    font-weight: 600;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: rgba(245, 158, 11, 0.14);
-    color: #d97706;
-  }
-
-  :root[data-theme='dark'] .wd-approval-badge {
-    color: #fbbf24;
-  }
-
-  .wd-approval-badge.approved {
-    background: rgba(34, 197, 94, 0.15);
-    color: #16a34a;
-  }
-
-  .wd-approval-badge.denied {
-    background: rgba(239, 68, 68, 0.15);
-    color: #dc2626;
-  }
-
-  .wd-approval-meta {
-    color: var(--faint);
-  }
-
-  .wd-approval-title {
-    font-size: 13.5px;
-    font-weight: 600;
-  }
-
-  .wd-approval-desc {
-    font-size: 12.5px;
-    color: var(--muted);
-    line-height: 1.5;
-  }
-
-  .wd-approval-desc code,
-  .wd-webhook-row code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-    font-size: 11.5px;
-    color: var(--ink);
-  }
-
-  .wd-approval-actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 2px;
-  }
-
-  .wd-btn-approve,
-  .wd-btn-deny {
-    padding: 6px 12px;
-    border-radius: 7px;
-    font: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    border: 1px solid var(--line);
-  }
-
-  .wd-btn-approve {
-    background: var(--btn-bg);
-    color: var(--btn-ink);
-    border-color: transparent;
-  }
-
-  .wd-btn-deny {
-    background: var(--bg);
-    color: var(--ink);
-  }
-
-  .wd-webhook-row {
-    margin-top: auto;
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 9px 12px;
-    border-radius: 9px;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    font-size: 12px;
-    color: var(--muted);
-  }
-
-  /* Settings */
   .wd-seg {
-    display: inline-flex;
-    padding: 2px;
-    border-radius: 7px;
-    background: var(--bg);
-    border: 1px solid var(--line);
+    display: inline-flex; padding: 2px; border-radius: 8px;
+    background: var(--wd-deep); border: 0.5px solid var(--wd-hairline-strong);
   }
-
-  .wd-seg button {
-    border: 0;
-    background: transparent;
-    color: var(--muted);
-    font: inherit;
-    font-size: 11.5px;
-    font-weight: 500;
-    padding: 4px 9px;
-    border-radius: 5px;
-    cursor: pointer;
+  .wd-seg-btn {
+    height: 24px; padding: 0 10px; border: 0; border-radius: 6px;
+    background: transparent; color: var(--wd-ink2); font-size: 11.5px; font-weight: 500; cursor: pointer;
   }
-
-  .wd-seg button.active {
-    background: var(--surface);
-    color: var(--ink);
+  .wd-seg-btn.active { background: var(--wd-surface); color: var(--wd-ink); border: 0.5px solid var(--wd-rim-top); }
+  .wd-theme-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+  .wd-tcard {
+    padding: 11px 12px; border-radius: 12px; text-align: left;
+    background: var(--wd-surface); border: 0.5px solid var(--wd-hairline-strong);
+    cursor: pointer; display: flex; flex-direction: column; gap: 6px;
   }
-
-  .wd-toggle {
-    width: 34px;
-    height: 20px;
-    padding: 2px;
-    border-radius: 999px;
-    border: 1px solid var(--line);
-    background: var(--bg);
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    transition: background 140ms ease;
+  .wd-tcard:hover { background: var(--wd-hover); }
+  .wd-tcard.active { border: 1.5px solid var(--wd-accent); }
+  .wd-tprev {
+    height: 54px; padding: 8px 10px; border-radius: 8px; border: 0.5px solid rgba(255,255,255,0.12);
+    display: flex; flex-direction: column; justify-content: space-between; color: #f3f4f6;
   }
+  .wd-tprev-r { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; }
+  .wd-tprev-r code { font-size: 10.5px; font-weight: 500; font-family: ui-monospace, monospace; }
+  .wd-tsq { margin-left: auto; width: 13px; height: 13px; border-radius: 3px; border: 0.5px solid rgba(255,255,255,0.16); background: rgba(255,255,255,0.06); }
+  .wd-tprev-r .b1 { width: 38px; height: 5px; border-radius: 3px; background: rgba(255,255,255,0.12); }
+  .wd-tprev-r .b2 { width: 22px; height: 5px; border-radius: 3px; }
+  .wd-dots { margin-left: auto; display: inline-flex; gap: 4px; }
+  .wd-dots i { width: 6px; height: 6px; border-radius: 999px; display: block; }
 
-  .wd-toggle span {
-    width: 14px;
-    height: 14px;
-    border-radius: 50%;
-    background: var(--muted);
-    transition: transform 140ms ease, background 140ms ease;
+  /* Command Palette */
+  .wd-pal-backdrop {
+    position: absolute; inset: 0; background: rgba(0,0,0,0.42);
+    display: grid; place-items: center; z-index: 30;
   }
-
-  .wd-toggle.on {
-    background: var(--accent);
-    border-color: transparent;
+  .wd-pal-backdrop[hidden] { display: none; }
+  .wd-pal-card {
+    width: 360px; padding: 6px; border-radius: 12px;
+    background: var(--wd-surface); border: 0.5px solid var(--wd-hairline-strong);
+    box-shadow: 0 20px 50px rgba(0,0,0,0.5);
+    display: flex; flex-direction: column; gap: 2px;
   }
-
-  .wd-toggle.on span {
-    transform: translateX(14px);
-    background: #ffffff;
+  .wd-pal-in {
+    height: 36px; padding: 0 10px; display: flex; align-items: center; gap: 8px;
+    font-size: 12.5px; color: var(--wd-ink3); border-bottom: 0.5px solid var(--wd-hairline); margin-bottom: 4px;
   }
+  .wd-pal-row {
+    height: 32px; padding: 0 10px; border: 0; border-radius: 8px;
+    background: transparent; color: var(--wd-ink); font-size: 12.5px; cursor: pointer;
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .wd-pal-row:hover { background: var(--wd-hover); }
 
-  @media (max-width: 640px) {
-    .wd-body {
-      grid-template-columns: 1fr;
-    }
-    .wd-side {
-      border-right: 0;
-      border-bottom: 1px solid var(--line);
-    }
-    .wd-nav {
-      flex-direction: row;
-      flex-wrap: wrap;
-    }
-    .wd-nav-btn {
-      width: auto;
-    }
-    .wd-side-foot {
-      margin-top: 0;
-      padding-top: 0;
-      border-top: 0;
-    }
-    .wd-tiles {
-      grid-template-columns: 1fr;
-    }
+  @media (max-width: 780px) {
+    .wd-app { grid-template-columns: 1fr; height: auto; min-height: 500px; }
+    .wd-rail { display: none; }
+    .wd-panel { margin: 0; border-radius: 12px; }
+    .wd-slack-body { grid-template-columns: 1fr; }
+    .wd-slack-side { display: none; }
+    .wd-settings-split { grid-template-columns: 1fr; }
+    .wd-settings-nav { flex-direction: row; border-right: 0; border-bottom: 0.5px solid var(--wd-hairline); }
+    .wd-tiles { grid-template-columns: 1fr; }
   }
 </style>
 
 <script is:inline>
-  (() => {
-    const root = document.getElementById('world-demo');
-    if (!root) return;
+(() => {
+  const root = document.getElementById('world-demo');
+  if (!root) return;
+  const app = root.querySelector('.wd-app');
+  const titleEl = document.getElementById('wd-topbar-title');
+  const titles = { home: 'Home', displays: 'Displays', 'space-triage': 'Triage Deck', settings: 'Settings' };
 
-    const hosts = {
-      mac: { label: 'This Machine', title: "Abhi's MacBook Pro", sub: 'macOS arm64', ts: 'world-mbp.tailnet.ts.net' },
-      linux: { label: 'world-dev-box', title: 'world-dev-box', sub: 'Linux x86_64 · Xvfb', ts: 'world-dev-box.tailnet.ts.net' },
-    };
+  function setView(v) {
+    root.querySelectorAll('.wd-nav-row[data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+    root.querySelectorAll('.wd-view[data-panel]').forEach(p => p.classList.toggle('active', p.dataset.panel === v));
+    if (titleEl) titleEl.textContent = titles[v] || 'Displays';
+  }
 
-    const displays = {
-      d1: {
-        url: 'github.com/abhia/world/releases',
-        policy: 'allow: github.com',
-        title: 'Draft Release · 22 artifacts verified',
-        log: '19ms · 0 screenshots',
-      },
-      d2: {
-        url: 'localhost:4321/docs/quickstart',
-        policy: 'redact-secrets · 30m TTL',
-        title: 'E2E Smoke · 10/10 checks passing',
-        log: '14ms · AX tree batch',
-      },
-    };
+  root.querySelectorAll('.wd-nav-row[data-view]').forEach(b => b.addEventListener('click', () => setView(b.dataset.view)));
+  root.querySelectorAll('[data-jump]').forEach(b => b.addEventListener('click', () => {
+    setView(b.dataset.jump);
+    const pal = document.getElementById('wd-pal');
+    if (pal) pal.hidden = true;
+  }));
 
-    function setView(view) {
-      root.dataset.view = view;
-      root.querySelectorAll('.wd-nav-btn[data-nav]').forEach((b) => {
-        b.classList.toggle('active', b.dataset.nav === view);
-      });
-      root.querySelectorAll('.wd-pane[data-pane]').forEach((p) => {
-        p.classList.toggle('hidden', p.dataset.pane !== view);
-      });
+  // Sidebar collapse
+  document.getElementById('wd-toggle-rail')?.addEventListener('click', () => app.classList.toggle('rail-collapsed'));
+
+  // Host switcher
+  const hostBtn = document.getElementById('wd-host-btn');
+  const hostList = document.getElementById('wd-host-list');
+  hostBtn?.addEventListener('click', () => {
+    const open = hostList.hidden;
+    hostList.hidden = !open;
+    hostBtn.setAttribute('aria-expanded', String(open));
+  });
+  root.querySelectorAll('.wd-host-row').forEach(r => r.addEventListener('click', () => {
+    root.querySelectorAll('.wd-host-row').forEach(x => x.classList.remove('active'));
+    r.classList.add('active');
+    document.getElementById('wd-host-label').textContent = r.dataset.name;
+    document.getElementById('wd-home-hostname').textContent = r.dataset.title;
+    document.getElementById('wd-server-sub').textContent = 'Running v0.5.1 on ' + r.dataset.name;
+    hostList.hidden = true;
+    hostBtn.setAttribute('aria-expanded', 'false');
+  }));
+
+  // Command palette
+  const pal = document.getElementById('wd-pal');
+  document.getElementById('wd-cmdk-btn')?.addEventListener('click', () => { pal.hidden = false; });
+  pal?.addEventListener('click', e => { if (e.target === pal) pal.hidden = true; });
+
+  // Take Over / Hand Back (1:1 with displays_ui.rs)
+  let human = false;
+  const stage = document.getElementById('wd-stage');
+  const toBtn = document.getElementById('wd-takeover-btn');
+  const tbDot = document.getElementById('wd-tb-dot');
+  const tbStatus = document.getElementById('wd-tb-status');
+  const chipDot = document.getElementById('wd-chip-dot-slack');
+  const railDot = document.getElementById('wd-rail-disp-dot');
+
+  function syncControl() {
+    stage.classList.toggle('human', human);
+    tbDot.classList.toggle('wd-dot-pending', human);
+    chipDot.classList.toggle('wd-dot-pending', human);
+    railDot.classList.toggle('wd-dot-pending', human);
+    tbStatus.classList.toggle('human', human);
+    tbStatus.textContent = human ? 'You have control · Agent paused' : 'Agent in control · 1280×800';
+    toBtn.textContent = human ? 'Hand Back' : 'Take Over';
+    toBtn.className = human ? 'wd-btn-primary' : 'wd-btn-quiet';
+  }
+  toBtn?.addEventListener('click', () => { human = !human; syncControl(); });
+  stage?.addEventListener('click', () => { if (!human) { human = true; syncControl(); } });
+
+  // Send button inside Slack display
+  let sent = false;
+  document.getElementById('wd-slack-send')?.addEventListener('click', e => {
+    e.stopPropagation();
+    if (!human) { human = true; syncControl(); }
+    if (sent) return;
+    sent = true;
+    const msgs = document.getElementById('wd-slack-msgs');
+    const div = document.createElement('div');
+    div.className = 'wd-msg';
+    div.innerHTML = '<div class="wd-av av-you">YO</div><div><div class="wd-msg-meta"><strong>You</strong> <span>Just now</span></div><p>curl -fsSL https://world.abhia.dev/install.sh | sh — v0.5.1 is live.</p></div>';
+    msgs.appendChild(div);
+    document.getElementById('wd-composer-text').textContent = 'Message sent to #launch-world';
+  });
+
+  // Float button toggle
+  const floatBtn = document.getElementById('wd-float-btn');
+  floatBtn?.addEventListener('click', () => {
+    floatBtn.textContent = floatBtn.textContent === 'Float' ? 'Unfloat' : 'Float';
+  });
+
+  // Copy Skill
+  const copyBtn = document.getElementById('wd-copy-skill');
+  copyBtn?.addEventListener('click', () => {
+    navigator.clipboard?.writeText('curl -fsSL https://world.abhia.dev/SKILL.md').catch(() => {});
+    copyBtn.textContent = 'Copied';
+    setTimeout(() => { copyBtn.textContent = 'Copy Skill'; }, 1400);
+  });
+
+  // Triage actions
+  let openCount = 2;
+  root.querySelectorAll('[data-triage]').forEach(b => b.addEventListener('click', () => {
+    const row = document.getElementById('wd-triage-' + b.dataset.triage);
+    if (!row || row.dataset.done) return;
+    row.dataset.done = '1';
+    openCount = Math.max(0, openCount - 1);
+    document.getElementById('wd-triage-count').textContent = openCount + ' open';
+    row.querySelector('.wd-btn-pair').innerHTML = '<span class="wd-row-sub">' + b.dataset.act + 'd</span>';
+  }));
+
+  // Settings sub-nav
+  root.querySelectorAll('.wd-snav-row').forEach(b => b.addEventListener('click', () => {
+    root.querySelectorAll('.wd-snav-row').forEach(x => x.classList.remove('active'));
+    root.querySelectorAll('.wd-spane').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    root.querySelector('.wd-spane[data-spane="' + b.dataset.ssec + '"]')?.classList.add('active');
+  }));
+
+  // Color Theme cards (live-themes the preview!)
+  root.querySelectorAll('.wd-tcard').forEach(c => c.addEventListener('click', () => {
+    root.querySelectorAll('.wd-tcard').forEach(x => x.classList.remove('active'));
+    c.classList.add('active');
+    root.dataset.themePreset = c.dataset.preset;
+    document.getElementById('wd-theme-sub').textContent = c.dataset.name;
+  }));
+
+  // Color scheme segmented control
+  root.querySelectorAll('.wd-seg-btn').forEach(b => b.addEventListener('click', () => {
+    root.querySelectorAll('.wd-seg-btn').forEach(x => x.classList.remove('active'));
+    b.classList.add('active');
+    const scheme = b.dataset.scheme;
+    if (scheme === 'dark' || scheme === 'light') {
+      document.documentElement.setAttribute('data-theme', scheme);
+    } else {
+      const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
     }
-
-    root.querySelectorAll('[data-nav]').forEach((btn) => {
-      btn.addEventListener('click', () => setView(btn.dataset.nav));
-    });
-
-    // Host switcher dropdown
-    const hostBtn = document.getElementById('wd-host-btn');
-    const hostMenu = document.getElementById('wd-host-menu');
-    hostBtn?.addEventListener('click', () => {
-      const open = hostMenu.classList.toggle('hidden') === false;
-      hostBtn.setAttribute('aria-expanded', String(open));
-    });
-    root.querySelectorAll('[data-pick-host]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.pickHost;
-        const h = hosts[id];
-        if (!h) return;
-        root.dataset.host = id;
-        document.getElementById('wd-host-label').textContent = h.label;
-        document.getElementById('wd-chrome-host').textContent = h.label;
-        document.getElementById('wd-home-host').textContent = h.title;
-        document.getElementById('wd-home-sub').textContent = h.sub;
-        document.getElementById('wd-ts-sub').textContent = h.ts;
-        root.querySelectorAll('[data-pick-host]').forEach((b) => b.classList.toggle('active', b === btn));
-        hostMenu.classList.add('hidden');
-        hostBtn.setAttribute('aria-expanded', 'false');
-      });
-    });
-
-    // Display switcher
-    root.querySelectorAll('[data-pick-disp]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const id = btn.dataset.pickDisp;
-        const d = displays[id];
-        if (!d) return;
-        root.dataset.display = id;
-        root.querySelectorAll('[data-pick-disp]').forEach((b) => b.classList.toggle('active', b === btn));
-        document.getElementById('wd-sim-url').textContent = d.url;
-        document.getElementById('wd-policy-tag').textContent = d.policy;
-        document.getElementById('wd-sim-title').textContent = d.title;
-        document.getElementById('wd-sim-log-status').textContent = d.log;
-      });
-    });
-
-    // Take Over / Hand Back toggle
-    const takeBtn = document.getElementById('wd-takeover-btn');
-    const takeBar = document.getElementById('wd-takeover-bar');
-    const simState = document.getElementById('wd-sim-state');
-    const simLog = document.getElementById('wd-sim-log-status');
-    function setTakeover(on) {
-      root.dataset.takeover = String(on);
-      takeBtn.textContent = on ? 'Hand Back' : 'Take Over';
-      takeBar.classList.toggle('hidden', !on);
-      simState.textContent = on ? 'Human in control' : 'Agent in control';
-      simLog.textContent = on ? 'Agent paused · HTTP 423' : '19ms · 0 screenshots';
-    }
-    takeBtn?.addEventListener('click', () => setTakeover(root.dataset.takeover !== 'true'));
-
-    // Clickable elements inside the simulated display
-    root.querySelectorAll('[data-sim-click]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const kind = btn.dataset.simClick;
-        if (kind === 'publish') {
-          if (root.dataset.takeover === 'true') {
-            simLog.textContent = 'Published by you during Take Over';
-          } else {
-            simLog.textContent = 'Gated by --approve-actions → check Spaces';
-            setView('spaces');
-          }
-        } else {
-          simLog.textContent = kind === 'checksums' ? 'SHA256SUMS verified (22/22)' : 'Apple notarization ticket stapled';
-        }
-      });
-    });
-
-    // Gentle autonomous cursor drift when agent is in control
-    const cursor = document.getElementById('wd-cursor');
-    const stops = [
-      { left: '54%', top: '44%' },
-      { left: '26%', top: '52%' },
-      { left: '68%', top: '50%' },
-      { left: '42%', top: '68%' },
-    ];
-    let step = 0;
-    setInterval(() => {
-      if (!cursor || root.dataset.view !== 'displays' || root.dataset.takeover === 'true') return;
-      step = (step + 1) % stops.length;
-      cursor.style.left = stops[step].left;
-      cursor.style.top = stops[step].top;
-    }, 2400);
-
-    // Home quick actions
-    const copySkillBtn = document.getElementById('wd-demo-copy-skill');
-    copySkillBtn?.addEventListener('click', () => {
-      copySkillBtn.textContent = 'Copied!';
-      setTimeout(() => (copySkillBtn.textContent = 'Copy Skill'), 1400);
-    });
-    const inspectTile = document.getElementById('wd-inspect-tile');
-    const inspectSub = document.getElementById('wd-inspect-sub');
-    inspectTile?.addEventListener('click', () => {
-      inspectSub.textContent = 'Captured @e12!';
-      setTimeout(() => (inspectSub.textContent = '⌥⇧ Click'), 1500);
-    });
-
-    // Spaces Approve / Deny
-    const approvalBadge = document.getElementById('wd-approval-badge');
-    const pendingCount = document.getElementById('wd-pending-count');
-    root.querySelectorAll('[data-decide]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const d = btn.dataset.decide;
-        approvalBadge.textContent = d === 'approved' ? 'Approved · resuming agent' : 'Denied · agent halted';
-        approvalBadge.classList.remove('approved', 'denied');
-        approvalBadge.classList.add(d);
-        pendingCount.textContent = '0';
-      });
-    });
-
-    // Settings toggles & theme buttons
-    ['wd-ts-toggle', 'wd-notif-toggle'].forEach((id) => {
-      const el = document.getElementById(id);
-      el?.addEventListener('click', () => {
-        const on = el.classList.toggle('on');
-        el.setAttribute('aria-pressed', String(on));
-      });
-    });
-    root.querySelectorAll('[data-demo-theme]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const pref = btn.dataset.demoTheme;
-        const target = document.querySelector(`[data-set-theme="${pref}"]`);
-        if (target) target.click();
-        root.querySelectorAll('[data-demo-theme]').forEach((b) => b.classList.toggle('active', b === btn));
-      });
-    });
-  })();
+  }));
+})();
 </script>
