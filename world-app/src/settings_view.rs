@@ -342,13 +342,13 @@ fn server_pane(s: &HostState, p: Palette) -> El {
         "Tailscale standby"
     };
 
-    // Always explain what Tailscale does here; node details live in the expandable Info section.
+    // Plain-language summary of what Tailscale does; node details live in the expandable Info section.
     let ts_detail = if !ts_enabled {
-        "Local-only mode. Turn on to reach this Mac from other World-enabled devices on your Tailnet."
+        "This computer only. Turn on to connect from your phone or other computers over Tailscale."
     } else if ts_needs_auth {
-        "Sign in to expose this Mac on your Tailnet so other World-enabled devices can reach it."
+        "Sign in once to connect this computer to your Tailscale network."
     } else {
-        "Reach this Mac from other World-enabled devices on your Tailnet."
+        "Connect to this computer from your phone or other computers over Tailscale."
     };
 
     let mut ts_actions = row().gap(8.0).center_y();
@@ -525,9 +525,9 @@ fn server_pane(s: &HostState, p: Palette) -> El {
             .map(|u| format!("{}/mcp", u.trim_end_matches('/')))
             .unwrap_or_else(|| "https://world-<device>.tailnet.ts.net/mcp".to_string());
         let mcp_detail = if mcp_enabled {
-            format!("Serving Streamable HTTP MCP at {mcp_endpoint} (Tailscale owner-only auth).")
+            format!("Available at {mcp_endpoint} — only your Tailscale account can connect.")
         } else {
-            "Expose an HTTP MCP server at /mcp over your Tailscale URL, authenticated by your Tailnet identity.".to_string()
+            "Let remote agents connect to this computer over Tailscale at /mcp.".to_string()
         };
 
         ts_card_body = ts_card_body
@@ -544,7 +544,7 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                             .grow(1.0)
                             .min_w(0.0)
                             .gap(2.0)
-                            .child(text("HTTP MCP Endpoint (/mcp)").font(ty::CONTROL).color(p.ink))
+                            .child(text("Remote Agent Access (/mcp)").font(ty::CONTROL).color(p.ink))
                             .child(
                                 text(mcp_detail)
                                     .font(ty::LABEL)
@@ -657,9 +657,9 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                                 .grow(1.0)
                                 .min_w(0.0)
                                 .gap(2.0)
-                                .child(text("Anonymous Telemetry").font(ty::CONTROL).color(p.ink))
+                                .child(text("Usage Stats").font(ty::CONTROL).color(p.ink))
                                 .child(
-                                    text("Sends basic anonymous usage counts to help improve World. Read the docs to see exactly what's collected.")
+                                    text("Sends anonymous usage counts so we know what's working. Read the docs to see everything collected.")
                                         .font(ty::LABEL)
                                         .color(p.ink_tertiary)
                                         .wrap(),
@@ -859,7 +859,7 @@ fn shortcuts_pane(s: &HostState, p: Palette) -> El {
     let cfg_status = if let Some(ref err) = s.user_overlay.error {
         format!("Error: {err}")
     } else if s.user_overlay.commands.is_empty() {
-        "Edit keybinds, theme, and custom ⌘K commands — human or agent editable".to_string()
+        "Customize shortcuts, theme, and ⌘K commands in one file.".to_string()
     } else {
         format!(
             "Loaded · {} custom command{}",
@@ -876,7 +876,7 @@ fn shortcuts_pane(s: &HostState, p: Palette) -> El {
             col()
                 .w_full()
                 .gap(8.0)
-                .child(text("Scripting & Keybinds").font(ty::TITLE).color(p.ink))
+                .child(text("Config File").font(ty::TITLE).color(p.ink))
                 .child(section_card(
                     p,
                     "shortcuts-init-js",
@@ -928,24 +928,24 @@ fn shortcuts_pane(s: &HostState, p: Palette) -> El {
                         .child(shortcut_row(
                             p,
                             "sc-palette-global",
-                            "Command Palette (Global)",
-                            "Summon World palette from any app, even when minimized",
+                            "Command Palette",
+                            "Open World's command bar from any app",
                             badge_from_spec(p, &s.settings.shortcut_palette),
                         ))
                         .child(el().w_full().h(0.5).fill(p.hairline))
                         .child(shortcut_row(
                             p,
                             "sc-world-global",
-                            "Summon World / Quick Ask",
-                            "1Password-style global shortcut to open World palette anywhere",
+                            "Quick Ask",
+                            "Open the command bar anywhere, even when World is hidden",
                             badge_from_spec(p, &s.settings.shortcut_summon),
                         ))
                         .child(el().w_full().h(0.5).fill(p.hairline))
                         .child(shortcut_row(
                             p,
                             "sc-inspect-global",
-                            "OS-Wide Inspector",
-                            "Hold ⌥⇧ to target elements, click to ask an agent",
+                            "Inspect Anything",
+                            "Hold ⌥⇧ and click anything on screen to ask an agent about it",
                             shortcut_badge(p, &[&icons::OPTION, &icons::SHIFT], Some("Click")),
                         )),
                 )),
@@ -963,8 +963,8 @@ fn shortcuts_pane(s: &HostState, p: Palette) -> El {
                         .child(shortcut_row(
                             p,
                             "sc-palette-local",
-                            "Quick Jump / Ask",
-                            "Open palette inside World",
+                            "Quick Jump",
+                            "Open the command bar inside World",
                             badge_from_spec(p, &s.settings.shortcut_palette_local),
                         ))
                         .child(el().w_full().h(0.5).fill(p.hairline))
@@ -972,7 +972,7 @@ fn shortcuts_pane(s: &HostState, p: Palette) -> El {
                             p,
                             "sc-sidebar",
                             "Toggle Sidebar",
-                            "Collapse sidebar to expand the active Space edge-to-edge",
+                            "Show or hide the sidebar",
                             badge_from_spec(p, &s.settings.shortcut_toggle_sidebar),
                         ))
                         .child(el().w_full().h(0.5).fill(p.hairline))
