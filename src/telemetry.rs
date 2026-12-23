@@ -18,7 +18,11 @@ const ENDPOINT: &str = "https://world.abhia.dev/t";
 
 /// Returns true if telemetry is enabled (default true unless opted out).
 pub fn is_enabled() -> bool {
-    if env_truthy("WORLD_NO_TELEMETRY") || env_truthy("DO_NOT_TRACK") {
+    if cfg!(test)
+        || env_truthy("CI")
+        || env_truthy("WORLD_NO_TELEMETRY")
+        || env_truthy("DO_NOT_TRACK")
+    {
         return false;
     }
     let settings_path = crate::config::settings_path();
