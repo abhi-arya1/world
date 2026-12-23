@@ -739,6 +739,8 @@ async fn handle_bridge_request(
         || path.starts_with("/browser/jobs/")
         || path == "/displays"
         || path.starts_with("/displays/")
+        || path == "/widgets"
+        || path.starts_with("/widgets/")
         || path == "/me"
         || path == "/events/emit"
     {
@@ -1827,6 +1829,103 @@ async fn dispatch_v05(
                 let info = state.displays.set_control(disp_id, crate::displays::DisplayControl::Agent)?;
                 state.events.emit("display_handback", &caller, serde_json::json!({ "id": disp_id, "control": "agent" }));
                 return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
+            }
+        }
+    }
+
+    // Widgets (/widgets) — declarative glanceable cards for iOS WidgetKit & mobile app
+    if method == Method::GET && path == "/widgets" {
+        let list = crate::widgets::list_widgets()?;
+        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "widgets": list }))));
+    }
+    if let Some(rest) = path.strip_prefix("/widgets/") {
+        let (widget_id, sub) = rest.split_once('/').unwrap_or((rest, ""));
+        if !widget_id.is_empty() {
+            if method == Method::GET && sub.is_empty() {
+                return match crate::widgets::get_widget(widget_id)? {
+                    Some(spec) => Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "widget": spec })))),
+                    None => Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("widget '{widget_id}' not found")))),
+                };
+            }
+            if (method == Method::PUT || method == Method::POST) && sub.is_empty() {
+                let req: crate::widgets::UpsertWidgetRequest = serde_json::from_slice(&body)
+                    .context("invalid JSON for PUT /widgets/:id")?;
+                let spec = crate::widgets::upsert_widget(widget_id, req)?;
+                state.events.emit("widget_updated", &caller, serde_json::json!({ "id": spec.id, "title": spec.title }));
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "widget": spec }))));
+            }
+            if method == Method::DELETE && sub.is_empty() {
+                let removed = crate::widgets::delete_widget(widget_id)?;
+                if removed {
+                    state.events.emit("widget_removed", &caller, serde_json::json!({ "id": widget_id }));
+                }
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
+            }
+            if method == Method::POST && sub == "action" {
+                let req: crate::widgets::TriggerWidgetActionRequest = serde_json::from_slice(&body)
+                    .context("invalid JSON for POST /widgets/:id/action")?;
+                let (spec, matched) = match crate::widgets::resolve_widget_action(widget_id, &req) {
+                    Ok(pair) => pair,
+                    Err(e) if e.to_string().contains("not found") => {
+                        return Ok(Some(err_resp(StatusCode::NOT_FOUND, e.to_string())));
+                    }
+                    Err(e) => return Err(e),
+                };
+
+                let merged_payload = req.payload.clone().or_else(|| matched.as_ref().and_then(|a| a.payload.clone()));
+                let event_payload = serde_json::json!({
+                    "widget_id": spec.id,
+                    "widget_title": spec.title,
+                    "action_id": req.action_id,
+                    "action_label": matched.as_ref().map(|a| a.label.as_str()),
+                    "device": req.device,
+                    "payload": merged_payload,
+                });
+                state.events.emit("widget.action", &caller, event_payload.clone());
+                apps::dispatch_webhooks("widget.action", event_payload.clone());
+
+                let mut dispatched = serde_json::Map::new();
+                if let Some(act) = &matched {
+                    if let Some(prompt) = act.ask.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let ask = apps::create_ask(
+                            Some(format!("widget:{}", spec.id)),
+                            prompt.to_string(),
+                            event_payload.clone(),
+                            Some(caller.clone()),
+                        )?;
+                        state.events.emit("ask_created", &caller, serde_json::to_value(&ask).unwrap_or_default());
+                        apps::dispatch_webhooks("ask", serde_json::to_value(&ask).unwrap_or_default());
+                        dispatched.insert("ask".into(), serde_json::to_value(&ask).unwrap_or_default());
+                    }
+                    if let Some(target) = act.open.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let driver = state.driver.clone();
+                        let t = target.to_string();
+                        let open_res = tokio::task::spawn_blocking(move || driver.open(&t)).await?;
+                        match open_res {
+                            Ok(_) => { dispatched.insert("open".into(), serde_json::json!({ "ok": true, "target": target })); }
+                            Err(e) => { dispatched.insert("open".into(), serde_json::json!({ "ok": false, "target": target, "error": format!("{e:#}") })); }
+                        }
+                    }
+                    if let Some(cmd) = act.run.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if state.exec_enabled {
+                            let res = execute_shell(ExecRequest { command: cmd.to_string(), cwd: None, timeout_ms: 15_000, stdin: None }, state.display.as_deref()).await;
+                            match res {
+                                Ok(r) => { dispatched.insert("run".into(), serde_json::json!({ "ok": r.ok, "exit_code": r.exit_code, "stdout": r.stdout, "stderr": r.stderr })); }
+                                Err(e) => { dispatched.insert("run".into(), serde_json::json!({ "ok": false, "error": format!("{e:#}") })); }
+                            }
+                        } else {
+                            dispatched.insert("run".into(), serde_json::json!({ "ok": false, "error": "exec is disabled on this server" }));
+                        }
+                    }
+                }
+
+                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({
+                    "ok": true,
+                    "widget_id": spec.id,
+                    "action_id": req.action_id,
+                    "matched": matched.is_some(),
+                    "dispatched": dispatched,
+                }))));
             }
         }
     }

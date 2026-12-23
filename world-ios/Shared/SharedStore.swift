@@ -1,0 +1,78 @@
+import Foundation
+
+/// Shared App Group storage accessed by both the main iOS app and the WidgetKit extension.
+public final class SharedStore {
+    public static let appGroupID = "group.dev.world.mobile"
+    public static let shared = SharedStore()
+
+    private let defaults: UserDefaults
+    private let serversKey = "world.paired.servers.v1"
+    private let activeServerKey = "world.active.server.id.v1"
+    private let appearanceKey = "world.appearance.mode.v1"
+    private let snapshotPrefix = "world.widget.snapshot.v1."
+
+    private init() {
+        self.defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
+    }
+
+    public func loadServers() -> [WorldServer] {
+        guard let data = defaults.data(forKey: serversKey),
+              let list = try? JSONDecoder().decode([WorldServer].self, from: data) else {
+            return []
+        }
+        return list
+    }
+
+    public func saveServers(_ servers: [WorldServer]) {
+        if let data = try? JSONEncoder().encode(servers) {
+            defaults.set(data, forKey: serversKey)
+        }
+    }
+
+    public func homeServer() -> WorldServer? {
+        let list = loadServers()
+        return list.first(where: { $0.isHome }) ?? list.first
+    }
+
+    public func loadActiveServerID() -> String? {
+        defaults.string(forKey: activeServerKey)
+    }
+
+    public func saveActiveServerID(_ id: String?) {
+        if let id {
+            defaults.set(id, forKey: activeServerKey)
+        } else {
+            defaults.removeObject(forKey: activeServerKey)
+        }
+    }
+
+    public func loadAppearance() -> AppearanceMode {
+        guard let raw = defaults.string(forKey: appearanceKey),
+              let mode = AppearanceMode(rawValue: raw) else {
+            return .system
+        }
+        return mode
+    }
+
+    public func saveAppearance(_ mode: AppearanceMode) {
+        defaults.set(mode.rawValue, forKey: appearanceKey)
+    }
+
+    public func saveSnapshot(_ snapshot: WidgetSnapshot) {
+        if let data = try? JSONEncoder().encode(snapshot) {
+            defaults.set(data, forKey: snapshotPrefix + snapshot.serverID)
+        }
+    }
+
+    public func loadSnapshot(serverID: String) -> WidgetSnapshot? {
+        guard let data = defaults.data(forKey: snapshotPrefix + serverID),
+              let snap = try? JSONDecoder().decode(WidgetSnapshot.self, from: data) else {
+            return nil
+        }
+        return snap
+    }
+
+    public func loadAllSnapshots() -> [WidgetSnapshot] {
+        loadServers().compactMap { loadSnapshot(serverID: $0.id) }
+    }
+}
