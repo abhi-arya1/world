@@ -31,18 +31,22 @@ struct WorldLiveActivityWidget: Widget {
                 }
 
                 DynamicIslandExpandedRegion(.trailing) {
-                    if context.state.needsHuman {
-                        Text("Action")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color(hex: 0x121214))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(palette.pending, in: Capsule())
-                    } else if let progress = context.state.progress {
-                        Text("\(Int((min(max(progress, 0), 1) * 100).rounded()))%")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(palette.ink)
+                    Group {
+                        if context.state.needsHuman {
+                            Text("Action")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Color(hex: 0x121214))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(palette.pending, in: Capsule())
+                        } else if let progress = context.state.progress {
+                            Text("\(Int((min(max(progress, 0), 1) * 100).rounded()))%")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(palette.ink)
+                                .contentTransition(.numericText())
+                        }
                     }
+                    .padding(.trailing, 6)
                 }
 
                 DynamicIslandExpandedRegion(.center) {
@@ -50,6 +54,7 @@ struct WorldLiveActivityWidget: Widget {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(palette.ink)
                         .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                 }
 
                 DynamicIslandExpandedRegion(.bottom) {
@@ -59,6 +64,7 @@ struct WorldLiveActivityWidget: Widget {
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(palette.inkSecondary)
                                 .lineLimit(2)
+                                .contentTransition(.opacity)
                         }
 
                         if let progress = context.state.progress {
@@ -78,7 +84,7 @@ struct WorldLiveActivityWidget: Widget {
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(palette.primaryInk)
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 6)
+                                        .padding(.vertical, 7)
                                         .background(palette.primaryBg, in: Capsule())
                                 }
                                 .buttonStyle(.plain)
@@ -92,14 +98,17 @@ struct WorldLiveActivityWidget: Widget {
                                         .font(.system(size: 12, weight: .semibold))
                                         .foregroundStyle(palette.ink)
                                         .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 6)
+                                        .padding(.vertical, 7)
                                         .background(Color.white.opacity(0.10), in: Capsule())
                                 }
                                 .buttonStyle(.plain)
                             }
+                            .transition(.opacity.combined(with: .scale(scale: 0.96)))
                         }
                     }
+                    .padding(.horizontal, 8)
                     .padding(.top, 2)
+                    .padding(.bottom, 4)
                 }
             } compactLeading: {
                 WorldStatusDot(color: dotColor, size: 8)
@@ -172,6 +181,7 @@ private struct WorldLiveActivityLockScreenView: View {
                     Text("\(Int((min(max(progress, 0), 1) * 100).rounded()))%")
                         .font(.system(size: 12, weight: .semibold, design: .monospaced))
                         .foregroundStyle(palette.inkSecondary)
+                        .contentTransition(.numericText())
                 }
             }
 
@@ -181,6 +191,7 @@ private struct WorldLiveActivityLockScreenView: View {
                     .foregroundStyle(palette.inkSecondary)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity)
             }
 
             if let progress = state.progress {
@@ -200,7 +211,7 @@ private struct WorldLiveActivityLockScreenView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.primaryInk)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
+                            .padding(.vertical, 8)
                             .background(palette.primaryBg, in: Capsule())
                     }
                     .buttonStyle(.plain)
@@ -214,7 +225,7 @@ private struct WorldLiveActivityLockScreenView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(palette.ink)
                             .frame(maxWidth: .infinity)
-                            .padding(.vertical, 7)
+                            .padding(.vertical, 8)
                             .background(Color.white.opacity(0.09), in: Capsule())
                             .overlay {
                                 Capsule().strokeBorder(palette.rimTop, lineWidth: 0.75)
@@ -223,10 +234,12 @@ private struct WorldLiveActivityLockScreenView: View {
                     .buttonStyle(.plain)
                 }
                 .padding(.top, 2)
+                .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 16)
+        .animation(.smooth(duration: 0.25), value: state)
     }
 }
 

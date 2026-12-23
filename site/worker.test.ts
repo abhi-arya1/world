@@ -263,4 +263,27 @@ describe("world-site push relay & Live Activities", () => {
     expect(res.status).toBe(410);
     expect(await res.json()).toEqual({ ok: false, error: "BadDeviceToken", prune: true });
   });
+
+  test("POST /push liveactivity end sets short dismissal-date (ts + 5)", async () => {
+    const env = await makeEnv();
+    const res = await worker.fetch(
+      new Request("https://world.abhia.dev/push", {
+        method: "POST",
+        headers: { "content-type": "application/json", "cf-connecting-ip": "1.2.3.8" },
+        body: JSON.stringify({
+          push_type: "liveactivity",
+          token: VALID_TOKEN_2,
+          sandbox: false,
+          event: "end",
+          content_state: { status: "Done", progress: 1.0, needs_human: false },
+        }),
+      }),
+      env,
+      mockCtx,
+    );
+    expect(res.status).toBe(200);
+    const aps = capturedFetches[0].body.aps as Record<string, number>;
+    expect(aps.event).toBe("end");
+    expect(aps["dismissal-date"]).toBe(aps.timestamp + 5);
+  });
 });

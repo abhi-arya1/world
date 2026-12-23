@@ -595,7 +595,7 @@ async function handlePushPost(request: Request, env: Env, ctx: ExecutionContext)
       "content-state": contentState,
       ...(liveEvent === "start" ? { "attributes-type": attributesType, attributes: attributes || {} } : {}),
       ...(liveEvent === "start" && title ? { alert: { title, body: body || title } } : {}),
-      ...(liveEvent === "end" ? { "dismissal-date": ts + 300 } : {}),
+      ...(liveEvent === "end" ? { "dismissal-date": ts + 5 } : {}),
     };
     apnsPayload = { aps };
     apnsHeaders = {

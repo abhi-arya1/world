@@ -1,3 +1,4 @@
+import ActivityKit
 import AppIntents
 import Foundation
 
@@ -37,8 +38,40 @@ public struct DecideApprovalIntent: LiveActivityIntent {
         guard !resolvedURL.isEmpty, !approvalId.isEmpty else {
             return .result()
         }
+
+        // Optimistically animate the Lock Screen / Dynamic Island Live Activity
+        // immediately on tap so the user gets instant feedback instead of dead buttons.
+        let matchingActivities = Activity<WorldActivityAttributes>.activities.filter {
+            $0.content.state.approvalId == approvalId
+        }
+        let resolvedStateFor = { (prev: WorldActivityAttributes.ContentState) -> WorldActivityAttributes.ContentState in
+            WorldActivityAttributes.ContentState(
+                title: prev.title,
+                status: approved ? "Approved ✓" : "Denied",
+                progress: prev.progress,
+                needsHuman: false,
+                displayId: prev.displayId,
+                approvalId: nil,
+                tone: approved ? "success" : "warning"
+            )
+        }
+        for activity in matchingActivities {
+            let next = resolvedStateFor(activity.content.state)
+            await activity.update(ActivityContent(state: next, staleDate: nil))
+        }
+
         let client = WorldAPIClient(baseURL: resolvedURL)
-        try? await client.decideApproval(id: approvalId, approved: approved)
+        let succeeded = (try? await client.decideApproval(id: approvalId, approved: approved)) != nil
+
+        for activity in matchingActivities {
+            if succeeded {
+                let finalState = resolvedStateFor(activity.content.state)
+                await activity.end(
+                    ActivityContent(state: finalState, staleDate: nil),
+                    dismissalPolicy: .after(Date().addingTimeInterval(3))
+                )
+            }
+        }
         return .result()
     }
 }

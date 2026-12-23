@@ -365,12 +365,44 @@ pub fn end_activity(id: &str, req: EndActivityRequest) -> Result<(ActivityRecord
         rec.tone = clean_opt(req.tone, 32);
     }
     rec.needs_human = false;
+    rec.approval_id = None;
     rec.state = "ended".to_string();
     rec.updated_at_ms = now_ms();
     let ended = rec.clone();
     save_activities(&list)?;
     let delivery = fanout_live_activity_push(&ended, "end");
     Ok((ended, delivery))
+}
+
+/// Automatically update any active Live Activity linked to a decided approval gate so
+/// Lock Screen / Dynamic Island banners clear their Approve/Deny buttons even when
+/// decided from CLI, desktop app, or another device.
+pub fn resolve_activities_for_approval(approval_id: &str, approved: bool) -> Result<usize> {
+    let mut list = list_activities()?;
+    let mut updated_records = Vec::new();
+    let now = now_ms();
+    for rec in &mut list {
+        if rec.state == "active" && rec.approval_id.as_deref() == Some(approval_id) {
+            rec.approval_id = None;
+            rec.needs_human = false;
+            rec.status = if approved {
+                "Approved ✓".to_string()
+            } else {
+                "Denied".to_string()
+            };
+            rec.tone = Some(if approved { "success" } else { "warning" }.to_string());
+            rec.updated_at_ms = now;
+            updated_records.push(rec.clone());
+        }
+    }
+    if updated_records.is_empty() {
+        return Ok(0);
+    }
+    save_activities(&list)?;
+    for rec in &updated_records {
+        let _ = fanout_live_activity_push(rec, "update");
+    }
+    Ok(updated_records.len())
 }
 
 /// Register an iOS 17.2+ push-to-start token (starts Live Activities remotely even when app is killed).
@@ -563,6 +595,15 @@ mod tests {
         let payload = build_live_activity_payload(&updated, &tok, "update");
         assert_eq!(payload["push_type"], "liveactivity");
         assert_eq!(payload["content_state"]["needs_human"], true);
+
+        // Deciding the linked approval clears needs_human + approval_id on the active activity
+        let resolved_count = resolve_activities_for_approval("appr-7", true).unwrap();
+        assert_eq!(resolved_count, 1);
+        let after_approve = get_activity("build-99").unwrap().unwrap();
+        assert!(!after_approve.needs_human);
+        assert_eq!(after_approve.approval_id, None);
+        assert_eq!(after_approve.status, "Approved ✓");
+        assert_eq!(after_approve.tone.as_deref(), Some("success"));
 
         let (ended, _) = end_activity("build-99", EndActivityRequest {
             status: Some("released".into()), tone: Some("success".into()),

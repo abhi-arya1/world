@@ -127,7 +127,7 @@ final class LiveActivityManager: ObservableObject {
             tokenObservationTasks.removeValue(forKey: actID)
             let finalState = endedByID[actID]?.contentState ?? activity.content.state
             let finalContent = ActivityContent(state: finalState, staleDate: nil)
-            await activity.end(finalContent, dismissalPolicy: .default)
+            await activity.end(finalContent, dismissalPolicy: .after(Date().addingTimeInterval(5)))
         }
     }
 

@@ -412,6 +412,7 @@ pub(super) async fn dispatch_apps(
                     format!("approval '{apr_id}' not found"),
                 )));
             };
+            let _ = crate::activities::resolve_activities_for_approval(apr_id, approved);
             state.events.emit(
                 "approval_decided",
                 caller,
