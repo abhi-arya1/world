@@ -6,25 +6,5 @@
 # - No allowlisted file may exceed its recorded <max_loc> ceiling.
 # - Ceilings may ONLY ratchet DOWN as files are split into cohesive modules.
 # - When a file drops to <= 800 LOC, remove its entry from this list.
-
-src/platform/macos.rs 3243
-src/main.rs 2650
-src/server/mod.rs 2496
-src/widgets.rs 1800
-src/displays.rs 1762
-src/mcp.rs 1717
-src/platform/cdp.rs 1563
-src/platform/linux.rs 1557
-src/types.rs 1342
-src/apps.rs 1464
-src/cli_v05.rs 1201
-src/tailscale.rs 1042
-src/cli_parse.rs 992
-src/web_ui.rs 915
-src/server/run_engine.rs 912
-src/update.rs 1021
-src/platform/linux_atspi.rs 854
-world-app/src/main.rs 1720
-world-app/src/settings_view.rs 1172
-world-app/src/inspector.rs 982
-world-app/src/overlays.rs 865
+#
+# (Empty: every Rust source file in src/ and world-app/src/ is <= 800 LOC!)

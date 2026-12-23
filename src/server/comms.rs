@@ -5,7 +5,7 @@
 //! - `/webhooks`
 
 use super::{RespBody, ServerState, err_resp, json_resp};
-use super::run_engine::execute_shell;
+use super::fs_routes::execute_shell;
 use crate::apps;
 use crate::platform::DesktopDriver;
 use crate::types::ExecRequest;
@@ -31,19 +31,28 @@ pub(super) async fn dispatch_comms(
 ) -> Result<Option<Response<RespBody>>> {
     // Consolidated desktop/client poll snapshot (replaces 4 sequential GETs)
     if method == Method::GET && path == "/snapshot" {
-        let (ts_dns, ts_ip, ts_mode, ts_url, ts_auth_url) = state
+        let (ts_dns, ts_ip, ts_mode, ts_url, ts_auth_url, ts_state) = state
             .ts
             .read()
             .map(|g| {
+                let derived = crate::tailscale::TailscaleState::derive(
+                    g.mode.as_deref(),
+                    g.self_id.as_ref(),
+                    g.url.as_deref(),
+                    g.auth_url.as_deref(),
+                    false,
+                    None,
+                );
                 (
                     g.self_id.as_ref().map(|s| s.dns_name.clone()),
                     g.self_id.as_ref().map(|s| s.ip.to_string()),
                     g.mode.clone(),
                     g.url.clone(),
                     g.auth_url.clone(),
+                    derived,
                 )
             })
-            .unwrap_or((None, None, None, None, None));
+            .unwrap_or((None, None, None, None, None, crate::tailscale::TailscaleState::Off));
         let apps_list = apps::list_apps().unwrap_or_default();
         let displays = state.displays.list();
         let pending_approvals = apps::list_approvals(true).unwrap_or_default();
@@ -59,6 +68,7 @@ pub(super) async fn dispatch_comms(
                 "tailscale_mode": ts_mode,
                 "tailscale_url": ts_url,
                 "tailscale_auth_url": ts_auth_url,
+                "tailscale_state": ts_state,
                 "apps": apps_list,
                 "displays": displays,
                 "pending_approvals": pending_approvals,

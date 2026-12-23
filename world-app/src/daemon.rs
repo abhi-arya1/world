@@ -1,7 +1,4 @@
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -584,40 +581,29 @@ pub fn send_display_input(id: &str, payload: serde_json::Value) -> bool {
     http_post_json(&format!("/displays/{id}/input"), &payload.to_string()).is_some()
 }
 
-/// Fetches a raw RGBA frame from /displays/:id/frame.rgba for zero-dependency Rune GPU rendering.
+/// Fetches a raw RGBA frame from /displays/:id/frame.rgba for zero-dependency Rune GPU rendering
+/// over a dedicated persistent HTTP/1.1 keep-alive connection.
 pub fn fetch_display_frame_rgba(id: &str) -> Option<(u32, u32, Vec<u8>)> {
     let tok_hdr = token_header_line();
     let req = format!(
-        "GET /displays/{id}/frame.rgba HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\n{tok_hdr}Connection: close\r\n\r\n"
+        "GET /displays/{id}/frame.rgba HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\n{tok_hdr}Connection: keep-alive\r\n\r\n"
     );
-    let raw = bridge_exchange(
+    let resp = bridge_exchange_pooled(
+        crate::http_pool::shared_frame_pool(),
         req.as_bytes(),
         Duration::from_millis(600),
         Duration::from_secs(3),
         Duration::from_secs(2),
     )?;
-    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
-    let headers = String::from_utf8_lossy(&raw[..sep]);
-    let status_line = headers.lines().next().unwrap_or("");
-    if !status_line.contains(" 200 ") {
+    if resp.status != 200 {
         return None;
     }
-    let mut w: u32 = 0;
-    let mut h: u32 = 0;
-    for line in headers.lines().skip(1) {
-        if let Some((k, v)) = line.split_once(':') {
-            match k.trim().to_ascii_lowercase().as_str() {
-                "x-display-width" => w = v.trim().parse().unwrap_or(0),
-                "x-display-height" => h = v.trim().parse().unwrap_or(0),
-                _ => {}
-            }
-        }
-    }
-    let body = raw[sep + 4..].to_vec();
-    if w == 0 || h == 0 || body.len() != (w as usize) * (h as usize) * 4 {
+    let w: u32 = resp.header("x-display-width")?.parse().ok()?;
+    let h: u32 = resp.header("x-display-height")?.parse().ok()?;
+    if w == 0 || h == 0 || resp.body.len() != (w as usize) * (h as usize) * 4 {
         return None;
     }
-    Some((w, h, body))
+    Some((w, h, resp.body))
 }
 
 pub fn decide_approval(id: &str, approve: bool) -> bool {
@@ -669,27 +655,16 @@ fn has_local_server_pid() -> bool {
     }
 }
 
-/// Send an HTTP/1.1 request to the local World bridge and return the raw response bytes.
+/// Resolve the active local bridge endpoint.
 /// Prefers `~/.world/bridge.sock` (immune to TCP port-forwarding collisions on 127.0.0.1:47832).
 /// Falls back to `127.0.0.1:BRIDGE_PORT` only when `bridge.sock` does not exist AND a local
 /// `server.pid` is alive (backwards compatibility with older local servers).
-fn bridge_exchange(
-    req: &[u8],
-    connect_timeout: Duration,
-    read_timeout: Duration,
-    write_timeout: Duration,
-) -> Option<Vec<u8>> {
+fn resolve_bridge_endpoint() -> Option<crate::http_pool::Endpoint> {
     #[cfg(unix)]
     {
         let sock = bridge_socket_path();
         if sock.exists() {
-            let mut stream = UnixStream::connect(&sock).ok()?;
-            let _ = stream.set_read_timeout(Some(read_timeout));
-            let _ = stream.set_write_timeout(Some(write_timeout));
-            stream.write_all(req).ok()?;
-            let mut raw = Vec::new();
-            let _ = stream.read_to_end(&mut raw);
-            return Some(raw);
+            return Some(crate::http_pool::Endpoint::Unix(sock));
         }
     }
 
@@ -700,29 +675,34 @@ fn bridge_exchange(
     }
 
     let addr: SocketAddr = format!("127.0.0.1:{BRIDGE_PORT}").parse().ok()?;
-    let mut stream = TcpStream::connect_timeout(&addr, connect_timeout).ok()?;
-    let _ = stream.set_read_timeout(Some(read_timeout));
-    let _ = stream.set_write_timeout(Some(write_timeout));
-    stream.write_all(req).ok()?;
-    let mut raw = Vec::new();
-    let _ = stream.read_to_end(&mut raw);
-    Some(raw)
+    Some(crate::http_pool::Endpoint::Tcp(addr))
+}
+
+fn bridge_exchange_pooled(
+    pool: &crate::http_pool::HttpPool,
+    req: &[u8],
+    connect_timeout: Duration,
+    read_timeout: Duration,
+    write_timeout: Duration,
+) -> Option<crate::http_pool::HttpResponse> {
+    let endpoint = resolve_bridge_endpoint()?;
+    pool.exchange(&endpoint, req, connect_timeout, read_timeout, write_timeout)
+        .ok()
 }
 
 fn http_request(method: &str, path: &str, body: Option<&str>) -> Option<String> {
     let payload = body.unwrap_or("");
     let tok_hdr = token_header_line();
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\n{tok_hdr}Connection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\n{tok_hdr}Connection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
         payload.len()
     );
-    let raw = bridge_exchange(
+    let resp = bridge_exchange_pooled(
+        crate::http_pool::shared_bridge_pool(),
         req.as_bytes(),
         Duration::from_millis(800),
         Duration::from_secs(2),
         Duration::from_secs(2),
     )?;
-    let text = String::from_utf8_lossy(&raw);
-    let (_, body_part) = text.split_once("\r\n\r\n")?;
-    Some(body_part.to_string())
+    Some(String::from_utf8_lossy(&resp.body).into_owned())
 }

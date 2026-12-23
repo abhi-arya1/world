@@ -46,6 +46,90 @@ fn clean_opt(s: Option<String>, max_len: usize) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
+/// Explicit lifecycle state machine for Live Activities.
+/// Terminal states (`Done`, `Failed`, `Cancelled`) cannot transition back to `Running`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityStatus {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+impl ActivityStatus {
+    /// Parse a persisted/wire `state` string (backwards-compatible with `"active"` and `"ended"`).
+    pub fn from_state_str(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "active" | "running" => Self::Running,
+            "failed" | "error" => Self::Failed,
+            "cancelled" | "canceled" => Self::Cancelled,
+            "ended" | "done" | "completed" => Self::Done,
+            _ => Self::Done,
+        }
+    }
+
+    /// Infer the terminal `ActivityStatus` for an end request from its optional tone/status.
+    pub fn terminal_from_end_request(req: &EndActivityRequest) -> Self {
+        if let Some(tone) = req.tone.as_deref().map(str::trim) {
+            if tone.eq_ignore_ascii_case("error")
+                || tone.eq_ignore_ascii_case("failed")
+                || tone.eq_ignore_ascii_case("danger")
+            {
+                return Self::Failed;
+            }
+            if tone.eq_ignore_ascii_case("cancelled") || tone.eq_ignore_ascii_case("canceled") {
+                return Self::Cancelled;
+            }
+        }
+        if let Some(status) = req.status.as_deref().map(str::trim) {
+            let low = status.to_ascii_lowercase();
+            if low == "cancelled" || low == "canceled" {
+                return Self::Cancelled;
+            }
+            if low == "failed" || low.starts_with("failed:") {
+                return Self::Failed;
+            }
+        }
+        Self::Done
+    }
+
+    #[allow(dead_code)]
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Done | Self::Failed | Self::Cancelled)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    /// Legal transitions: `Running` may stay `Running` or enter any terminal state.
+    /// Terminal states (`Done`, `Failed`, `Cancelled`) are final and cannot mutate back to `Running`
+    /// or switch to another terminal state.
+    pub fn can_transition_to(self, _next: Self) -> bool {
+        match self {
+            Self::Running => true,
+            Self::Done | Self::Failed | Self::Cancelled => false,
+        }
+    }
+
+    /// Validate a lifecycle transition, returning a clear error if illegal.
+    pub fn transition_to(self, next: Self) -> Result<Self> {
+        ensure!(
+            self.can_transition_to(next),
+            "illegal activity transition: cannot move from terminal state '{}' to '{}'",
+            self.as_str(),
+            next.as_str()
+        );
+        Ok(next)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ActivityRecord {
     pub id: String,
@@ -64,6 +148,24 @@ pub struct ActivityRecord {
     pub state: String,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
+}
+
+impl ActivityRecord {
+    /// Canonical lifecycle status derived from `self.state` (and `self.tone` for legacy `"ended"` records).
+    pub fn lifecycle_status(&self) -> ActivityStatus {
+        let parsed = ActivityStatus::from_state_str(&self.state);
+        if parsed == ActivityStatus::Done && self.state.eq_ignore_ascii_case("ended") {
+            if let Some(tone) = self.tone.as_deref() {
+                if tone.eq_ignore_ascii_case("error") || tone.eq_ignore_ascii_case("failed") {
+                    return ActivityStatus::Failed;
+                }
+                if tone.eq_ignore_ascii_case("cancelled") || tone.eq_ignore_ascii_case("canceled") {
+                    return ActivityStatus::Cancelled;
+                }
+            }
+        }
+        parsed
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,6 +329,7 @@ pub fn update_activity(id: &str, req: UpdateActivityRequest) -> Result<(Activity
         bail!("activity '{id}' not found");
     };
     let rec = &mut list[pos];
+    rec.lifecycle_status().transition_to(ActivityStatus::Running)?;
     if let Some(title) = req.title {
         let trimmed: String = title.trim().chars().take(160).collect();
         ensure!(!trimmed.is_empty(), "activity title cannot be empty");
@@ -253,6 +356,8 @@ pub fn end_activity(id: &str, req: EndActivityRequest) -> Result<(ActivityRecord
         bail!("activity '{id}' not found");
     };
     let rec = &mut list[pos];
+    let target = ActivityStatus::terminal_from_end_request(&req);
+    rec.lifecycle_status().transition_to(target)?;
     if let Some(status) = req.status {
         rec.status = status.trim().chars().take(240).collect();
     }
@@ -468,7 +573,47 @@ mod tests {
         let roundtrip: ActivityRecord = serde_json::from_str(&serde_json::to_string(&ended).unwrap()).unwrap();
         assert_eq!(roundtrip, ended);
 
+        // Terminal activity cannot be updated back to active or ended a second time
+        let illegal_update = update_activity(
+            "build-99",
+            UpdateActivityRequest {
+                status: Some("zombie".into()),
+                ..Default::default()
+            },
+        );
+        assert!(illegal_update.is_err());
+        assert!(
+            illegal_update
+                .unwrap_err()
+                .to_string()
+                .contains("illegal activity transition")
+        );
+
+        let illegal_end = end_activity("build-99", EndActivityRequest::default());
+        assert!(illegal_end.is_err());
+
         unsafe { std::env::remove_var("WORLD_HOME") };
         let _ = std::fs::remove_dir_all(&tmp_home);
+    }
+
+    #[test]
+    fn activity_status_transition_matrix() {
+        assert!(ActivityStatus::Running.can_transition_to(ActivityStatus::Running));
+        assert!(ActivityStatus::Running.can_transition_to(ActivityStatus::Done));
+        assert!(ActivityStatus::Running.can_transition_to(ActivityStatus::Failed));
+        assert!(ActivityStatus::Running.can_transition_to(ActivityStatus::Cancelled));
+
+        for terminal in [
+            ActivityStatus::Done,
+            ActivityStatus::Failed,
+            ActivityStatus::Cancelled,
+        ] {
+            assert!(terminal.is_terminal());
+            assert!(!terminal.can_transition_to(ActivityStatus::Running));
+            assert!(!terminal.can_transition_to(ActivityStatus::Done));
+            assert!(!terminal.can_transition_to(ActivityStatus::Failed));
+            assert!(!terminal.can_transition_to(ActivityStatus::Cancelled));
+            assert!(terminal.transition_to(ActivityStatus::Running).is_err());
+        }
     }
 }

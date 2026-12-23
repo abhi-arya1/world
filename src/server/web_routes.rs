@@ -2,7 +2,8 @@
 //! and Chrome extension browser-fetch routes (`/browser/fetch`, `/browser/jobs/*`).
 
 use super::displays_routes::check_display_control_locked;
-use super::{BrowserFetchJob, RespBody, ServerState, err_resp, json_resp};
+use super::fs_routes::BrowserFetchJob;
+use super::{RespBody, ServerState, err_resp, json_resp};
 use crate::platform::{DesktopDriver, cdp};
 use crate::types::Step;
 use anyhow::{Context, Result};

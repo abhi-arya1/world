@@ -1,0 +1,425 @@
+//! CLI handlers for apps, approvals, webhooks, captures, and browser-fetch.
+use std::time::Duration;
+
+#[cfg(target_os = "macos")]
+use anyhow::ensure;
+use anyhow::{Context, Result};
+
+use crate::client::Client;
+use crate::types::{EventEmitRequest, EventsPollRequest};
+use crate::{AppsCmd, WebhookCmd, apps, config, ui};
+
+pub(crate) async fn handle_app(
+    url_only: bool,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let c = Client::resolve(server_arg, timeout, autostart).await?;
+    let st = c.status().await?;
+
+    // Prefer tailnet HTTPS URL (zero tokens); fall back to authenticated local bridge URL.
+    let url = if let Some(dns) = st.tailscale_dns.as_deref().filter(|s| !s.is_empty()) {
+        format!("https://{dns}/")
+    } else {
+        let token = std::fs::read_to_string(config::bridge_token_path())
+            .unwrap_or_default()
+            .trim()
+            .to_string();
+        if token.is_empty() {
+            "http://127.0.0.1:47832/".to_string()
+        } else {
+            format!("http://127.0.0.1:47832/?token={token}")
+        }
+    };
+
+    if url_only {
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "url": url }))?);
+        } else {
+            println!("{url}");
+        }
+        return Ok(());
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if server_arg.is_none() && std::path::Path::new("/Applications/World.app").exists() {
+            let status = std::process::Command::new("open")
+                .args(["-a", "/Applications/World.app"])
+                .status()
+                .context("launch /Applications/World.app")?;
+            ensure!(status.success(), "failed to launch /Applications/World.app");
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "app": "/Applications/World.app", "url": url }))?);
+            } else {
+                ui::ok_line("opened World.app");
+            }
+            return Ok(());
+        }
+    }
+
+    // Linux (or remote target): open the anti-slop Surface Host in a clean chromeless app window.
+    let profile_dir = config::state_dir().join("app-profile");
+    let _ = std::fs::create_dir_all(&profile_dir);
+    let browsers = [
+        "google-chrome",
+        "google-chrome-stable",
+        "chromium",
+        "chromium-browser",
+        "brave-browser",
+    ];
+    let mut launched: Option<&str> = None;
+    for bin in browsers {
+        let mut cmd = std::process::Command::new(bin);
+        cmd.arg(format!("--app={url}"))
+            .arg(format!("--user-data-dir={}", profile_dir.display()))
+            .arg("--class=WorldApp")
+            .arg("--window-size=1120,720")
+            .arg("--no-first-run")
+            .arg("--no-default-browser-check")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if cmd.spawn().is_ok() {
+            launched = Some(bin);
+            break;
+        }
+    }
+
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": launched.is_some(),
+                "browser": launched,
+                "url": url,
+            }))?
+        );
+    } else if let Some(b) = launched {
+        ui::ok_line(&format!("opened World Surface Host ({b})"));
+        ui::kv("URL", &ui::cyan(&url));
+    } else {
+        println!("{url}");
+    }
+    Ok(())
+}
+
+pub(crate) fn handle_apps(cmd: AppsCmd, json_mode: bool) -> Result<()> {
+    match cmd {
+        AppsCmd::Dir => {
+            let dir = apps::apps_dir();
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "dir": dir.display().to_string() }))?);
+            } else {
+                println!("{}", dir.display());
+            }
+            Ok(())
+        }
+        AppsCmd::List => {
+            let list = apps::list_apps()?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "apps_dir": apps::apps_dir().display().to_string(),
+                    "apps": list,
+                }))?);
+            } else if list.is_empty() {
+                ui::kv("Apps", &ui::dim("none"));
+                ui::next_step("Create an app", "world apps init <id>");
+            } else {
+                for a in &list {
+                    let dir = apps::app_dir(&a.id).map(|p| p.display().to_string()).unwrap_or_default();
+                    println!("  {:<22} {}  {}", ui::bold(&a.id), a.title, ui::dim(&dir));
+                }
+            }
+            Ok(())
+        }
+        AppsCmd::Init { id, title, description } => {
+            let (manifest, dir) = apps::init_app(&id, title.as_deref(), description.as_deref())?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "app": manifest, "path": dir.display().to_string() }))?);
+            } else {
+                ui::ok_line(&format!("created app {} at {}", ui::bold(&manifest.id), dir.display()));
+            }
+            Ok(())
+        }
+        AppsCmd::Fork { from, to } => {
+            let (manifest, dir) = apps::fork_app(&from, &to, None)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "app": manifest, "path": dir.display().to_string() }))?);
+            } else {
+                ui::ok_line(&format!("forked {} -> {} ({})", ui::bold(&from), ui::bold(&manifest.id), dir.display()));
+            }
+            Ok(())
+        }
+        AppsCmd::Checkpoint { id, message } => {
+            let res = apps::checkpoint_app(&id, &message)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&res)?);
+            } else {
+                let commit = res.get("commit").and_then(|v| v.as_str()).unwrap_or("ok");
+                ui::ok_line(&format!("checkpoint {} ({})", ui::bold(&id), ui::dim(commit)));
+            }
+            Ok(())
+        }
+        AppsCmd::Undo { id } => {
+            let summary = apps::undo_app(&id)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                let msg = summary.get("action").and_then(|v| v.as_str()).unwrap_or("reverted");
+                ui::ok_line(&format!("undid {}: {msg}", ui::bold(&id)));
+            }
+            Ok(())
+        }
+        AppsCmd::History { id, limit } => {
+            let commits = apps::app_history(&id, limit)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "commits": commits }))?);
+            } else if commits.is_empty() {
+                ui::kv("History", &ui::dim("no commits yet"));
+            } else {
+                for c in commits {
+                    let hash = c.get("commit").and_then(|v| v.as_str()).unwrap_or("?");
+                    let msg = c.get("message").and_then(|v| v.as_str()).unwrap_or("");
+                    let ts = c.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
+                    println!("  {}  {}  {}", ui::cyan(hash), msg, ui::dim(&ts.to_string()));
+                }
+            }
+            Ok(())
+        }
+        AppsCmd::Remove { id } => {
+            let removed = apps::remove_app(&id)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "removed": removed }))?);
+            } else if removed {
+                ui::ok_line(&format!("removed app {}", ui::bold(&id)));
+            } else {
+                ui::kv("App", &ui::dim(&format!("{id} not found")));
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) fn handle_webhook(cmd: WebhookCmd, json_mode: bool) -> Result<()> {
+    match cmd {
+        WebhookCmd::List => {
+            let list = apps::list_webhooks()?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "webhooks": list }))?);
+            } else if list.is_empty() {
+                ui::kv("Webhooks", &ui::dim("none"));
+            } else {
+                for h in list {
+                    println!("  {}  {}  {}", ui::bold(&h.id), h.url, ui::dim(&h.events.join(",")));
+                }
+            }
+            Ok(())
+        }
+        WebhookCmd::Add { url, events } => {
+            let hook = apps::add_webhook(&url, events)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "webhook": hook }))?);
+            } else {
+                ui::ok_line(&format!("registered webhook {} -> {}", ui::bold(&hook.id), hook.url));
+            }
+            Ok(())
+        }
+        WebhookCmd::Remove { id } => {
+            let removed = apps::remove_webhook(&id)?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "removed": removed }))?);
+            } else if removed {
+                ui::ok_line(&format!("removed webhook {}", ui::bold(&id)));
+            } else {
+                ui::kv("Webhook", &ui::dim(&format!("{id} not found")));
+            }
+            Ok(())
+        }
+    }
+}
+
+pub(crate) async fn handle_approve(
+    action: String,
+    app: Option<String>,
+    detail: String,
+    timeout_secs: u64,
+    no_wait: bool,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let parsed_detail: serde_json::Value =
+        serde_json::from_str(&detail).context("--detail must be valid JSON")?;
+    let rec = apps::create_approval(app, action, parsed_detail, Some("cli".to_string()))?;
+    let poll_timeout = timeout.max(Duration::from_secs(35));
+    let c = Client::resolve(server_arg, poll_timeout, autostart).await?;
+    let _ = c
+        .events_emit(&EventEmitRequest {
+            kind: "approval_requested".to_string(),
+            source: Some("cli".to_string()),
+            data: serde_json::to_value(&rec).unwrap_or_default(),
+        })
+        .await;
+    apps::dispatch_webhooks("approval", serde_json::to_value(&rec).unwrap_or_default());
+
+    if no_wait {
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "approval": rec }))?);
+        } else {
+            ui::ok_line(&format!("approval requested {} — {}", ui::bold(&rec.id), rec.action));
+        }
+        return Ok(());
+    }
+
+    if !json_mode {
+        eprintln!("  {} waiting for approval {} ({})", ui::dim("●"), ui::bold(&rec.id), rec.action);
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    let init = c
+        .events_poll(&EventsPollRequest {
+            since: None,
+            kinds: vec![],
+            wait_ms: Some(0),
+            limit: Some(1),
+        })
+        .await?;
+    let mut cursor = Some(init.next_seq);
+
+    loop {
+        // Also check disk directly in case approval happened before poll cursor
+        if let Ok(list) = apps::list_approvals(false) {
+            if let Some(found) = list.into_iter().find(|a| a.id == rec.id && a.status != "pending") {
+                if json_mode {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": found.status == "approved", "approval": found }))?);
+                } else if found.status == "approved" {
+                    ui::ok_line(&format!("approved {}", ui::bold(&found.id)));
+                } else {
+                    anyhow::bail!("denied approval {} ({})", found.id, found.action);
+                }
+                if found.status != "approved" {
+                    anyhow::bail!("approval denied");
+                }
+                return Ok(());
+            }
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            anyhow::bail!("timed out after {timeout_secs}s waiting for approval {}", rec.id);
+        }
+        let rem_ms = (deadline - now).as_millis().min(10_000) as u64;
+        let resp = c
+            .events_poll(&EventsPollRequest {
+                since: cursor,
+                kinds: vec!["approval_decided".to_string()],
+                wait_ms: Some(rem_ms.max(250)),
+                limit: Some(32),
+            })
+            .await?;
+        for ev in resp.events {
+            cursor = Some(ev.seq);
+            if ev.data.get("id").and_then(|v| v.as_str()) == Some(rec.id.as_str()) {
+                let status = ev.data.get("status").and_then(|v| v.as_str()).unwrap_or("denied");
+                if json_mode {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": status == "approved", "approval": ev.data }))?);
+                } else if status == "approved" {
+                    ui::ok_line(&format!("approved {}", ui::bold(&rec.id)));
+                }
+                if status != "approved" {
+                    anyhow::bail!("approval {} denied", rec.id);
+                }
+                return Ok(());
+            }
+        }
+        if resp.next_seq > cursor.unwrap_or(0) {
+            cursor = Some(resp.next_seq);
+        }
+    }
+}
+
+pub(crate) fn handle_captures(limit: usize, id: Option<String>, host: Option<String>, json_mode: bool) -> Result<()> {
+    let mut list = apps::list_api_captures(limit.max(100))?;
+    if let Some(h) = host {
+        let needle = h.to_lowercase();
+        list.retain(|c| c.host.to_lowercase().contains(&needle) || c.id.to_lowercase().contains(&needle));
+    }
+    if let Some(target) = id {
+        let needle = target.to_lowercase();
+        let found = list.into_iter().find(|c| c.id.to_lowercase() == needle || c.host.to_lowercase() == needle);
+        match found {
+            Some(cap) => {
+                println!("{}", serde_json::to_string_pretty(&cap)?);
+                return Ok(());
+            }
+            None => anyhow::bail!("capture '{target}' not found"),
+        }
+    }
+    let trimmed: Vec<_> = list.into_iter().take(limit).collect();
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "captures": trimmed }))?);
+    } else if trimmed.is_empty() {
+        ui::kv("Captures", &ui::dim("none yet — browse any site with the World Chrome extension loaded"));
+    } else {
+        for c in trimmed {
+            println!(
+                "  {}  {}  {}",
+                ui::bold(&c.id),
+                ui::bold_cyan(&c.host),
+                ui::dim(&format!("{} endpoints", c.endpoints.len()))
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn handle_browser_fetch(
+    url: String,
+    method: String,
+    body: Option<String>,
+    headers: Vec<String>,
+    host_match: Option<String>,
+    timeout_ms: u64,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let eff_timeout = timeout.max(Duration::from_millis(timeout_ms + 5000));
+    let c = Client::resolve(server_arg, eff_timeout, autostart).await?;
+    let mut hdr_map = serde_json::Map::new();
+    for h in headers {
+        if let Some((k, v)) = h.split_once(':') {
+            hdr_map.insert(k.trim().to_string(), serde_json::Value::String(v.trim().to_string()));
+        }
+    }
+    let payload = serde_json::json!({
+        "url": url,
+        "method": method.to_uppercase(),
+        "headers": hdr_map,
+        "body": body,
+        "host_match": host_match,
+        "timeout_ms": timeout_ms,
+    });
+    let resp = c.browser_fetch(&payload).await?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&resp)?);
+    } else if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
+        let st = resp.get("status").and_then(|v| v.as_u64()).unwrap_or(200);
+        ui::ok_line(&format!("HTTP {st} {}", ui::bold(&url)));
+        if let Some(j) = resp.get("json").filter(|v| !v.is_null()) {
+            println!("{}", serde_json::to_string_pretty(j)?);
+        } else if let Some(b) = resp.get("body").and_then(|v| v.as_str()) {
+            println!("{b}");
+        }
+    } else {
+        let err = resp.get("error").and_then(|v| v.as_str()).unwrap_or("browser fetch failed");
+        anyhow::bail!("{err}");
+    }
+    Ok(())
+}
+

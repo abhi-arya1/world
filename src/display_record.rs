@@ -1,7 +1,7 @@
 //! Trajectory recording & PR proof videos for isolated virtual displays.
 //! Captures JPEG frames + `trace.jsonl` under `~/.world/recordings/<rec_id>/` and auto-muxes MP4 via `ffmpeg`.
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -27,6 +27,56 @@ const FFMPEG_MISSING_NOTE: &str =
     "ffmpeg not found on PATH; frames and trace.jsonl saved — install ffmpeg to auto-mux MP4";
 
 fn default_true() -> bool { true }
+
+/// Explicit lifecycle state machine for display trajectory recordings.
+/// Serializes as snake_case strings (`"recording"`, `"finalizing"`, `"stopped"`, `"failed"`)
+/// so the wire JSON format of `RecordingInfo.status` stays 100% backwards-compatible.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordingState {
+    Recording,
+    Finalizing,
+    Stopped,
+    Failed,
+}
+
+impl RecordingState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Recording => "recording",
+            Self::Finalizing => "finalizing",
+            Self::Stopped => "stopped",
+            Self::Failed => "failed",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Stopped | Self::Failed)
+    }
+
+    pub fn can_append_frames(self) -> bool {
+        matches!(self, Self::Recording)
+    }
+
+    pub fn can_transition_to(self, next: Self) -> bool {
+        match (self, next) {
+            (Self::Recording, Self::Finalizing | Self::Failed) => true,
+            (Self::Finalizing, Self::Stopped | Self::Failed) => true,
+            _ => false,
+        }
+    }
+
+    pub fn transition_to(self, next: Self) -> Result<Self> {
+        ensure!(
+            self.can_transition_to(next),
+            "illegal recording state transition: '{}' -> '{}'",
+            self.as_str(),
+            next.as_str()
+        );
+        Ok(next)
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecordingInfo {
@@ -67,6 +117,7 @@ pub struct TraceEvent {
 
 struct ActiveSession {
     info: RecordingInfo,
+    state: RecordingState,
     requested_out: Option<String>,
     stop_flag: Arc<AtomicBool>,
     frames_captured: Arc<AtomicU64>,
@@ -77,8 +128,26 @@ struct ActiveSession {
 impl ActiveSession {
     fn snapshot(&self) -> RecordingInfo {
         let mut info = self.info.clone();
+        info.status = self.state.as_str().to_string();
         info.frames_captured = self.frames_captured.load(Ordering::Relaxed);
         info
+    }
+
+    fn transition(&mut self, next: RecordingState) -> Result<()> {
+        self.state = self.state.transition_to(next)?;
+        self.info.status = self.state.as_str().to_string();
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn try_append_frame(&mut self) -> Result<u64> {
+        ensure!(
+            self.state.can_append_frames(),
+            "cannot append frame while recording is in state '{}'",
+            self.state.as_str()
+        );
+        let next = self.frames_captured.fetch_add(1, Ordering::Relaxed) + 1;
+        Ok(next)
     }
 }
 
@@ -136,7 +205,7 @@ impl DisplayRecorder {
         let info = RecordingInfo {
             id: rec_id,
             display_id: display_id.to_string(),
-            status: "recording".to_string(),
+            status: RecordingState::Recording.as_str().to_string(),
             started_at_ms,
             stopped_at_ms: None,
             fps,
@@ -154,8 +223,8 @@ impl DisplayRecorder {
         )?;
 
         let session = ActiveSession {
-            info: info.clone(), requested_out: req.out, stop_flag, frames_captured,
-            trace_file, sampler: Some(sampler),
+            info: info.clone(), state: RecordingState::Recording, requested_out: req.out,
+            stop_flag, frames_captured, trace_file, sampler: Some(sampler),
         };
 
         let mut guard = self.state.lock().map_err(|_| anyhow!("recorder lock poisoned"))?;
@@ -172,7 +241,11 @@ impl DisplayRecorder {
     pub fn append_trace(&self, display_id: &str, kind: &str, detail: serde_json::Value) {
         let target = {
             let Ok(guard) = self.state.lock() else { return };
-            guard.active.get(display_id).map(|s| (s.info.started_at_ms, Arc::clone(&s.trace_file)))
+            guard
+                .active
+                .get(display_id)
+                .filter(|s| s.state.can_append_frames())
+                .map(|s| (s.info.started_at_ms, Arc::clone(&s.trace_file)))
         };
         if let Some((started_at_ms, trace_file)) = target {
             record_trace_event(&trace_file, started_at_ms, kind, detail);
@@ -182,8 +255,19 @@ impl DisplayRecorder {
     pub fn stop(&self, display_id: &str) -> Result<RecordingInfo> {
         let mut session = {
             let mut guard = self.state.lock().map_err(|_| anyhow!("recorder lock poisoned"))?;
-            guard.active.remove(display_id)
-                .ok_or_else(|| anyhow!("no active recording for display {:?}", display_id))?
+            if let Some(mut s) = guard.active.remove(display_id) {
+                s.transition(RecordingState::Finalizing)?;
+                s
+            } else if let Some(prev) = guard.history.get(display_id) {
+                bail!(
+                    "recording '{}' for display {:?} is already in terminal state '{}'",
+                    prev.id,
+                    display_id,
+                    prev.status
+                );
+            } else {
+                bail!("no active recording for display {:?}", display_id);
+            }
         };
 
         session.stop_flag.store(true, Ordering::SeqCst);
@@ -198,12 +282,26 @@ impl DisplayRecorder {
         let (mp4_path, note) = if frames_captured == 0 {
             (None, Some("no frames were captured during recording".to_string()))
         } else {
-            let target_mp4 = resolve_mp4_output_path(&out_dir, session.requested_out.as_deref())?;
-            mux_frames_to_mp4(&out_dir.join("frames"), session.info.fps, &target_mp4)
+            match resolve_mp4_output_path(&out_dir, session.requested_out.as_deref()) {
+                Ok(target_mp4) => {
+                    mux_frames_to_mp4(&out_dir.join("frames"), session.info.fps, &target_mp4)
+                }
+                Err(err) => {
+                    let _ = session.transition(RecordingState::Failed);
+                    let mut failed_info = session.info;
+                    failed_info.stopped_at_ms = Some(stopped_at_ms);
+                    failed_info.frames_captured = frames_captured;
+                    failed_info.note = Some(err.to_string());
+                    if let Ok(mut guard) = self.state.lock() {
+                        guard.history.insert(display_id.to_string(), failed_info);
+                    }
+                    return Err(err);
+                }
+            }
         };
 
+        session.transition(RecordingState::Stopped)?;
         let mut info = session.info;
-        info.status = "stopped".to_string();
         info.stopped_at_ms = Some(stopped_at_ms);
         info.frames_captured = frames_captured;
         info.mp4_path = mp4_path;
@@ -440,6 +538,134 @@ mod tests {
         let resolved = resolve_mp4_output_path(&base, Some(&custom_str)).expect("custom");
         assert_eq!(resolved, custom);
         assert!(base.join("nested").is_dir());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn recording_state_transition_guards_and_serialization() {
+        assert_eq!(
+            serde_json::to_value(RecordingState::Recording).unwrap(),
+            serde_json::json!("recording")
+        );
+        assert_eq!(
+            serde_json::to_value(RecordingState::Finalizing).unwrap(),
+            serde_json::json!("finalizing")
+        );
+        assert_eq!(
+            serde_json::to_value(RecordingState::Stopped).unwrap(),
+            serde_json::json!("stopped")
+        );
+        assert_eq!(
+            serde_json::to_value(RecordingState::Failed).unwrap(),
+            serde_json::json!("failed")
+        );
+
+        assert!(RecordingState::Recording.can_append_frames());
+        assert!(!RecordingState::Finalizing.can_append_frames());
+        assert!(!RecordingState::Stopped.can_append_frames());
+        assert!(!RecordingState::Failed.can_append_frames());
+
+        // Valid happy path: Recording -> Finalizing -> Stopped
+        let s = RecordingState::Recording
+            .transition_to(RecordingState::Finalizing)
+            .unwrap();
+        let s = s.transition_to(RecordingState::Stopped).unwrap();
+        assert!(s.is_terminal());
+
+        // Valid failure paths
+        assert!(
+            RecordingState::Recording
+                .transition_to(RecordingState::Failed)
+                .is_ok()
+        );
+        assert!(
+            RecordingState::Finalizing
+                .transition_to(RecordingState::Failed)
+                .is_ok()
+        );
+
+        // Illegal transitions
+        assert!(
+            RecordingState::Recording
+                .transition_to(RecordingState::Stopped)
+                .is_err()
+        );
+        assert!(
+            RecordingState::Stopped
+                .transition_to(RecordingState::Finalizing)
+                .is_err()
+        );
+        assert!(
+            RecordingState::Stopped
+                .transition_to(RecordingState::Stopped)
+                .is_err()
+        );
+        assert!(
+            RecordingState::Stopped
+                .transition_to(RecordingState::Recording)
+                .is_err()
+        );
+        assert!(
+            RecordingState::Failed
+                .transition_to(RecordingState::Recording)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn cannot_append_frames_after_stop_or_stop_already_stopped_recording() {
+        let base = std::env::temp_dir().join(format!("world-rec-sm-{}", now_unix_ms()));
+        fs::create_dir_all(&base).unwrap();
+        let trace_path = base.join("trace.jsonl");
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&trace_path)
+            .unwrap();
+
+        let mut session = ActiveSession {
+            info: RecordingInfo {
+                id: "rec-test-1".into(),
+                display_id: "disp-1".into(),
+                status: RecordingState::Recording.as_str().into(),
+                started_at_ms: 1000,
+                stopped_at_ms: None,
+                fps: 6,
+                cursor_trails: true,
+                frames_captured: 0,
+                out_dir: base.display().to_string(),
+                trace_path: trace_path.display().to_string(),
+                mp4_path: None,
+                note: None,
+            },
+            state: RecordingState::Recording,
+            requested_out: None,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            frames_captured: Arc::new(AtomicU64::new(0)),
+            trace_file: Arc::new(Mutex::new(BufWriter::new(file))),
+            sampler: None,
+        };
+
+        assert_eq!(session.try_append_frame().unwrap(), 1);
+        session.transition(RecordingState::Finalizing).unwrap();
+        assert!(session.try_append_frame().is_err());
+        session.transition(RecordingState::Stopped).unwrap();
+        assert!(session.try_append_frame().is_err());
+
+        // Stopping an already-stopped recording via DisplayRecorder returns an explicit error
+        let recorder = DisplayRecorder::new();
+        {
+            let mut guard = recorder.state.lock().unwrap();
+            guard
+                .history
+                .insert("disp-1".into(), session.snapshot());
+        }
+        let err = recorder.stop("disp-1").unwrap_err();
+        assert!(
+            err.to_string().contains("already in terminal state 'stopped'"),
+            "unexpected error: {err}"
+        );
 
         let _ = fs::remove_dir_all(&base);
     }

@@ -2,47 +2,48 @@
 //! with Rex-style automatic owner-only authentication via tailscaled LocalAPI / Tailscale Serve / userspace node.
 
 mod activities_routes;
+mod apps_routes;
+mod bridge;
 mod comms;
+mod desktop_routes;
 mod displays_routes;
+mod fs_routes;
 mod run_engine;
-mod service;
+mod runtime;
 mod security;
+mod service;
 mod web_routes;
 
-use security::{
-    attach_bridge_cors, bridge_resp, constant_time_eq, is_allowed_bridge_origin,
-    is_allowed_tailscale_extension_origin, is_approval_decision_path,
-    is_bridge_query_token_route, is_valid_loopback_host,
-};
-
-pub use service::{install_service, start_background, stop_background, uninstall_service};
-use run_engine::{execute_run, execute_shell, read_file_b64, wait_after_open, write_file_b64};
-use crate::apps;
-use crate::config;
-use crate::events::{EventBus, event_matches_filter};
-use crate::mods;
-use crate::platform::{DesktopDriver, Platform};
-use crate::sdk;
-use crate::tailscale::{self, AuthPolicy, ManagedNode, SelfIdentity, TailscaleMode};
-use crate::types::*;
-use anyhow::{Context, Result, anyhow, ensure};
-use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use bytes::Bytes;
-use http_body_util::combinators::BoxBody;
-use http_body_util::{BodyExt, Full, Limited, StreamBody};
-use hyper::body::Frame;
-use hyper::server::conn::http1;
-use hyper::service::service_fn;
-use hyper::{Method, Request, Response, StatusCode};
-use hyper_util::rt::TokioIo;
-use serde::Serialize;
-use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::net::{TcpListener, UnixListener};
+
+use anyhow::{Result, ensure};
+use bytes::Bytes;
+use http_body_util::combinators::BoxBody;
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{Method, Request, Response, StatusCode};
+use serde::Serialize;
 use tokio::sync::Semaphore;
-use tokio_stream::wrappers::ReceiverStream;
+
+use bridge::{handle_bridge_request, handle_bridge_request_authed, handle_mcp_http, sse_events_response};
+use fs_routes::BrowserFetchHub;
+use security::{
+    constant_time_eq, is_allowed_tailscale_extension_origin, is_approval_decision_path,
+};
+
+pub use runtime::run_foreground;
+pub use service::{install_service, start_background, stop_background, uninstall_service};
+
+use crate::apps;
+use crate::config;
+use crate::events::EventBus;
+use crate::platform::{DesktopDriver, Platform};
+use crate::sdk;
+use crate::tailscale::{AuthPolicy, SelfIdentity, TailscaleMode};
+use crate::types::{
+    AxMode, BRIDGE_TOKEN_HEADER, ControlInfo, CoordSpace, DISPLAY_HEADER, ErrorResponse,
+    MAX_BODY_BYTES, NATIVE_HEADER, Rect, WindowInfo,
+};
 
 type RespBody = BoxBody<Bytes, std::convert::Infallible>;
 
@@ -73,50 +74,6 @@ fn env_truthy(key: &str) -> bool {
 /// Clear the TCC prompt stamp so the next explicit permission check can re-prompt.
 pub fn clear_tcc_prompt_stamp() {
     let _ = std::fs::remove_file(config::default_tcc_prompt_stamp_path());
-}
-
-/// Never spam macOS TCC prompts on routine server starts/restarts.
-/// Only trigger native OS permission dialogs when explicitly opted in via WORLD_PROMPT_PERMISSIONS=1
-/// (and not suppressed by --no-prompt / WORLD_NO_PROMPT=1).
-fn maybe_prompt_permissions_on_startup(no_prompt: bool) {
-    if no_prompt || env_truthy("WORLD_NO_PROMPT") || !env_truthy("WORLD_PROMPT_PERMISSIONS") {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let stamp = config::default_tcc_prompt_stamp_path();
-        if stamp.is_file() {
-            return;
-        }
-        let report = crate::platform::prompt_missing_permissions();
-        if report.prompted_screen_recording || report.prompted_accessibility {
-            if let Some(p) = stamp.parent() {
-                let _ = config::ensure_private_dir(p);
-            }
-            let _ = std::fs::write(
-                &stamp,
-                format!(
-                    "screen_recording={} accessibility={}\n",
-                    report.screen_recording_granted, report.accessibility_granted
-                ),
-            );
-            let mut missing = Vec::new();
-            if !report.screen_recording_granted {
-                missing.push("Screen Recording");
-            }
-            if !report.accessibility_granted {
-                missing.push("Accessibility");
-            }
-            if !missing.is_empty() {
-                eprintln!(
-                    "  permissions: requested macOS {} access (enable world in System Settings -> Privacy & Security)",
-                    missing.join(" & ")
-                );
-            }
-        } else {
-            let _ = std::fs::remove_file(&stamp);
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,7 +122,8 @@ impl CoordMapper {
         screen: (u16, u16),
         last_view: Option<LastView>,
     ) -> Result<Self> {
-        let wants_image = coord_space == CoordSpace::Image || coord_width.is_some() || coord_height.is_some();
+        let wants_image =
+            coord_space == CoordSpace::Image || coord_width.is_some() || coord_height.is_some();
         if !wants_image {
             return Ok(Self::identity());
         }
@@ -202,7 +160,8 @@ impl CoordMapper {
         }
         // Fallback if no prior `see` has been recorded yet: assume default max_width=1024 full-screen capture
         let out_w = (screen.0 as u32).min(1024).max(1);
-        let out_h = ((u64::from(screen.1) * u64::from(out_w)) / u64::from(screen.0.max(1))).max(1) as u32;
+        let out_h =
+            ((u64::from(screen.1) * u64::from(out_w)) / u64::from(screen.0.max(1))).max(1) as u32;
         Ok(Self {
             scale_x: sw / (out_w as f32),
             scale_y: sh / (out_h as f32),
@@ -215,85 +174,6 @@ impl CoordMapper {
         let sx = (x as f32 * self.scale_x).round() as i32 + self.offset_x;
         let sy = (y as f32 * self.scale_y).round() as i32 + self.offset_y;
         (sx, sy)
-    }
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct BrowserFetchJob {
-    id: String,
-    url: String,
-    method: String,
-    #[serde(default)]
-    headers: std::collections::BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    body: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    host_match: Option<String>,
-}
-
-struct BrowserFetchHub {
-    queue: tokio::sync::Mutex<std::collections::VecDeque<BrowserFetchJob>>,
-    waiters: tokio::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
-    notify: tokio::sync::Notify,
-}
-
-impl BrowserFetchHub {
-    fn new() -> Self {
-        Self {
-            queue: tokio::sync::Mutex::new(std::collections::VecDeque::new()),
-            waiters: tokio::sync::Mutex::new(std::collections::HashMap::new()),
-            notify: tokio::sync::Notify::new(),
-        }
-    }
-
-    async fn enqueue(&self, job: BrowserFetchJob) -> tokio::sync::oneshot::Receiver<serde_json::Value> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        {
-            let mut w = self.waiters.lock().await;
-            w.insert(job.id.clone(), tx);
-        }
-        {
-            let mut q = self.queue.lock().await;
-            q.push_back(job);
-        }
-        self.notify.notify_waiters();
-        rx
-    }
-
-    async fn next_job(&self, timeout: Duration) -> Option<BrowserFetchJob> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            {
-                let mut q = self.queue.lock().await;
-                if let Some(job) = q.pop_front() {
-                    return Some(job);
-                }
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return None;
-            }
-            let rem = deadline - now;
-            let _ = tokio::time::timeout(rem, self.notify.notified()).await;
-        }
-    }
-
-    async fn complete(&self, id: &str, result: serde_json::Value) -> bool {
-        let tx = {
-            let mut w = self.waiters.lock().await;
-            w.remove(id)
-        };
-        if let Some(tx) = tx {
-            let _ = tx.send(result);
-            true
-        } else {
-            false
-        }
-    }
-
-    async fn cancel(&self, id: &str) {
-        let mut w = self.waiters.lock().await;
-        w.remove(id);
     }
 }
 
@@ -369,7 +249,8 @@ pub(super) fn collect_inline_ax(
 }
 
 fn json_resp<T: Serialize>(code: StatusCode, body: &T) -> Response<RespBody> {
-    let bytes = serde_json::to_vec(body).unwrap_or_else(|_| br#"{"ok":false,"error":"encode"}"#.to_vec());
+    let bytes = serde_json::to_vec(body)
+        .unwrap_or_else(|_| br#"{"ok":false,"error":"encode"}"#.to_vec());
     Response::builder()
         .status(code)
         .header("content-type", "application/json")
@@ -408,15 +289,24 @@ async fn handle_request(
     let headers = req.headers().clone();
 
     if transport == TransportKind::LocalBridge || transport == TransportKind::LocalBridgeUnix {
-        return Ok(
-            handle_bridge_request(state, transport, method, &path, &query, &headers, req.into_body())
-                .await,
-        );
+        return Ok(handle_bridge_request(
+            state,
+            transport,
+            method,
+            &path,
+            &query,
+            &headers,
+            req.into_body(),
+        )
+        .await);
     }
 
     // Handle browser origins on Tailscale Serve: allow same-origin (dashboard served at https://<world-device>.ts.net/)
     // and allowlisted chrome-extension:// / moz-extension:// origins; block unrelated third-party sites.
-    let origin = headers.get("origin").and_then(|v| v.to_str().ok()).map(str::to_string);
+    let origin = headers
+        .get("origin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let target_display = headers
         .get(DISPLAY_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -442,7 +332,10 @@ async fn handle_request(
     if origin.is_some()
         && !(transport == TransportKind::TailscaleServeUnix && (is_ext_origin || is_same_origin))
     {
-        return Ok(err_resp(StatusCode::FORBIDDEN, "cross-origin browser requests rejected"));
+        return Ok(err_resp(
+            StatusCode::FORBIDDEN,
+            "cross-origin browser requests rejected",
+        ));
     }
     if transport == TransportKind::TailscaleServeUnix && is_ext_origin && method == Method::OPTIONS {
         return Ok(Response::builder()
@@ -502,7 +395,11 @@ async fn handle_request(
         && (path == "/" || path == "/ui" || path == "/app")
     {
         let html = crate::web_ui::render_surface_host_html();
-        let body = if method == Method::HEAD { Bytes::new() } else { Bytes::from(html.as_bytes().to_vec()) };
+        let body = if method == Method::HEAD {
+            Bytes::new()
+        } else {
+            Bytes::from(html.as_bytes().to_vec())
+        };
         return Ok(Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "text/html; charset=utf-8")
@@ -517,7 +414,11 @@ async fn handle_request(
             }
             _ => sdk::WORLD_CSS.to_string(),
         };
-        let body = if method == Method::HEAD { Bytes::new() } else { Bytes::from(combined.into_bytes()) };
+        let body = if method == Method::HEAD {
+            Bytes::new()
+        } else {
+            Bytes::from(combined.into_bytes())
+        };
         return Ok(Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "text/css; charset=utf-8")
@@ -527,7 +428,11 @@ async fn handle_request(
     }
     if (method == Method::GET || method == Method::HEAD) && path == "/sdk/theme.css" {
         let css = apps::read_theme_css().unwrap_or_default();
-        let body = if method == Method::HEAD { Bytes::new() } else { Bytes::from(css.into_bytes()) };
+        let body = if method == Method::HEAD {
+            Bytes::new()
+        } else {
+            Bytes::from(css.into_bytes())
+        };
         return Ok(Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "text/css; charset=utf-8")
@@ -536,7 +441,11 @@ async fn handle_request(
             .unwrap());
     }
     if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.js" {
-        let body = if method == Method::HEAD { Bytes::new() } else { Bytes::from(sdk::WORLD_JS.as_bytes().to_vec()) };
+        let body = if method == Method::HEAD {
+            Bytes::new()
+        } else {
+            Bytes::from(sdk::WORLD_JS.as_bytes().to_vec())
+        };
         return Ok(Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "application/javascript; charset=utf-8")
@@ -566,9 +475,15 @@ async fn handle_request(
 
     // On Tailscale Serve, expose /bridge/* directly using Tailscale identity (zero bridge token needed!)
     if transport == TransportKind::TailscaleServeUnix && path.starts_with("/bridge/") {
-        let resp =
-            handle_bridge_request_authed(state, method, &path, &query, origin.as_deref(), req.into_body())
-                .await;
+        let resp = handle_bridge_request_authed(
+            state,
+            method,
+            &path,
+            &query,
+            origin.as_deref(),
+            req.into_body(),
+        )
+        .await;
         return Ok(resp);
     }
 
@@ -595,7 +510,12 @@ async fn handle_request(
     let _permit = if needs_lock {
         match state.exec_lock.clone().acquire_owned().await {
             Ok(p) => Some(p),
-            Err(_) => return Ok(err_resp(StatusCode::SERVICE_UNAVAILABLE, "server shutting down")),
+            Err(_) => {
+                return Ok(err_resp(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "server shutting down",
+                ));
+            }
         }
     } else {
         None
@@ -634,525 +554,6 @@ async fn handle_request(
     Ok(out)
 }
 
-
-fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
-    for pair in query.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            if k == key {
-                return Some(v);
-            }
-        }
-    }
-    None
-}
-
-
-
-fn sse_events_response(bus: Arc<EventBus>) -> Response<RespBody> {
-    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(64);
-    let mut sub = bus.subscribe();
-    tokio::spawn(async move {
-        let _ = tx.send(Ok(Frame::data(Bytes::from_static(b": connected
-
-")))).await;
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
-        loop {
-            tokio::select! {
-                ev = sub.recv() => {
-                    match ev {
-                        Ok(record) => {
-                            if let Ok(json) = serde_json::to_string(&record) {
-                                let chunk = format!("data: {json}
-
-");
-                                if tx.send(Ok(Frame::data(Bytes::from(chunk)))).await.is_err() {
-                                    break;
-                                }
-                            }
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-                _ = ping.tick() => {
-                    if tx.send(Ok(Frame::data(Bytes::from_static(b": keepalive
-
-")))).await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    let stream = ReceiverStream::new(rx);
-    let body = StreamBody::new(stream).boxed();
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "text/event-stream; charset=utf-8")
-        .header("cache-control", "no-cache")
-        .header("connection", "keep-alive")
-        .body(body)
-        .unwrap()
-}
-
-fn bridge_json<T: Serialize>(
-    code: StatusCode,
-    val: &T,
-    origin: Option<&str>,
-) -> Response<RespBody> {
-    let bytes = serde_json::to_vec(val)
-        .unwrap_or_else(|_| br#"{"ok":false,"error":"encode"}"#.to_vec());
-    bridge_resp(code, "application/json", bytes, origin)
-}
-
-
-
-async fn handle_bridge_request(
-    state: Arc<ServerState>,
-    transport: TransportKind,
-    method: Method,
-    path: &str,
-    query: &str,
-    headers: &hyper::HeaderMap,
-    body_stream: hyper::body::Incoming,
-) -> Response<RespBody> {
-    let origin = headers
-        .get("origin")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-
-    // Reject WebSocket/HTTP upgrade attempts on the bridge.
-    if headers.contains_key("upgrade") {
-        return bridge_json(
-            StatusCode::FORBIDDEN,
-            &ErrorResponse { ok: false, error: "upgrade requests rejected".into() },
-            None,
-        );
-    }
-
-    // Strict Host validation on TCP 127.0.0.1:47832 to defeat DNS rebinding.
-    if transport == TransportKind::LocalBridge {
-        let host_hdr = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if !is_valid_loopback_host(host_hdr) {
-            return bridge_json(
-                StatusCode::FORBIDDEN,
-                &ErrorResponse { ok: false, error: "invalid Host header for localhost bridge".into() },
-                None,
-            );
-        }
-    }
-
-    if method == Method::OPTIONS {
-        if let Some(ref o) = origin {
-            if !is_allowed_bridge_origin(o) {
-                return bridge_json(
-                    StatusCode::FORBIDDEN,
-                    &ErrorResponse { ok: false, error: "cross-origin request rejected".into() },
-                    None,
-                );
-            }
-        }
-        return bridge_resp(StatusCode::NO_CONTENT, "text/plain", Vec::new(), origin.as_deref());
-    }
-
-    // On TCP 127.0.0.1:47832, reject untrusted browser origins outright and require bridge_token.
-    if transport == TransportKind::LocalBridge {
-        if let Some(ref o) = origin {
-            if !is_allowed_bridge_origin(o) {
-                return bridge_json(
-                    StatusCode::FORBIDDEN,
-                    &ErrorResponse { ok: false, error: "cross-origin browser requests rejected".into() },
-                    None,
-                );
-            }
-        }
-
-        let header_tok = headers
-            .get(BRIDGE_TOKEN_HEADER)
-            .and_then(|v| v.to_str().ok());
-        let supplied = match header_tok {
-            Some(t) => Some(t),
-            None if is_bridge_query_token_route(&method, path) => query_param(query, "token"),
-            None => None,
-        };
-        if !supplied.is_some_and(|s| constant_time_eq(s.as_bytes(), state.bridge_token.as_bytes())) {
-            return bridge_json(
-                StatusCode::UNAUTHORIZED,
-                &ErrorResponse { ok: false, error: "invalid or missing x-world-token".into() },
-                origin.as_deref(),
-            );
-        }
-    }
-    // Note: TransportKind::LocalBridgeUnix (~/.world/bridge.sock, mode 0600) is OS-user-authenticated.
-
-    // World v0.5 shell, SDK, and SSE stream
-    if (method == Method::GET || method == Method::HEAD)
-        && (path == "/" || path == "/ui" || path == "/app")
-    {
-        return bridge_resp(
-            StatusCode::OK,
-            "text/html; charset=utf-8",
-            crate::web_ui::render_surface_host_html().as_bytes().to_vec(),
-            origin.as_deref(),
-        );
-    }
-    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.css" {
-        let combined = match apps::read_theme_css() {
-            Some(user_css) if !user_css.trim().is_empty() => {
-                format!("{}\n/* --- user theme.css --- */\n{}\n", sdk::WORLD_CSS, user_css)
-            }
-            _ => sdk::WORLD_CSS.to_string(),
-        };
-        return bridge_resp(
-            StatusCode::OK,
-            "text/css; charset=utf-8",
-            combined.into_bytes(),
-            origin.as_deref(),
-        );
-    }
-    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/theme.css" {
-        let css = apps::read_theme_css().unwrap_or_default();
-        return bridge_resp(
-            StatusCode::OK,
-            "text/css; charset=utf-8",
-            css.into_bytes(),
-            origin.as_deref(),
-        );
-    }
-    if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.js" {
-        return bridge_resp(
-            StatusCode::OK,
-            "application/javascript; charset=utf-8",
-            sdk::WORLD_JS.as_bytes().to_vec(),
-            origin.as_deref(),
-        );
-    }
-    if method == Method::GET && path == "/events/stream" {
-        return attach_bridge_cors(sse_events_response(state.events.clone()), origin.as_deref());
-    }
-
-    if path == "/apps"
-        || path.starts_with("/apps/")
-        || path.starts_with("/state/")
-        || path == "/ask"
-        || path == "/asks"
-        || path.starts_with("/asks/")
-        || path == "/webhooks"
-        || path.starts_with("/webhooks/")
-        || path == "/activities"
-        || path.starts_with("/activities/")
-        || path == "/approvals"
-        || path.starts_with("/approvals/")
-        || path == "/captures"
-        || path.starts_with("/captures/")
-        || path == "/browser/fetch"
-        || path == "/browser/jobs/next"
-        || path.starts_with("/browser/jobs/")
-        || path == "/displays"
-        || path.starts_with("/displays/")
-        || path == "/widgets"
-        || path.starts_with("/widgets/")
-        || path == "/notifications"
-        || path.starts_with("/notifications/")
-        || path == "/push/devices"
-        || path.starts_with("/push/devices/")
-        || path == "/me"
-        || path == "/snapshot"
-        || path == "/events/emit"
-    {
-        let body_bytes = match Limited::new(body_stream, MAX_BODY_BYTES).collect().await {
-            Ok(b) => b.to_bytes(),
-            Err(e) => {
-                let msg = format!("{e}");
-                let code = if msg.contains("length limit") {
-                    StatusCode::PAYLOAD_TOO_LARGE
-                } else {
-                    StatusCode::BAD_REQUEST
-                };
-                return bridge_json(
-                    code,
-                    &ErrorResponse { ok: false, error: format!("body error: {msg}") },
-                    origin.as_deref(),
-                );
-            }
-        };
-        let caller = if transport == TransportKind::LocalBridgeUnix {
-            "local-bridge-unix".to_string()
-        } else {
-            "local-bridge".to_string()
-        };
-        return match dispatch_v05(state, method, path, body_bytes, caller).await {
-            Ok(Some(r)) => attach_bridge_cors(r, origin.as_deref()),
-            Ok(None) => bridge_json(
-                StatusCode::NOT_FOUND,
-                &ErrorResponse { ok: false, error: format!("unknown route {path}") },
-                origin.as_deref(),
-            ),
-            Err(e) => bridge_json(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &ErrorResponse { ok: false, error: format!("{e:#}") },
-                origin.as_deref(),
-            ),
-        };
-    }
-
-    handle_bridge_request_authed(state, method, path, query, origin.as_deref(), body_stream).await
-}
-
-async fn handle_bridge_request_authed(
-    state: Arc<ServerState>,
-    method: Method,
-    path: &str,
-    query: &str,
-    origin: Option<&str>,
-    body_stream: hyper::body::Incoming,
-) -> Response<RespBody> {
-    let body = match Limited::new(body_stream, MAX_BODY_BYTES).collect().await {
-        Ok(b) => b.to_bytes(),
-        Err(e) => {
-            let msg = format!("{e}");
-            let code = if msg.contains("length limit") {
-                StatusCode::PAYLOAD_TOO_LARGE
-            } else {
-                StatusCode::BAD_REQUEST
-            };
-            return bridge_json(
-                code,
-                &ErrorResponse { ok: false, error: format!("body error: {msg}") },
-                origin,
-            );
-        }
-    };
-
-    match (method.clone(), path) {
-        (Method::GET, "/" | "/ui" | "/app") => {
-            let html = crate::web_ui::render_surface_host_html();
-            bridge_resp(
-                StatusCode::OK,
-                "text/html; charset=utf-8",
-                html.as_bytes().to_vec(),
-                origin,
-            )
-        }
-        (Method::GET, "/status" | "/mods")
-        | (Method::POST, "/mods/init" | "/mods/toggle" | "/mods/remove" | "/events/poll" | "/events/emit") => {
-            match dispatch(state.clone(), method, path, body, "local-bridge".into(), None).await {
-                Ok(r) => attach_bridge_cors(r, origin),
-                Err(e) => bridge_json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &ErrorResponse { ok: false, error: format!("{e:#}") },
-                    origin,
-                ),
-            }
-        }
-        (Method::GET, "/bridge/mods/browser") => {
-            let url_filter = query_param(query, "url");
-            match mods::browser_bundle(url_filter) {
-                Ok((version, bundle)) => bridge_json(
-                    StatusCode::OK,
-                    &serde_json::json!({ "ok": true, "version": version, "mods": bundle }),
-                    origin,
-                ),
-                Err(e) => bridge_json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &ErrorResponse { ok: false, error: format!("{e:#}") },
-                    origin,
-                ),
-            }
-        }
-        (Method::POST, "/bridge/emit") => {
-            let req: EventEmitRequest = match serde_json::from_slice(&body) {
-                Ok(r) => r,
-                Err(e) => {
-                    return bridge_json(
-                        StatusCode::BAD_REQUEST,
-                        &ErrorResponse { ok: false, error: format!("{e}") },
-                        origin,
-                    );
-                }
-            };
-            let src = req.source.unwrap_or_else(|| "bridge".to_string());
-            let ev = state.events.emit(req.kind.trim(), &src, req.data);
-            bridge_json(StatusCode::OK, &EventEmitResponse { ok: true, event: ev }, origin)
-        }
-        (Method::POST, "/bridge/clipboard") => {
-            let val: serde_json::Value = match serde_json::from_slice(&body) {
-                Ok(v) => v,
-                Err(e) => {
-                    return bridge_json(
-                        StatusCode::BAD_REQUEST,
-                        &ErrorResponse { ok: false, error: format!("{e}") },
-                        origin,
-                    );
-                }
-            };
-            let text = val.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let driver = state.driver.clone();
-            let res = tokio::task::spawn_blocking(move || driver.clipboard_set(&text)).await;
-            match res {
-                Ok(Ok(())) => bridge_json(StatusCode::OK, &serde_json::json!({ "ok": true }), origin),
-                _ => bridge_json(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    &ErrorResponse { ok: false, error: "clipboard write failed".into() },
-                    origin,
-                ),
-            }
-        }
-        _ => bridge_json(
-            StatusCode::NOT_FOUND,
-            &ErrorResponse { ok: false, error: format!("unknown bridge route {path}") },
-            origin,
-        ),
-    }
-}
-
-fn is_mcp_http_enabled() -> bool {
-    if let Ok(v) = std::env::var("WORLD_MCP_HTTP") {
-        let low = v.trim().to_ascii_lowercase();
-        if matches!(low.as_str(), "1" | "true" | "yes" | "on") {
-            return true;
-        }
-        if matches!(low.as_str(), "0" | "false" | "no" | "off") {
-            return false;
-        }
-    }
-    let path = config::settings_path();
-    if let Ok(raw) = std::fs::read_to_string(path) {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(b) = val.get("mcp_http_enabled").and_then(|v| v.as_bool()) {
-                return b;
-            }
-        }
-    }
-    false
-}
-
-/// Streamable HTTP MCP handler at `POST /mcp` (also handles `GET /mcp` status/info and `DELETE /mcp`).
-/// Gated by `mcp_http_enabled: true` in `~/.world/settings.json` (or `WORLD_MCP_HTTP=1`).
-/// Authentication is already enforced by the transport layer (Tailscale Serve owner-only identity or local Unix socket).
-async fn handle_mcp_http(
-    state: Arc<ServerState>,
-    method: Method,
-    body_stream: hyper::body::Incoming,
-) -> Response<RespBody> {
-    if !is_mcp_http_enabled() {
-        return json_resp(
-            StatusCode::FORBIDDEN,
-            &serde_json::json!({
-                "ok": false,
-                "error": "mcp_http_disabled",
-                "hint": "Enable HTTP MCP Endpoint (/mcp) in World.app Settings -> Server -> Tailscale (or set mcp_http_enabled: true in ~/.world/settings.json)."
-            }),
-        );
-    }
-
-    match method {
-        Method::GET | Method::HEAD => {
-            let body = if method == Method::HEAD {
-                Bytes::new()
-            } else {
-                serde_json::to_vec(&serde_json::json!({
-                    "ok": true,
-                    "protocol": "mcp-streamable-http",
-                    "protocolVersion": "2024-11-05",
-                    "server": "world",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "hostname": state.hostname,
-                    "exec_enabled": state.exec_enabled,
-                }))
-                .unwrap_or_default()
-                .into()
-            };
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("content-type", "application/json; charset=utf-8")
-                .header("cache-control", "no-store")
-                .body(full_body(body))
-                .unwrap()
-        }
-        Method::DELETE => Response::builder()
-            .status(StatusCode::NO_CONTENT)
-            .body(full_body(Bytes::new()))
-            .unwrap(),
-        Method::POST => {
-            let body_bytes = match Limited::new(body_stream, MAX_BODY_BYTES).collect().await {
-                Ok(b) => b.to_bytes(),
-                Err(e) => {
-                    return json_resp(
-                        StatusCode::BAD_REQUEST,
-                        &serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "id": serde_json::Value::Null,
-                            "error": { "code": -32700, "message": format!("body read failed: {e}") }
-                        }),
-                    );
-                }
-            };
-            let req_val: serde_json::Value = match serde_json::from_slice(&body_bytes) {
-                Ok(v) => v,
-                Err(e) => {
-                    return json_resp(
-                        StatusCode::BAD_REQUEST,
-                        &serde_json::json!({
-                            "jsonrpc": "2.0",
-                            "id": serde_json::Value::Null,
-                            "error": { "code": -32700, "message": format!("parse error: {e}") }
-                        }),
-                    );
-                }
-            };
-
-            let timeout = Duration::from_secs(60);
-            let expose_fs = state.exec_enabled;
-
-            if let Some(arr) = req_val.as_array() {
-                let mut out = Vec::new();
-                for item in arr {
-                    if let Some(resp) = crate::mcp::handle_jsonrpc_request(
-                        item,
-                        None,
-                        timeout,
-                        false,
-                        expose_fs,
-                    )
-                    .await
-                    {
-                        out.push(resp);
-                    }
-                }
-                if out.is_empty() {
-                    return Response::builder()
-                        .status(StatusCode::ACCEPTED)
-                        .body(full_body(Bytes::new()))
-                        .unwrap();
-                }
-                return json_resp(StatusCode::OK, &serde_json::Value::Array(out));
-            }
-
-            match crate::mcp::handle_jsonrpc_request(
-                &req_val,
-                None,
-                timeout,
-                false,
-                expose_fs,
-            )
-            .await
-            {
-                Some(resp) => json_resp(StatusCode::OK, &resp),
-                None => Response::builder()
-                    .status(StatusCode::ACCEPTED)
-                    .body(full_body(Bytes::new()))
-                    .unwrap(),
-            }
-        }
-        _ => Response::builder()
-            .status(StatusCode::METHOD_NOT_ALLOWED)
-            .header("allow", "POST, GET, DELETE, OPTIONS")
-            .body(full_body(Bytes::new()))
-            .unwrap(),
-    }
-}
-
 async fn dispatch(
     state: Arc<ServerState>,
     method: Method,
@@ -1172,546 +573,52 @@ async fn dispatch(
         } else {
             (state.driver.clone(), state.display.clone())
         };
-    match (method, path) {
-        (Method::GET, "/status" | "/health") => {
-            let (st, active, open_apps, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let st = driver.status()?;
-                let (active, wins) = driver.windows().unwrap_or((None, Vec::new()));
-                let mut open_apps: Vec<String> = Vec::new();
-                for w in &wins {
-                    if !w.app.is_empty() && !open_apps.iter().any(|a| a == &w.app) {
-                        open_apps.push(w.app.clone());
-                    }
-                }
-                let pointer = driver.pointer();
-                Ok((st, active, open_apps, pointer))
-            })
-            .await??;
-            let (ts_dns, ts_ip, ts_mode, ts_url, ts_auth_url) = state
-                .ts
-                .read()
-                .map(|g| {
-                    (
-                        g.self_id.as_ref().map(|s| s.dns_name.clone()),
-                        g.self_id.as_ref().map(|s| s.ip.to_string()),
-                        g.mode.clone(),
-                        g.url.clone(),
-                        g.auth_url.clone(),
-                    )
-                })
-                .unwrap_or((None, None, None, None, None));
-            let auth_mode = ts_mode.as_ref().map(|_| state.auth_policy.label().to_string());
-            Ok(json_resp(
-                StatusCode::OK,
-                &StatusResponse {
-                    ok: true,
-                    version: env!("CARGO_PKG_VERSION").to_string(),
-                    platform: st.platform.to_string(),
-                    hostname: state.hostname.clone(),
-                    screen: st.screen,
-                    screen_recording: st.screen_recording,
-                    accessibility: st.accessibility,
-                    exec_enabled: state.exec_enabled,
-                    pid: std::process::id(),
-                    active,
-                    pointer,
-                    open_apps,
-                    tailscale_dns: ts_dns,
-                    tailscale_ip: ts_ip,
-                    tailscale_mode: ts_mode,
-                    tailscale_url: ts_url,
-                    tailscale_auth_url: ts_auth_url,
-                    auth_mode,
-                    caller: Some(caller),
-                },
-            ))
-        }
-        (Method::GET, "/windows") => {
-            let hostname = state.hostname.clone();
-            let exec_enabled = state.exec_enabled;
-            let control = displays_routes::display_control_label(&state, target_display.as_deref());
-            let (st, active, windows, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let st = driver.status()?;
-                let (active, windows) = driver.windows()?;
-                let pointer = driver.pointer();
-                Ok((st, active, windows, pointer))
-            })
-            .await??;
-            let mut val = serde_json::to_value(&WindowsResponse {
-                ok: true,
-                screen: st.screen,
-                active,
-                pointer,
-                windows,
-                version: Some(env!("CARGO_PKG_VERSION").to_string()),
-                platform: Some(st.platform.to_string()),
-                hostname: Some(hostname),
-                exec_enabled: Some(exec_enabled),
-                screen_recording: Some(st.screen_recording),
-                accessibility: Some(st.accessibility),
-            })?;
-            if let (Some(ctrl), Some(obj)) = (control, val.as_object_mut()) {
-                obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
-            }
-            Ok(json_resp(StatusCode::OK, &val))
-        }
-        (Method::POST, "/see") => {
-            let req: SeeRequest = if body.is_empty() {
-                SeeRequest {
-                    max_width: 1024,
-                    quality: 78,
-                    format: ImageFormatKind::Jpeg,
-                    region: None,
-                    windows: false,
-                    cursor: false,
-                    ax: AxMode::None,
-                    ax_limit: None,
-                }
-            } else {
-                serde_json::from_slice(&body).context("invalid SeeRequest JSON")?
-            };
-            let t0 = Instant::now();
-            let last_view = state.last_view.clone();
-            let last_ax_hash = state.last_ax_hash.clone();
-            let control = displays_routes::display_control_label(&state, target_display.as_deref());
-            let resp = tokio::task::spawn_blocking(move || -> Result<SeeResponse> {
-                let st = driver.status()?;
-                let cap = driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor)?;
-                // Only update LastView for full-screen captures so region crops never silently shift
-                // subsequent full-screen image-space clicks.
-                if cap.region.is_none() {
-                    if let Ok(mut lv) = last_view.write() {
-                        *lv = Some(LastView {
-                            screen: st.screen,
-                            width: cap.width,
-                            height: cap.height,
-                            scale_x: cap.scale_x,
-                            scale_y: cap.scale_y,
-                            region: None,
-                        });
-                    }
-                }
-                let (active, wins) = driver.windows().unwrap_or((None, Vec::new()));
-                let pointer = driver.pointer();
-                let (ax, ax_unchanged, ax_note) = collect_inline_ax(&*driver, req.ax, req.ax_limit, &last_ax_hash);
-                Ok(SeeResponse {
-                    ok: true,
-                    screen: st.screen,
-                    width: cap.width,
-                    height: cap.height,
-                    scale_x: cap.scale_x,
-                    scale_y: cap.scale_y,
-                    format: cap.format,
-                    region: cap.region,
-                    active,
-                    pointer,
-                    windows: if req.windows { wins } else { Vec::new() },
-                    ax,
-                    ax_unchanged,
-                    ax_note,
-                    jpeg_b64: B64.encode(&cap.bytes),
-                    elapsed_ms: t0.elapsed().as_millis() as u64,
-                })
-            })
-            .await??;
-            if let Some(ctrl) = control {
-                let mut val = serde_json::to_value(&resp)?;
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
-                }
-                Ok(json_resp(StatusCode::OK, &val))
-            } else {
-                Ok(json_resp(StatusCode::OK, &resp))
-            }
-        }
-        (Method::POST, "/clipboard") => {
-            let req: ClipboardRequest = if body.is_empty() {
-                ClipboardRequest { text: None }
-            } else {
-                serde_json::from_slice(&body).context("invalid ClipboardRequest JSON")?
-            };
-            if req.text.is_some() {
-                if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
-                    return Ok(locked);
-                }
-            }
-            let resp = tokio::task::spawn_blocking(move || -> Result<ClipboardResponse> {
-                let text = match req.text {
-                    Some(t) => {
-                        driver.clipboard_set(&t)?;
-                        t
-                    }
-                    None => driver.clipboard_get()?,
-                };
-                let size = text.len();
-                Ok(ClipboardResponse { ok: true, text, size })
-            })
-            .await??;
-            Ok(json_resp(StatusCode::OK, &resp))
-        }
-        (Method::POST, "/focus") => {
-            if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
-                return Ok(locked);
-            }
-            let req: FocusRequest = serde_json::from_slice(&body).context("invalid FocusRequest")?;
-            let (screen, active, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
-                let active = driver.focus(req.id, req.query.as_deref())?;
-                let st = driver.status()?;
-                let pointer = driver.pointer();
-                Ok((st.screen, active, pointer))
-            })
-            .await??;
-            Ok(json_resp(
-                StatusCode::OK,
-                &WindowsResponse {
-                    ok: true,
-                    screen,
-                    active,
-                    pointer,
-                    windows: Vec::new(),
-                    version: None,
-                    platform: None,
-                    hostname: None,
-                    exec_enabled: None,
-                    screen_recording: None,
-                    accessibility: None,
-                },
-            ))
-        }
-        (Method::POST, "/open") => {
-            if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
-                return Ok(locked);
-            }
-            let req: OpenRequest = serde_json::from_slice(&body).context("invalid OpenRequest")?;
-            let target_trimmed = req.target.trim().to_string();
-            let is_url = target_trimmed.starts_with("http://") || target_trimmed.starts_with("https://");
-            if let (Some(did), true) = (target_display.clone(), is_url) {
-                let mgr = state.displays.clone();
-                let resp = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-                    let prev_active = driver.windows().ok().and_then(|(a, _)| a);
-                    let mut open_val = mgr.open_in_display(&did, &req.target)?;
-                    if let Some(ref wait_q) = req.wait {
-                        let matched = wait_after_open(
-                            &*driver,
-                            &req.target,
-                            wait_q,
-                            req.app.as_deref(),
-                            prev_active.as_ref(),
-                            req.timeout_ms,
-                        )?;
-                        if let Some(obj) = open_val.as_object_mut() {
-                            obj.insert("matched_window".into(), serde_json::to_value(&matched)?);
-                        }
-                    }
-                    let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
-                    if let Some(obj) = open_val.as_object_mut() {
-                        obj.insert("active".into(), serde_json::to_value(&active)?);
-                    }
-                    Ok(open_val)
-                })
-                .await??;
-                return Ok(json_resp(StatusCode::OK, &resp));
-            }
-            let resp = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
-                let prev_active = driver.windows().ok().and_then(|(a, _)| a);
-                let note = driver.open(&req.target)?;
-                if let Some(ref wait_q) = req.wait {
-                    let matched = wait_after_open(&*driver, &req.target, wait_q, req.app.as_deref(), prev_active.as_ref(), req.timeout_ms)?;
-                    let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
-                    return Ok(serde_json::json!({
-                        "ok": true,
-                        "note": format!("{note} (matched {matched:?})"),
-                        "matched_window": matched,
-                        "active": active,
-                    }));
-                }
-                let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
-                Ok(serde_json::json!({ "ok": true, "note": note, "active": active }))
-            })
-            .await??;
-            Ok(json_resp(StatusCode::OK, &resp))
-        }
-        (Method::POST, "/exec") => {
-            if !state.exec_enabled {
-                return Ok(err_resp(StatusCode::FORBIDDEN, "shell execution is disabled on this server (--no-exec)"));
-            }
-            let req: ExecRequest = serde_json::from_slice(&body).context("invalid ExecRequest")?;
-            let resp = execute_shell(req, exec_display_override.as_deref()).await?;
-            Ok(json_resp(StatusCode::OK, &resp))
-        }
-        (Method::POST, "/fs/read") => {
-            if !state.exec_enabled {
-                return Ok(err_resp(StatusCode::FORBIDDEN, "file transfer is disabled on this server (--no-exec)"));
-            }
-            let req: FileReadRequest = serde_json::from_slice(&body).context("invalid FileReadRequest")?;
-            let resp = tokio::task::spawn_blocking(move || read_file_b64(&req.path)).await??;
-            Ok(json_resp(StatusCode::OK, &resp))
-        }
-        (Method::POST, "/fs/write") => {
-            if !state.exec_enabled {
-                return Ok(err_resp(StatusCode::FORBIDDEN, "file transfer is disabled on this server (--no-exec)"));
-            }
-            let req: FileWriteRequest = serde_json::from_slice(&body).context("invalid FileWriteRequest")?;
-            let resp = tokio::task::spawn_blocking(move || write_file_b64(&req)).await??;
-            Ok(json_resp(StatusCode::OK, &resp))
-        }
-        (Method::POST, "/ax") => {
-            let req: AxRequest = if body.is_empty() {
-                AxRequest {
-                    query: None,
-                    press: None,
-                    window: None,
-                    at: None,
-                    coord_space: CoordSpace::Screen,
-                    coord_width: None,
-                    coord_height: None,
-                    limit: None,
-                    text: false,
-                }
-            } else {
-                serde_json::from_slice(&body).context("invalid AxRequest")?
-            };
-            if req.press.is_some() {
-                if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
-                    return Ok(locked);
-                }
-            }
-            let _press_permit = if req.press.is_some() {
-                Some(
-                    state
-                        .exec_lock
-                        .clone()
-                        .acquire_owned()
-                        .await
-                        .map_err(|_| anyhow!("server shutting down"))?,
-                )
-            } else {
-                None
-            };
-            let display_cdp_port = target_display
-                .as_deref()
-                .and_then(|did| state.displays.cdp_port_for_display(did));
-            let control = displays_routes::display_control_label(&state, target_display.as_deref());
-            let last_view = state.last_view.clone();
-            let resp = tokio::task::spawn_blocking(move || -> Result<AxResponse> {
-                if let Some(ref pid) = req.press {
-                    let pressed = driver.ax_press(pid, req.window)?;
-                    let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
-                    return Ok(AxResponse {
-                        ok: pressed,
-                        active,
-                        pressed: Some(pressed),
-                        controls: Vec::new(),
-                        page_text: None,
-                        page_url: None,
-                        page_title: None,
-                        note: if pressed { None } else { Some(format!("control {pid} not found")) },
-                    });
-                }
-                let (active, mut controls, note) = driver.ax_controls(req.query.as_deref(), req.window)?;
-                if let Some((raw_x, raw_y)) = req.at {
-                    let st = driver.status()?;
-                    let lv = last_view.read().ok().and_then(|g| *g);
-                    let mapper = CoordMapper::resolve(req.coord_space, req.coord_width, req.coord_height, st.screen, lv)?;
-                    let (px, py) = mapper.map_xy(raw_x, raw_y);
-                    // Hit-test: keep controls whose bounds contain (px, py), sorted smallest area first (most specific element first)
-                    controls.retain(|c| {
-                        c.bounds.is_some_and(|b| {
-                            px >= b.x && px <= b.x + b.w && py >= b.y && py <= b.y + b.h
-                        })
-                    });
-                    controls.sort_by_key(|c| {
-                        c.bounds
-                            .map(|b| i64::from(b.w.max(1)) * i64::from(b.h.max(1)))
-                            .unwrap_or(i64::MAX)
-                    });
-                }
-                if let Some(lim) = req.limit {
-                    controls.truncate(lim.clamp(1, 500));
-                }
-                let (mut page_url, mut page_title, mut page_text) = (None, None, None);
-                let is_cdp_note = note.as_deref().is_some_and(|n| n.contains("CDP"));
-                if display_cdp_port.is_some()
-                    || req.text
-                    || is_cdp_note
-                    || active.as_ref().is_some_and(|w| crate::platform::cdp::is_chromium_app(&w.app))
-                {
-                    let (act, wins) = driver.windows().unwrap_or((None, Vec::new()));
-                    let target = match req.window {
-                        Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(act),
-                        None => act,
-                    };
-                    let port = display_cdp_port.or_else(|| {
-                        target
-                            .as_ref()
-                            .filter(|tw| crate::platform::cdp::is_chromium_app(&tw.app))
-                            .and_then(|tw| crate::platform::cdp::detect_port_for_windows(Some(tw.pid), &wins))
-                    });
-                    if let Some(port) = port {
-                        let tw_ref = target
-                            .as_ref()
-                            .filter(|tw| crate::platform::cdp::is_chromium_app(&tw.app));
-                        if req.text {
-                            if let Ok((u, t, txt)) = crate::platform::cdp::read_page_text(port, tw_ref, 12_000) {
-                                page_url = (!u.is_empty()).then_some(u);
-                                page_title = (!t.is_empty()).then_some(t);
-                                page_text = Some(txt);
-                            }
-                        } else if let Ok((u, t)) = crate::platform::cdp::read_page_meta(port, tw_ref) {
-                            page_url = (!u.is_empty()).then_some(u);
-                            page_title = (!t.is_empty()).then_some(t);
-                        }
-                    }
-                }
-                if req.text && page_text.is_none() {
-                    if let Ok(Some(txt)) = driver.ax_text(req.window, 12_000) {
-                        page_text = Some(txt);
-                    }
-                }
-                Ok(AxResponse {
-                    ok: true,
-                    active,
-                    pressed: None,
-                    controls,
-                    page_text,
-                    page_url,
-                    page_title,
-                    note,
-                })
-            })
-            .await??;
-            if let Some(ctrl) = control {
-                let mut val = serde_json::to_value(&resp)?;
-                if let Some(obj) = val.as_object_mut() {
-                    obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
-                }
-                Ok(json_resp(StatusCode::OK, &val))
-            } else {
-                Ok(json_resp(StatusCode::OK, &resp))
-            }
-        }
-        (Method::POST, "/run") => {
-            if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
-                return Ok(locked);
-            }
-            let req: RunRequest = serde_json::from_slice(&body).context("invalid RunRequest")?;
-            ensure!(!req.steps.is_empty() && req.steps.len() <= 256, "steps must be 1..=256");
-            let last_view = state.last_view.clone();
-            let last_ax_hash = state.last_ax_hash.clone();
-            let resp = tokio::task::spawn_blocking(move || execute_run(&*driver, req, &last_view, &last_ax_hash)).await??;
-            Ok(json_resp(StatusCode::OK, &resp))
-        }
-        (Method::POST, "/events/poll") => {
-            let req: EventsPollRequest = if body.is_empty() {
-                EventsPollRequest::default()
-            } else {
-                serde_json::from_slice(&body).context("invalid EventsPollRequest")?
-            };
-            let limit = req.limit.unwrap_or(64).clamp(1, 256);
-            let mut rx = state.events.subscribe();
-            let mut matched: Vec<WorldEvent> = state
-                .events
-                .recent(req.since, limit)
-                .into_iter()
-                .filter(|ev| event_matches_filter(ev, &req.kinds))
-                .collect();
 
-            if matched.is_empty() {
-                let wait_ms = req.wait_ms.unwrap_or(0).min(25_000);
-                if wait_ms > 0 {
-                    let deadline = tokio::time::Instant::now() + Duration::from_millis(wait_ms);
-                    loop {
-                        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-                        if rem.is_zero() {
-                            break;
-                        }
-                        match tokio::time::timeout(rem, rx.recv()).await {
-                            Ok(Ok(ev)) => {
-                                if event_matches_filter(&ev, &req.kinds) {
-                                    matched.push(ev);
-                                    // Drain any immediately queued matching events
-                                    while matched.len() < limit {
-                                        match rx.try_recv() {
-                                            Ok(next) if event_matches_filter(&next, &req.kinds) => matched.push(next),
-                                            Ok(_) => continue,
-                                            Err(_) => break,
-                                        }
-                                    }
-                                    break;
-                                }
-                            }
-                            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
-                            _ => break,
-                        }
-                    }
-                }
-            }
-            let next_seq = matched
-                .last()
-                .map(|e| e.seq)
-                .or(req.since)
-                .unwrap_or(0);
-            Ok(json_resp(
-                StatusCode::OK,
-                &EventsPollResponse { ok: true, events: matched, next_seq },
-            ))
-        }
-        (Method::POST, "/events/emit") => {
-            let req: EventEmitRequest = serde_json::from_slice(&body).context("invalid EventEmitRequest")?;
-            ensure!(!req.kind.trim().is_empty(), "event kind cannot be empty");
-            let source = req.source.unwrap_or_else(|| caller.clone());
-            let event = state.events.emit(req.kind.trim(), &source, req.data);
-            Ok(json_resp(StatusCode::OK, &EventEmitResponse { ok: true, event }))
-        }
-        (Method::GET, "/mods") => {
-            let mods_list = mods::list_mods()?;
-            Ok(json_resp(
-                StatusCode::OK,
-                &ModsListResponse {
-                    ok: true,
-                    mods_dir: mods::mods_dir().display().to_string(),
-                    mods: mods_list,
-                    bridge_url: Some(format!("http://127.0.0.1:{}", state.bridge_port)),
-                },
-            ))
-        }
-        (Method::POST, "/mods/init") => {
-            let req: ModInitRequest = serde_json::from_slice(&body).context("invalid ModInitRequest")?;
-            let info = mods::init_mod(
-                &req.id,
-                req.surface,
-                req.name.as_deref(),
-                req.urls,
-                req.events,
-                req.app,
-            )?;
-            Ok(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "mod": info })))
-        }
-        (Method::POST, "/mods/toggle") => {
-            let req: ModToggleRequest = serde_json::from_slice(&body).context("invalid ModToggleRequest")?;
-            let info = mods::set_mod_enabled(&req.id, req.enabled)?;
-            Ok(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "mod": info })))
-        }
-        (Method::POST, "/mods/remove") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid request")?;
-            let id = val.get("id").and_then(|v| v.as_str()).context("missing 'id'")?;
-            let removed = mods::remove_mod(id)?;
-            Ok(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed })))
-        }
-        (m, p) => {
-            if let Some(resp) =
-                web_routes::dispatch_web(state.clone(), driver, m.clone(), p, body.clone(), target_display.as_deref())
-                    .await?
-            {
-                return Ok(resp);
-            }
-            if let Some(resp) = dispatch_v05(state, m, p, body, caller).await? {
-                Ok(resp)
-            } else {
-                Ok(err_resp(StatusCode::NOT_FOUND, format!("unknown route {p}")))
-            }
-        }
+    if let Some(resp) = desktop_routes::dispatch_desktop(
+        state.clone(),
+        driver.clone(),
+        method.clone(),
+        path,
+        body.clone(),
+        caller.clone(),
+        target_display.clone(),
+    )
+    .await?
+    {
+        return Ok(resp);
     }
+    if let Some(resp) = fs_routes::dispatch_fs(
+        state.clone(),
+        method.clone(),
+        path,
+        body.clone(),
+        exec_display_override,
+    )
+    .await?
+    {
+        return Ok(resp);
+    }
+    if let Some(resp) =
+        apps_routes::dispatch_mods(state.clone(), method.clone(), path, body.clone()).await?
+    {
+        return Ok(resp);
+    }
+    if let Some(resp) = web_routes::dispatch_web(
+        state.clone(),
+        driver,
+        method.clone(),
+        path,
+        body.clone(),
+        target_display.as_deref(),
+    )
+    .await?
+    {
+        return Ok(resp);
+    }
+    if let Some(resp) = dispatch_v05(state, method, path, body, caller).await? {
+        return Ok(resp);
+    }
+    Ok(err_resp(StatusCode::NOT_FOUND, format!("unknown route {path}")))
 }
 
 async fn dispatch_v05(
@@ -1721,719 +628,46 @@ async fn dispatch_v05(
     body: Bytes,
     caller: String,
 ) -> Result<Option<Response<RespBody>>> {
-    match (method.clone(), path) {
-        (Method::GET, "/me") => {
-            let (ts_dns, ts_ip, ts_mode, ts_url, ts_auth_url) = state
-                .ts
-                .read()
-                .map(|g| {
-                    (
-                        g.self_id.as_ref().map(|s| s.dns_name.clone()),
-                        g.self_id.as_ref().map(|s| s.ip.to_string()),
-                        g.mode.clone(),
-                        g.url.clone(),
-                        g.auth_url.clone(),
-                    )
-                })
-                .unwrap_or((None, None, None, None, None));
-            return Ok(Some(json_resp(
-                StatusCode::OK,
-                &serde_json::json!({
-                    "ok": true,
-                    "pid": std::process::id(),
-                    "caller": caller,
-                    "hostname": state.hostname,
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "tailscale_dns": ts_dns,
-                    "tailscale_ip": ts_ip,
-                    "tailscale_mode": ts_mode,
-                    "tailscale_url": ts_url,
-                    "tailscale_auth_url": ts_auth_url,
-                }),
-            )));
-        }
-        (Method::POST, "/events/emit") => {
-            let req: EventEmitRequest = serde_json::from_slice(&body).context("invalid EventEmitRequest")?;
-            let src = req.source.unwrap_or_else(|| caller.clone());
-            let ev = state.events.emit(req.kind.trim(), &src, req.data);
-            return Ok(Some(json_resp(StatusCode::OK, &EventEmitResponse { ok: true, event: ev })));
-        }
-        (Method::GET, "/apps") => {
-            let list = apps::list_apps()?;
-            return Ok(Some(json_resp(
-                StatusCode::OK,
-                &serde_json::json!({
-                    "ok": true,
-                    "apps_dir": apps::apps_dir().display().to_string(),
-                    "apps": list,
-                }),
-            )));
-        }
-        (Method::POST, "/apps/init") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid request")?;
-            let id = val.get("id").and_then(|v| v.as_str()).context("missing 'id'")?;
-            let title = val.get("title").and_then(|v| v.as_str());
-            let description = val.get("description").and_then(|v| v.as_str());
-            let (manifest, dir) = apps::init_app(id, title, description)?;
-            state.events.emit("app_reloaded", &caller, serde_json::json!({ "app": manifest.id }));
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": manifest, "path": dir.display().to_string() }))));
-        }
-        (Method::POST, "/apps/fork") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid request")?;
-            let from = val.get("from").and_then(|v| v.as_str()).context("missing 'from'")?;
-            let to = val.get("to").and_then(|v| v.as_str()).context("missing 'to'")?;
-            let title = val.get("title").and_then(|v| v.as_str());
-            let (manifest, dir) = apps::fork_app(from, to, title)?;
-            state.events.emit("app_reloaded", &caller, serde_json::json!({ "app": manifest.id, "forked_from": from }));
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": manifest, "path": dir.display().to_string() }))));
-        }
-        (Method::POST, "/apps/remove") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid request")?;
-            let id = val.get("id").and_then(|v| v.as_str()).context("missing 'id'")?;
-            let removed = apps::remove_app(id)?;
-            if removed {
-                state.events.emit("app_reloaded", &caller, serde_json::json!({ "app": id, "removed": true }));
-            }
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
-        }
-        (Method::POST, "/ask") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid /ask JSON")?;
-            let app = val.get("app").and_then(|v| v.as_str()).unwrap_or("world");
-            let prompt = val.get("prompt").and_then(|v| v.as_str()).context("missing 'prompt'")?;
-            let ctx = val.get("context").cloned().unwrap_or_else(|| serde_json::json!({}));
-            let rec = apps::create_ask(Some(app.to_string()), prompt.to_string(), ctx, Some(caller.clone()))?;
-            state.events.emit("ask_created", &caller, serde_json::to_value(&rec).unwrap_or_default());
-            apps::dispatch_webhooks("ask", serde_json::to_value(&rec).unwrap_or_default());
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "ask": rec }))));
-        }
-        (Method::GET, "/asks") => {
-            let list = apps::list_asks(false, 50)?;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "asks": list }))));
-        }
-        (Method::GET, "/approvals") => {
-            let list = apps::list_approvals(false)?;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "approvals": list }))));
-        }
-        (Method::POST, "/approvals") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid approval JSON")?;
-            let action = val.get("action").and_then(|v| v.as_str()).context("missing 'action'")?.to_string();
-            let app = val.get("app").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let detail = val.get("detail").cloned().unwrap_or_else(|| serde_json::json!({}));
-            let rec = apps::create_approval(app, action, detail, Some(caller.clone()))?;
-            state.events.emit("approval_requested", &caller, serde_json::to_value(&rec).unwrap_or_default());
-            apps::dispatch_webhooks("approval", serde_json::to_value(&rec).unwrap_or_default());
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "approval": rec }))));
-        }
-        (Method::GET, "/captures") => {
-            let list = apps::list_api_captures(60)?;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "captures": list }))));
-        }
-        (Method::GET, p) if p.starts_with("/captures/") => {
-            let needle = p.trim_start_matches("/captures/").trim_matches('/').to_lowercase();
-            let mut list = apps::list_api_captures(100)?;
-            list.retain(|c| c.host.to_lowercase().contains(&needle) || c.id.to_lowercase().contains(&needle));
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "captures": list }))));
-        }
-        (Method::POST, "/captures") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid capture JSON")?;
-            let host = val.get("host").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
-            let title = val.get("title").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let page_url = val.get("page_url").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let merge = val.get("merge").and_then(|v| v.as_bool()).unwrap_or(true);
-            let endpoints: Vec<apps::CapturedEndpoint> = val
-                .get("endpoints")
-                .cloned()
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default();
-            let cap = apps::upsert_api_capture(host, title, page_url, endpoints, merge)?;
-            state.events.emit("api_captured", &caller, serde_json::json!({
-                "id": cap.id,
-                "host": cap.host,
-                "count": cap.endpoints.len(),
-            }));
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "capture": cap }))));
-        }
-
-
-        _ => {}
-    }
-
-    // Dynamic prefix routes: /apps/<id>/..., /state/<id>, /asks/<id>/reply, /webhooks/<id>, /activities/<id>
-    if let Some(rest) = path.strip_prefix("/state/") {
-        let app_id = rest.trim_matches('/');
-        if !app_id.is_empty() && !app_id.contains('/') {
-            return match method {
-                Method::GET => {
-                    let val = apps::get_state(app_id)?;
-                    Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": app_id, "state": val }))))
-                }
-                Method::PUT | Method::POST => {
-                    let val: serde_json::Value = serde_json::from_slice(&body).context("invalid state JSON")?;
-                    let saved = apps::set_state(app_id, val)?;
-                    state.events.emit("state_changed", &caller, serde_json::json!({ "app": app_id, "state": saved }));
-                    Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": app_id, "state": saved }))))
-                }
-                Method::PATCH => {
-                    let patch: serde_json::Value = serde_json::from_slice(&body).context("invalid patch JSON")?;
-                    let saved = apps::patch_state(app_id, patch)?;
-                    state.events.emit("state_changed", &caller, serde_json::json!({ "app": app_id, "state": saved }));
-                    Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "app": app_id, "state": saved }))))
-                }
-                _ => Ok(None),
-            };
-        }
-    }
-
-    if let Some(rest) = path.strip_prefix("/asks/") {
-        if let Some(id) = rest.strip_suffix("/reply") {
-            if method == Method::POST {
-                let val: serde_json::Value = serde_json::from_slice(&body).context("invalid reply JSON")?;
-                let reply = val.get("reply").and_then(|v| v.as_str()).context("missing 'reply'")?;
-                let rec = apps::reply_ask(id, reply.to_string())?;
-                state.events.emit("ask_replied", &caller, serde_json::to_value(&rec).unwrap_or_default());
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "ask": rec }))));
-            }
-        }
-    }
-
-
-    if let Some(id) = path.strip_prefix("/activities/") {
-        if method == Method::DELETE && !id.is_empty() && !id.contains('/') {
-            let removed = apps::remove_activity(id)?;
-            state.events.emit("activity_updated", &caller, serde_json::json!({ "id": id, "removed": removed }));
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
-        }
-    }
-
-    if let Some(rest) = path.strip_prefix("/approvals/") {
-        let mut parts = rest.splitn(2, '/');
-        let apr_id = parts.next().unwrap_or("");
-        let sub = parts.next().unwrap_or("");
-        if method == Method::POST && (sub == "approve" || sub == "deny") {
-            let approved = sub == "approve";
-            let note = if body.is_empty() {
-                None
-            } else {
-                serde_json::from_slice::<serde_json::Value>(&body)
-                    .ok()
-                    .and_then(|v| v.get("note").and_then(|n| n.as_str()).map(|s| s.to_string()))
-            };
-            let Some(rec) = apps::decide_approval(apr_id, approved, note)? else {
-                return Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("approval '{apr_id}' not found"))));
-            };
-            state.events.emit("approval_decided", &caller, serde_json::to_value(&rec).unwrap_or_default());
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "approval": rec }))));
-        }
-    }
-
-    if let Some(rest) = path.strip_prefix("/apps/") {
-        let mut parts = rest.splitn(2, '/');
-        let app_id = parts.next().unwrap_or("");
-        let sub = parts.next().unwrap_or("");
-        if !app_id.is_empty() {
-            if method == Method::POST && sub == "checkpoint" {
-                let val: serde_json::Value = if body.is_empty() {
-                    serde_json::json!({})
-                } else {
-                    serde_json::from_slice(&body).unwrap_or_else(|_| serde_json::json!({}))
-                };
-                let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("checkpoint");
-                let commit = apps::checkpoint_app(app_id, msg)?;
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "commit": commit }))));
-            }
-            if method == Method::POST && sub == "undo" {
-                let summary = apps::undo_app(app_id)?;
-                state.events.emit("app_reloaded", &caller, serde_json::json!({ "app": app_id, "undone": true }));
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "summary": summary }))));
-            }
-            if method == Method::GET && sub == "history" {
-                let commits = apps::app_history(app_id, 30)?;
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "commits": commits }))));
-            }
-            if method == Method::POST && sub == "reveal" {
-                let dir = apps::app_dir(app_id)?;
-                if !dir.is_dir() {
-                    return Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("app '{app_id}' not found"))));
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    let _ = std::process::Command::new("open").arg(&dir).spawn();
-                }
-                #[cfg(target_os = "linux")]
-                {
-                    let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-                }
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({
-                    "ok": true,
-                    "path": dir.display().to_string(),
-                }))));
-            }
-            if method == Method::GET || method == Method::HEAD {
-                let rel = if sub.is_empty() { "index.html" } else { sub };
-                let Some((file_path, ct)) = apps::resolve_app_asset(app_id, rel)? else {
-                    return Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("app file not found: {rel}"))));
-                };
-                let raw = std::fs::read(&file_path).with_context(|| format!("failed to read {}", file_path.display()))?;
-                let payload = if ct.starts_with("text/html") {
-                    let s = String::from_utf8_lossy(&raw);
-                    apps::inject_sdk_into_html(app_id, &s).into_bytes()
-                } else {
-                    raw
-                };
-                let body_bytes = if method == Method::HEAD { Bytes::new() } else { Bytes::from(payload) };
-                return Ok(Some(
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header("content-type", ct)
-                        .header("cache-control", "no-store")
-                        .body(full_body(body_bytes))
-                        .unwrap(),
-                ));
-            }
-        }
-    }
-
-    if let Some(resp) = web_routes::dispatch_browser_fetch(state.clone(), method.clone(), path, body.clone()).await? {
+    if let Some(resp) =
+        apps_routes::dispatch_apps(state.clone(), method.clone(), path, body.clone(), &caller)
+            .await?
+    {
         return Ok(Some(resp));
     }
-    if let Some(resp) = displays_routes::dispatch_displays(state.clone(), method.clone(), path, body.clone(), &caller).await? {
+    if let Some(resp) =
+        web_routes::dispatch_browser_fetch(state.clone(), method.clone(), path, body.clone())
+            .await?
+    {
         return Ok(Some(resp));
     }
-    if let Some(resp) = activities_routes::dispatch_activities(state.clone(), method.clone(), path, body.clone(), &caller).await? {
+    if let Some(resp) = displays_routes::dispatch_displays(
+        state.clone(),
+        method.clone(),
+        path,
+        body.clone(),
+        &caller,
+    )
+    .await?
+    {
+        return Ok(Some(resp));
+    }
+    if let Some(resp) = activities_routes::dispatch_activities(
+        state.clone(),
+        method.clone(),
+        path,
+        body.clone(),
+        &caller,
+    )
+    .await?
+    {
         return Ok(Some(resp));
     }
     if let Some(resp) = comms::dispatch_comms(state, method, path, body, &caller).await? {
         return Ok(Some(resp));
     }
-
     Ok(None)
 }
 
-pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
-    let driver = Arc::new(Platform::connect(opts.display.as_deref())?);
-    let hostname = get_hostname();
-    let auth_policy = if opts.allow_members {
-        AuthPolicy::TailnetMembers
-    } else {
-        AuthPolicy::OwnerOnly
-    };
-
-    // Determine effective Tailscale mode when --tailscale is requested:
-    // - Auto: if tailscaled binary is available on this machine, launch dedicated world-<devicename> userspace node;
-    //         otherwise use the machine's existing Tailscale daemon (zero extra login, works with Mac App Store Tailscale!).
-    let effective_ts_mode = if opts.tailscale {
-        match opts.tailscale_mode {
-            TailscaleMode::Auto => {
-                if tailscale::has_dedicated_node_runtime() {
-                    TailscaleMode::Node
-                } else {
-                    TailscaleMode::Host
-                }
-            }
-            explicit => explicit,
-        }
-    } else {
-        TailscaleMode::Host
-    };
-
-    let mut ts_self: Option<SelfIdentity> = None;
-    let mut ts_mode_label: Option<String> = None;
-    let mut ts_url: Option<String> = None;
-    let mut ts_auth_url: Option<String> = None;
-    let mut managed_node: Option<ManagedNode> = None;
-    let mut serve_listener: Option<(UnixListener, PathBuf)> = None;
-    let mut tcp_listener: Option<TcpListener> = None;
-
-    if opts.tailscale {
-        match effective_ts_mode {
-            TailscaleMode::Node => {
-                let desired_name = match opts.tailscale_hostname.as_deref() {
-                    Some(custom) => tailscale::sanitize_dns_label(custom)?,
-                    None => tailscale::default_world_hostname(&hostname),
-                };
-                let serve_sock = config::runtime_dir().join("serve.sock");
-                if let Some(parent) = serve_sock.parent() {
-                    config::ensure_private_dir(parent)?;
-                }
-                if serve_sock.exists() {
-                    let _ = std::fs::remove_file(&serve_sock);
-                }
-                let s_listener = UnixListener::bind(&serve_sock)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&serve_sock, std::fs::Permissions::from_mode(0o600));
-                }
-                serve_listener = Some((s_listener, serve_sock.clone()));
-
-                let node = tailscale::start_managed_node(
-                    &desired_name,
-                    &config::state_dir(),
-                    &serve_sock,
-                    opts.port,
-                    opts.tailscale_auth_key.as_deref(),
-                    opts.allow_members,
-                )
-                .await?;
-                ts_self = node.identity.clone();
-                ts_url = node.serve_url.clone();
-                ts_auth_url = node.auth_url.clone();
-                ts_mode_label = Some(format!("node ({})", node.hostname));
-                managed_node = Some(node);
-            }
-            TailscaleMode::Serve => {
-                let (me, _) = tailscale::status(true)
-                    .await
-                    .context("Tailscale is required for --tailscale-mode serve")?;
-                let serve_sock = config::runtime_dir().join("serve.sock");
-                if let Some(parent) = serve_sock.parent() {
-                    config::ensure_private_dir(parent)?;
-                }
-                if serve_sock.exists() {
-                    let _ = std::fs::remove_file(&serve_sock);
-                }
-                let s_listener = UnixListener::bind(&serve_sock)?;
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = std::fs::set_permissions(&serve_sock, std::fs::Permissions::from_mode(0o660));
-                }
-                let url = tailscale::configure_host_serve(&serve_sock, opts.port).await?;
-                serve_listener = Some((s_listener, serve_sock));
-                ts_self = Some(me);
-                ts_url = Some(url);
-                ts_mode_label = Some("tailnet-serve".to_string());
-            }
-            TailscaleMode::Host | TailscaleMode::Auto => {
-                let (me, _) = tailscale::status(true)
-                    .await
-                    .context("Tailscale is required for --tailscale (start Tailscale and sign in)")?;
-                let bind_addr = SocketAddr::new(IpAddr::V4(me.ip), opts.port);
-                let l = TcpListener::bind(bind_addr)
-                    .await
-                    .with_context(|| format!("failed to bind Tailscale listener on {bind_addr}"))?;
-                ts_url = Some(format!("tailnet://{}:{}", me.dns_name, opts.port));
-                ts_self = Some(me);
-                ts_mode_label = Some("host-tailnet".to_string());
-                tcp_listener = Some(l);
-            }
-        }
-    }
-
-    let events_bus = EventBus::new();
-    let bridge_port: u16 = std::env::var("WORLD_BRIDGE_PORT")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(DEFAULT_BRIDGE_PORT);
-    let bridge_token = config::load_or_create_bridge_token()
-        .unwrap_or_else(|_| "world-local-bridge".to_string());
-
-    let state = Arc::new(ServerState {
-        driver: driver.clone(),
-        exec_lock: Arc::new(Semaphore::new(1)),
-        hostname: hostname.clone(),
-        ts: std::sync::RwLock::new(TsRuntime {
-            self_id: ts_self.clone(),
-            mode: ts_mode_label.clone(),
-            url: ts_url.clone(),
-            auth_url: ts_auth_url.clone(),
-        }),
-        last_view: Arc::new(std::sync::RwLock::new(None)),
-        last_ax_hash: Arc::new(std::sync::RwLock::new(None)),
-        auth_policy,
-        exec_enabled: !opts.no_exec,
-        display: opts.display.clone().or_else(|| std::env::var("DISPLAY").ok().filter(|d| !d.is_empty())),
-        events: events_bus.clone(),
-        browser_fetch: Arc::new(BrowserFetchHub::new()),
-        displays: Arc::new(crate::displays::DisplayManager::new()),
-        recorder: Arc::new(crate::display_record::DisplayRecorder::new()),
-        bridge_port,
-        bridge_token,
-    });
-
-    // Lazy OS event watcher + deterministic event-mod runner + live apps/state fs watcher
-    let event_watcher_task = events_bus.spawn_watcher(driver);
-    let _apps_watcher_task = apps::spawn_fs_watcher(events_bus.clone());
-    let mod_runner_task = mods::spawn_event_mod_runner(events_bus, state.exec_enabled);
-
-    // Localhost-only browser/HUD bridge (127.0.0.1:47832, gated by 0600 bridge.token)
-    let bridge_listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], bridge_port)))
-        .await
-        .ok();
-
-    // Local Unix domain socket bridge (~/.world/bridge.sock, 0600) for World.app <-> server IPC.
-    // Immune to TCP port-forwarding collisions on 127.0.0.1:47832 (e.g. Rex / SSH / VS Code).
-    let bridge_sock_path = config::bridge_socket_path();
-    if let Some(parent) = bridge_sock_path.parent() {
-        let _ = config::ensure_private_dir(parent);
-    }
-    if bridge_sock_path.exists() {
-        let _ = std::fs::remove_file(&bridge_sock_path);
-    }
-    let bridge_unix_listener = match UnixListener::bind(&bridge_sock_path) {
-        Ok(l) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&bridge_sock_path, std::fs::Permissions::from_mode(0o600));
-            }
-            Some(l)
-        }
-        Err(e) => {
-            tracing::warn!("failed to bind bridge Unix socket {}: {e}", bridge_sock_path.display());
-            None
-        }
-    };
-
-    let login_watcher = if let Some(ref node) = managed_node {
-        if node.identity.is_none() {
-            let watch_state = state.clone();
-            let ts_sock = node.sock_path.clone();
-            let status_file = node.status_file.clone();
-            let serve_sock = config::runtime_dir().join("serve.sock");
-            let port = opts.port;
-            Some(tokio::spawn(async move {
-                let auth_state = watch_state.clone();
-                if let Some((me, url)) = tailscale::complete_managed_node_login(
-                    &ts_sock,
-                    status_file.as_deref(),
-                    &serve_sock,
-                    port,
-                    move |new_auth| {
-                        if let Ok(mut g) = auth_state.ts.write() {
-                            g.auth_url = Some(new_auth);
-                        }
-                    },
-                )
-                .await
-                {
-                    eprintln!("  tailscale: signed in & ready -> {url} ({})", me.ip);
-                    if let Ok(mut g) = watch_state.ts.write() {
-                        g.self_id = Some(me);
-                        g.url = Some(url);
-                        g.auth_url = None;
-                    }
-                }
-            }))
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    // Write PID file (recording ownership so a retiring server never unlinks a newer server's sockets)
-    let my_pid = std::process::id();
-    let pid_path = config::default_pid_path();
-    if let Some(p) = pid_path.parent() {
-        let _ = config::ensure_private_dir(p);
-    }
-    let _ = std::fs::write(&pid_path, format!("{my_pid}\n"));
-
-    // 1. Local Unix socket listener (0600, owner-only via filesystem permissions)
-    let sock_path = opts.socket.unwrap_or_else(config::default_socket_path);
-    if let Some(parent) = sock_path.parent() {
-        config::ensure_private_dir(parent)?;
-    }
-    if sock_path.exists() {
-        let _ = std::fs::remove_file(&sock_path);
-    }
-    let unix_listener = UnixListener::bind(&sock_path)
-        .with_context(|| format!("failed to bind Unix socket {}", sock_path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o600));
-    }
-
-    eprintln!("world server v{} listening:", env!("CARGO_PKG_VERSION"));
-    eprintln!("  local:     unix://{}", sock_path.display());
-    if bridge_unix_listener.is_some() {
-        eprintln!("  app-ipc:   unix://{}", bridge_sock_path.display());
-    }
-    if bridge_listener.is_some() {
-        eprintln!("  bridge:    http://127.0.0.1:{bridge_port} (mods + HUD, token in ~/.world/bridge.token)");
-    }
-    if let Some(ref mode) = ts_mode_label {
-        if let Some(ref me) = ts_self {
-            let url = ts_url.as_deref().unwrap_or(&me.dns_name);
-            eprintln!("  tailscale: {url} [{mode}, auth={}]", auth_policy.label());
-        } else if let Some(ref auth_url) = ts_auth_url {
-            eprintln!("  tailscale: sign in required [{mode}] -> {auth_url}");
-        }
-    }
-
-    maybe_prompt_permissions_on_startup(opts.no_prompt);
-
-    if let Ok(st) = state.driver.status() {
-        eprintln!(
-            "  desktop:   {} {}x{} (screen_recording={}, accessibility={})",
-            st.platform, st.screen.0, st.screen.1, st.screen_recording, st.accessibility
-        );
-    }
-
-    let unix_state = state.clone();
-    let unix_task = tokio::spawn(async move {
-        loop {
-            let Ok((stream, _)) = unix_listener.accept().await else {
-                break;
-            };
-            let st = unix_state.clone();
-            tokio::spawn(async move {
-                let io = TokioIo::new(stream);
-                let svc = service_fn(move |req| {
-                    handle_request(st.clone(), req, "local-unix".to_string(), TransportKind::LocalUnix)
-                });
-                let _ = http1::Builder::new().serve_connection(io, svc).await;
-            });
-        }
-    });
-
-    let bridge_task = bridge_listener.map(|listener| {
-        let bridge_state = state.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let st = bridge_state.clone();
-                tokio::spawn(async move {
-                    let io = TokioIo::new(stream);
-                    let svc = service_fn(move |req| {
-                        handle_request(st.clone(), req, "local-bridge".to_string(), TransportKind::LocalBridge)
-                    });
-                    let _ = http1::Builder::new().serve_connection(io, svc).await;
-                });
-            }
-        })
-    });
-
-    let bridge_unix_task = bridge_unix_listener.map(|listener| {
-        let bridge_state = state.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let st = bridge_state.clone();
-                tokio::spawn(async move {
-                    let io = TokioIo::new(stream);
-                    let svc = service_fn(move |req| {
-                        handle_request(st.clone(), req, "local-bridge-unix".to_string(), TransportKind::LocalBridgeUnix)
-                    });
-                    let _ = http1::Builder::new().serve_connection(io, svc).await;
-                });
-            }
-        })
-    });
-
-    let serve_sock_to_clean = serve_listener.as_ref().map(|(_, p)| p.clone());
-    let serve_task = serve_listener.map(|(listener, _)| {
-        let serve_state = state.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                let st = serve_state.clone();
-                tokio::spawn(async move {
-                    let io = TokioIo::new(stream);
-                    let svc = service_fn(move |req| {
-                        handle_request(
-                            st.clone(),
-                            req,
-                            "tailscale-serve".to_string(),
-                            TransportKind::TailscaleServeUnix,
-                        )
-                    });
-                    let _ = http1::Builder::new().serve_connection(io, svc).await;
-                });
-            }
-        })
-    });
-
-    let tcp_task = tcp_listener.map(|listener| {
-        let tcp_state = state.clone();
-        tokio::spawn(async move {
-            loop {
-                let Ok((stream, peer_addr)) = listener.accept().await else {
-                    break;
-                };
-                let st = tcp_state.clone();
-                tokio::spawn(async move {
-                    let Some(me) = st.ts.read().ok().and_then(|g| g.self_id.clone()) else { return };
-                    match tailscale::authorize_peer(peer_addr, &me, st.auth_policy, None).await {
-                        Ok(caller) => {
-                            let label = format!("{} ({})", caller.login_name, caller.node_name);
-                            let io = TokioIo::new(stream);
-                            let svc = service_fn(move |req| {
-                                handle_request(st.clone(), req, label.clone(), TransportKind::TailscaleTcp)
-                            });
-                            let _ = http1::Builder::new().serve_connection(io, svc).await;
-                        }
-                        Err(e) => {
-                            tracing::warn!("rejected tailnet peer {peer_addr}: {e}");
-                        }
-                    }
-                });
-            }
-        })
-    });
-
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut sigterm = signal(SignalKind::terminate())?;
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {},
-            _ = sigterm.recv() => {},
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-
-    unix_task.abort();
-    event_watcher_task.abort();
-    mod_runner_task.abort();
-    if let Some(t) = bridge_task {
-        t.abort();
-    }
-    if let Some(t) = bridge_unix_task {
-        t.abort();
-    }
-    if let Some(t) = login_watcher {
-        t.abort();
-    }
-    if let Some(t) = serve_task {
-        t.abort();
-    }
-    if let Some(t) = tcp_task {
-        t.abort();
-    }
-    drop(managed_node);
-    // Only unlink shared sockets & PID file if we are still the active server PID.
-    // Prevents an exiting/restarting old server from deleting a newer server's serve.sock (which caused 502s).
-    let still_owner = std::fs::read_to_string(&pid_path)
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .map(|p| p == my_pid)
-        .unwrap_or(false);
-    if still_owner {
-        if let Some(p) = serve_sock_to_clean {
-            let _ = std::fs::remove_file(p);
-        }
-        let _ = std::fs::remove_file(&bridge_sock_path);
-        let _ = std::fs::remove_file(&sock_path);
-        let _ = std::fs::remove_file(&pid_path);
-    }
-    Ok(())
-}
-
-/// Start detached background server (like `rex server start`).
-/// If a local server is already running without requested flags (e.g. local-only when
-/// `--tailscale` was requested) or on a different binary version, restarts it cleanly.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2441,11 +675,14 @@ mod tests {
     #[test]
     fn coord_mapper_screen_and_image_spaces() {
         // Screen space is identity
-        let id = CoordMapper::resolve(CoordSpace::Screen, None, None, (2560, 1920), None).unwrap();
+        let id =
+            CoordMapper::resolve(CoordSpace::Screen, None, None, (2560, 1920), None).unwrap();
         assert_eq!(id.map_xy(500, 300), (500, 300));
 
         // Explicit WxH scales directly (2560x1920 / 1024x768 = 2.5x)
-        let explicit = CoordMapper::resolve(CoordSpace::Image, Some(1024), Some(768), (2560, 1920), None).unwrap();
+        let explicit =
+            CoordMapper::resolve(CoordSpace::Image, Some(1024), Some(768), (2560, 1920), None)
+                .unwrap();
         assert_eq!(explicit.map_xy(100, 200), (250, 500));
 
         // Tracks last_view full-screen capture
@@ -2457,7 +694,8 @@ mod tests {
             scale_y: 1169.0 / 665.0,
             region: None,
         };
-        let from_lv = CoordMapper::resolve(CoordSpace::Image, None, None, (1800, 1169), Some(lv)).unwrap();
+        let from_lv =
+            CoordMapper::resolve(CoordSpace::Image, None, None, (1800, 1169), Some(lv)).unwrap();
         assert_eq!(from_lv.map_xy(512, 332), (900, 584));
 
         // Tracks last_view cropped region offset!
@@ -2469,13 +707,14 @@ mod tests {
             scale_y: 1.0,
             region: Some(Rect { x: 400, y: 200, w: 800, h: 600 }),
         };
-        let from_crop = CoordMapper::resolve(CoordSpace::Image, None, None, (2560, 1920), Some(lv_crop)).unwrap();
+        let from_crop =
+            CoordMapper::resolve(CoordSpace::Image, None, None, (2560, 1920), Some(lv_crop))
+                .unwrap();
         assert_eq!(from_crop.map_xy(50, 75), (450, 275));
 
         // Fallback before any see call assumes default max_width=1024
-        let fb = CoordMapper::resolve(CoordSpace::Image, None, None, (2560, 1920), None).unwrap();
+        let fb =
+            CoordMapper::resolve(CoordSpace::Image, None, None, (2560, 1920), None).unwrap();
         assert_eq!(fb.map_xy(100, 200), (250, 500));
     }
-
-
 }
