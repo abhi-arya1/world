@@ -649,9 +649,10 @@
 		</div>
 
 		<p>
-			Let AI agents see and control your Mac or Linux computer. Run commands,
-			edit files, use the clipboard, and click or type in any app, locally or
-			over Tailscale.
+			A local-first, malleable OS daemon and native GPU host for AI agents on
+			macOS and Linux. Run commands, click by accessibility tree, capture live
+			browser APIs, target any element with <code>⌥⇧+Click</code>, and host
+			agent-built Spaces — locally or over Tailscale.
 		</p>
 
 		<blockquote>
@@ -754,29 +755,38 @@ world run --see -s "click 300 180" -s "paste_enter hello world"</pre>
 		<h2>Why World</h2>
 		<ul>
 			<li>
-				<strong>The whole computer in one tool.</strong> Run terminal commands,
-				read and write files, move files between machines, use the clipboard,
-				and control any app with mouse and keyboard.
+				<strong>The whole computer in one binary.</strong> Run terminal commands,
+				read/write files, use the clipboard, click by accessibility tree, and
+				batch multi-step actions with automatic visual settle.
 			</li>
 			<li>
-				<strong>Fast, reliable actions.</strong> Combine clicks, typing, and
-				shortcuts into one step. World keeps track of the right window and waits
-				for the screen to finish updating.
+				<strong>Native GPU host &amp; Spaces (<code>World.app</code>).</strong>
+				A Rune-powered native desktop host with live <code>⌘K</code> command
+				palette, floating approval gates, multi-window pop-outs, and agent-built
+				PsychoScript Spaces.
 			</li>
 			<li>
-				<strong>Clicks buttons by name.</strong> Sees buttons, links, and text
-				fields in desktop apps and Chrome, so agents can click them directly
-				instead of guessing where to aim.
+				<strong>OS-wide <code>⌥⇧+Click</code> Inspector.</strong> Hover any UI
+				element on your Mac, click to capture its accessibility metadata and
+				crop, and ask your agent directly from a floating pill.
 			</li>
 			<li>
-				<strong>Plugs into your favorite agent.</strong> Run
-				<code>world mcp</code> to connect Devin, Claude Code, Codex, or Grok Build
-				in seconds.
+				<strong>Zero-click Browser API Capture.</strong> The World Chrome
+				extension passively indexes per-host REST &amp; GraphQL endpoints as you
+				browse, and <code>world browser-fetch</code> replays authenticated calls
+				through your real browser session.
+			</li>
+			<li>
+				<strong>Malleable via <code>~/.world/config.js</code>.</strong> One unified
+				<code>~/.world/</code> directory holds your Spaces, mods, captures, and a
+				live JavaScript config for custom keybinds, themes, and <code>⌘K</code>
+				commands.
 			</li>
 			<li>
 				<strong>Private by default.</strong> Connects over your own Tailscale
-				network and only accepts commands from your account. No passwords, API
-				keys, or public ports.
+				network (bundled <code>world-tsnet</code> or Tailscale Serve) with
+				automatic owner-only authentication — no passwords, API keys, or public
+				ports.
 			</li>
 		</ul>
 
@@ -825,6 +835,22 @@ world run --see -s "click 300 180" -s "paste_enter hello world"</pre>
 			<tr>
 				<td><code>world clipboard</code></td>
 				<td>Read or set the clipboard</td>
+			</tr>
+			<tr>
+				<td><code>world apps</code></td>
+				<td>Create, fork, checkpoint, and manage local Spaces</td>
+			</tr>
+			<tr>
+				<td><code>world config</code></td>
+				<td>Inspect, initialize, or theme <code>~/.world/config.js</code></td>
+			</tr>
+			<tr>
+				<td><code>world events / approve</code></td>
+				<td>Wait on live OS events or pause for human approval</td>
+			</tr>
+			<tr>
+				<td><code>world captures / browser-fetch</code></td>
+				<td>Inspect captured browser APIs and replay via Chrome</td>
 			</tr>
 			<tr>
 				<td><code>world mcp</code></td>
