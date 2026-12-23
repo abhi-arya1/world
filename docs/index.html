@@ -649,10 +649,11 @@
 		</div>
 
 		<p>
-			A local-first, malleable OS daemon and native GPU host for AI agents on
-			macOS and Linux. Run commands, click by accessibility tree, capture live
-			browser APIs, target any element with <code>⌥⇧+Click</code>, and host
-			agent-built Spaces — locally or over Tailscale.
+			A local-first desktop host and OS daemon for AI agents on macOS and Linux.
+			Give agents their own isolated displays with live takeover, click by
+			accessibility tree, capture browser APIs, target any UI element with
+			<code>⌥⇧+Click</code>, and host agent-built Spaces — locally or over
+			Tailscale.
 		</p>
 
 		<blockquote>
@@ -760,10 +761,16 @@ world run --see -s "click 300 180" -s "paste_enter hello world"</pre>
 				batch multi-step actions with automatic visual settle.
 			</li>
 			<li>
-				<strong>Native GPU host &amp; Spaces (<code>World.app</code>).</strong>
-				A Rune-powered native desktop host with live <code>⌘K</code> command
-				palette, floating approval gates, multi-window pop-outs, and agent-built
-				PsychoScript Spaces.
+				<strong>Isolated Displays &amp; Live Takeover.</strong> Give an agent
+				its own screen (<code>CGVirtualDisplay</code> on macOS, isolated Xvfb on
+				Linux) so it works without moving your cursor. Watch live in
+				<code>World.app</code> or a floating PiP tile, click to take over
+				(agent input pauses automatically), and hand back when done.
+			</li>
+			<li>
+				<strong>Native desktop host &amp; Spaces (<code>World.app</code>).</strong>
+				A native desktop app with a <code>⌘K</code> command palette, floating
+				approval gates, multi-window pop-outs, and agent-built Spaces.
 			</li>
 			<li>
 				<strong>OS-wide <code>⌥⇧+Click</code> Inspector.</strong> Hover any UI
@@ -835,6 +842,10 @@ world run --see -s "click 300 180" -s "paste_enter hello world"</pre>
 			<tr>
 				<td><code>world clipboard</code></td>
 				<td>Read or set the clipboard</td>
+			</tr>
+			<tr>
+				<td><code>world displays</code></td>
+				<td>Create isolated agent displays, stream frames, and take over or hand back control</td>
 			</tr>
 			<tr>
 				<td><code>world apps</code></td>
