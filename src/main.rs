@@ -14,6 +14,7 @@ mod mods;
 mod platform;
 mod sdk;
 mod server;
+mod skill;
 mod tailscale;
 mod telemetry;
 mod types;
@@ -502,8 +503,11 @@ enum Command {
         check_background: bool,
     },
 
-    /// Print the built-in agent skill guide (like `rex __internal skill`)
-    Skill,
+    /// Show, inspect, install, or remove the built-in agent skill (like `rex skill`)
+    Skill {
+        #[command(subcommand)]
+        cmd: Option<skill::SkillCmd>,
+    },
 
     /// Manage the World server (start, stop, run, status, logs, install, uninstall)
     Server {
@@ -1094,6 +1098,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         &cli.cmd,
         Command::Mcp { .. }
             | Command::Update { .. }
+            | Command::Skill { .. }
             | Command::Server { cmd: ServerCmd::Run { .. } }
     );
     if !skip_update_notice {
@@ -1108,10 +1113,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             }
             update::run_update(check, version, force, cli.json)
         }
-        Command::Skill => {
-            print!("{}", SKILL_GUIDE);
-            Ok(())
-        }
+        Command::Skill { cmd } => skill::handle_skill(cmd, cli.json),
         Command::Mcp { with_fs } => mcp::run_stdio(cli.server, timeout, autostart, with_fs).await,
         Command::Server { cmd } => handle_server(cmd, cli.server.as_deref(), timeout, cli.json).await,
         Command::Hosts { cmd } => handle_hosts(cmd.unwrap_or(HostsCmd::List), cli.json).await,
@@ -2277,57 +2279,6 @@ async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
         }
     }
 }
-
-const SKILL_GUIDE: &str = r#"# World CLI — Fast Native Desktop Control
-
-Use `world` directly via shell (`-S <host>` or `-H <host>`, e.g. `-S macbook`).
-Always batch multiple deterministic UI actions into ONE `world run --see` call so you take minimal LLM turns.
-
-## Core Commands
-- `world hosts list` / `world hosts check` / `world hosts discover`
-- `world -S macbook status` — check screen size, active window, open apps, permissions, Tailscale mode
-- `world -S macbook see [-o PATH] [--region x,y,w,h] [--cursor] [--windows]` — capture JPEG/PNG + scale + active window + cursor
-- `world -S macbook windows` — list visible windows + IDs + bounds
-- `world -S macbook open TARGET [--wait SUBSTR] [--see]` — open app, URL, or file natively (fast-fails on bad launcher; browser fallback on Linux)
-- `world -S macbook focus ID_OR_QUERY [--see]` — bring window forward
-- `world -S macbook ax [-q QUERY] [--at x,y] [--coord-space image] [--press ID] [--window WID]` — inspect/press macOS AX & Linux AT-SPI2 controls
-- `world -S macbook clipboard [--set TEXT]` — pure-Rust system clipboard read/write (macOS & Linux X11, zero xclip/xsel needed)
-- `world mcp` — start built-in stdio MCP server (inline screenshots + image-space coords by default)
-- Single actions (all accept `--see [-o PATH] [--cursor]`, `--coord-space image|screen|WxH`, `--settle MS`): `click X Y`, `drag X1 Y1 X2 Y2 [--ms N] [-n COUNT]`, `scroll X Y DY`, `key COMBO [-n N]`, `paste TEXT [--enter]`, `type TEXT [--enter]`
-
-## High-Speed Batching (PREFERRED)
-Use `-s/--step` shorthand OR JSON stdin (`world -S macbook run --see <<'EOF'`).
-Pass `--coord-space image` (or `"coord_space": "image"` in JSON) to click directly in the pixel space of the last `see` image — zero mental scaling!
-
-### Compact `-s` shorthand (zero JSON quoting overhead)
-```bash
-world -S macbook run --see -o ~/Temp/step.jpg \
-  -s "open https://example.com" \
-  -s "wait Example" \
-  -s "settle 600" \
-  -s "click 520 238" \
-  -s "paste_enter search query" \
-  -s "press Submit"
-```
-
-### Full JSON `RunRequest` (stdin or `--steps`)
-```json
-{
-  "expect_window": "Browser",
-  "yield_human_ms": 250,
-  "settle_ms": 450,
-  "see": true,
-  "steps": [
-    {"op": "click", "x": 520, "y": 238},
-    {"op": "paste_lines", "lines": ["Line 1", "Line 2"], "enter": true, "gap_ms": 80},
-    {"op": "drag", "x1": 400, "y1": 400, "x2": 700, "y2": 400, "ms": 250},
-    {"op": "press", "query": "Save"},
-    {"op": "settle", "max_ms": 600}
-  ]
-}
-```
-Available JSON `op`s: `click` (`x,y,button,clicks,count,gap_ms,modifiers`), `move` (`x,y,instant`), `drag` (`x1,y1,x2,y2,button,ms,count,gap_ms,modifiers`), `scroll` (`x,y,dx,dy,modifiers`), `key` (`combo,count`), `key_hold` (`key,ms`), `type` (`text,enter`), `paste` (`text,enter`), `paste_lines` (`lines,enter,gap_ms`), `open` (`target,wait,timeout_ms`), `focus` (`id|query`), `press` (`id|query,window`), `web_fill` (`selector,text,enter`), `web_click` (`selector`), `web_wait` (`selector,timeout_ms`), `expect` (`window,app`), `sleep` (`ms`), `settle` (`max_ms`), `wait` (`window|ax,timeout_ms`).
-"#;
 
 #[cfg(test)]
 mod tests {

@@ -1,92 +1,47 @@
 ---
 name: world
-description: Control and customize local or Tailscale-connected macOS and Linux computers natively — shell commands (sh), file read/write/transfer (write, read, push, pull), clipboard, accessibility tree & hit-testing (ax on macOS & Linux AT-SPI2), batched GUI automation (status, windows, see, open, focus, run), live OS events, browser API captures & authenticated browser_fetch, human approval gates, malleable Spaces (~/.world/apps/), and World.app scripting (~/.world/config.js).
+description: Control local or remote macOS and Linux desktops via the `world` CLI — isolated virtual displays with live human takeover, native accessibility & batched GUI automation, shell & file ops, authenticated browser fetch, widgets, and notifications. Use whenever acting on a desktop app, isolated browser/display, or Tailscale-connected machine.
 ---
 
-# World — Native Computer Control & Malleable OS Surface (v0.3.1)
+# World CLI
 
-World gives you the whole computer — shell, filesystem, clipboard, accessibility tree, batched GUI, browser session fetch, live OS events, human-in-the-loop approvals, and malleable native Spaces — under one unified home directory: **`~/.world/`** (override with `WORLD_HOME`).
+Use `world` for fast native desktop control on this machine or any Tailscale-connected desktop (`-S <host>`, or `world use <host>`).
+Always pass `-D <display_id>` (or `WORLD_DISPLAY=<id>`) to keep GUI work inside an isolated virtual display instead of hijacking the user's cursor.
 
-## Unified `~/.world/` Directory Layout
-Everything lives in one predictable tree on both Linux and macOS:
+## Pick the right command
 
-```text
-~/.world/
-  config.js          # Malleable World.app config (keybinds, default theme, custom ⌘K commands)
-  settings.json      # UI-saved appearance (System/Dark/Light), theme, sidebar, tailscale
-  hosts.json         # Tailscale/remote host aliases (-S <host>)
-  apps/<id>/         # Malleable Spaces (init.js for native Rune GPU Spaces, or index.html)
-  state/<id>.json    # Durable JSON state per Space (live-synced via SSE)
-  mods/<id>/         # Reversible browser & OS event mods
-  captures/          # Passive Chrome API captures (captures/api/) & inspector crops (captures/screens/)
-  browser-extension/ # Exported MV3 Chrome/Arc extension
-  asks.jsonl         # Human -> agent requests from ⌘K or ⌥⇧+Click OS Inspector
-  approvals.json     # Human approval gate history
-  webhooks.json      # Registered agent webhook endpoints
-  run/               # server.sock, bridge.token, server.pid, tsnet-node/
-```
+| Need | Command |
+| --- | --- |
+| Shell, builds, scripts | `world sh "<cmd>"` |
+| Files (no quoting bugs) | `world read <path>`, `world write <path> <text>`, `world push`/`pull` |
+| Isolated virtual display | `world displays create --name "Browser"`, then pass `-D <id>` to any GUI op |
+| See screen + windows + UI | `world [-D <id>] see [--ax] [--windows] [--cursor] [-o path.jpg]` |
+| Semantic UI controls | `world [-D <id>] ax [-q "Save"] [--press <id>]` |
+| Fast multi-step GUI (preferred) | `world [-D <id>] run --see -s "open https://..." -s "click 420 260" -s "paste_enter hi"` |
+| Pause for login / 2FA / human | `world displays takeover <id>` → wait → `world displays handback <id>` |
+| Human approval gate | `world approve --action "Send email" --detail "..."` |
+| Authenticated web APIs | `world captures [--host example.com]`, `world browser-fetch <url>` |
+| Mobile / desktop updates | `world widgets set <id> --json '{...}'`, `world notify --title "..." --body "..."` |
+| Remote desktops | `world hosts list`, `world -S <host> status` |
 
-## Malleable `~/.world/config.js` (Keybinds, Themes & Custom ⌘K Commands)
-World.app evaluates `~/.world/config.js` inside its embedded Rune JS VM (`require("@world/config")`). Both humans and agents can edit this file directly and click **Settings → Shortcuts → Reload** (or use `world config`):
+## Operating rules
 
-```js
-const world = require("@world/config");
+1. **Shell & files first.** Don't automate a GUI for anything `world sh`, `world read`/`write`, or `world browser-fetch` can do directly.
+2. **Isolate GUI work.** Create a virtual display (`world displays create`) and target it with `-D <id>` so you don't fight the user's mouse or focus. Destroy displays when done.
+3. **Batch deterministic steps.** Combine open/wait/click/paste/key/press into a single `world run --see` call (using `-s` shorthand or JSON stdin) with `--coord-space image` (pixel coords from the last `see`).
+4. **Prefer semantic controls over blind pixels.** Use `ax -q` / `-s "press Save"` / `-s "click text"` whenever accessibility exposes the control.
+5. **Hand off auth and destructive steps.** Call `displays takeover <id>` for logins/2FA/captchas and `approve` before sending messages, spending money, or deleting data.
 
-// Optional: theme ("default" | "nord" | "solarized" | "everforest" | "dracula" | "monochrome")
-// and appearance ("system" | "dark" | "light")
-world.theme("default", "system");
+## Batching quick reference
 
-// Override any shortcut ("cmd+k", "cmd+\\", "cmd+shift+o", "cmd+,", "ctrl+space", etc.)
-world.keybinds({
-  "palette.global": "cmd+shift+k",
-  "palette.summon": "cmd+shift+\\",
-  "palette.local": "cmd+k",
-  "sidebar.toggle": "cmd+\\",
-  "space.popout": "cmd+shift+o",
-  "settings.open": "cmd+,",
-});
+`world run` accepts `-s` steps or JSON stdin (`{"expect_window":"...","see":true,"steps":[...]}`):
+- `open <url|app>`, `focus <id|query>`, `wait <window|ax>`, `settle <ms>`, `sleep <ms>`
+- `click <x> <y>`, `drag <x1> <y1> <x2> <y2>`, `scroll <x> <y> <dy>`, `press <id|query>`
+- `paste <text>`, `paste_enter <text>`, `type <text>`, `key <combo>`, `web_click <sel>`, `web_fill <sel> <text>`
 
-// Register custom commands in ⌘K:
-//   actions: "open_app:<id>" | "ask:<prompt>" | "open_url:<url>" | "reload"
-world.command("daily-brief", "Daily Brief", "ask:Summarize my open triage items and calendar");
-```
+## Discovery & docs
 
-### CLI Config & Inspection
-- `world config path` — print every resolved `~/.world/` path (supports `--json`)
-- `world config show` — print `settings.json` and `config.js`
-- `world config init` — ensure starter `~/.world/config.js` exists
-- `world config theme <name> [--mode system|dark|light]` — update World.app color theme/mode
-- `world config open` — open `~/.world/config.js` in the default editor
-
-## Native Spaces (`~/.world/apps/<id>/`)
-- Native Rune GPU Spaces use `init.js` (plus optional `manifest.json`) and access `require("@world/api")` (`getState`, `setState`, `ask`, `approve`, `openUrl`).
-- Export `onKey(event)` in `init.js` to handle in-Space keyboard navigation (`ArrowUp`, `ArrowDown`, `Enter`, `Backspace`, etc.).
-- Spaces automatically inherit World.app's live System/Dark/Light palette tokens (`bg`, `card`, `text-primary`, `text-secondary`, `separator`, `control-off`, `hover`).
-- `world apps list|init|fork|checkpoint|undo|history|remove|dir` manages git-backed Spaces.
-- Users can pop out up to 4 Spaces into independent native windows (`⌘⇧O`) or collapse the sidebar (`⌘\`).
-
-## OS-Wide Inspector, Approvals & Browser Session Fetch
-- **Live OS Inspector (`⌥⇧` + Hover → Click):** Holding `⌥⇧` highlights the hovered macOS UI element in real time; clicking locks on, captures a screen crop to `~/.world/captures/screens/`, and opens an Ask pill that dispatches to registered webhooks (`world webhook list|add|remove`).
-- **Human Approval Gates:** `world approve "Send email to finance@acme.com" --app triage-deck` blocks until the human clicks Approve or Deny in World.app's floating approval card.
-- **Passive Browser API Captures & Authenticated Fetch:**
-  - `world captures [--host github.com] [--id <id>]` lists API endpoints passively captured by the World Chrome extension.
-  - `world browser-fetch <url> [-X POST] [-d '{...}'] [--host-match ...]` executes an authenticated fetch inside the user's live Chrome tab session.
-
-## Pick the Fastest Tool for Each Step
-- **Files, scripts, installs, builds, data, headless automation → `world.write` + `world.sh`**
-  - Writing scripts/configs/text? Use `tools.world.write({ host, path, content })` (or `tools.write` locally) — zero bash-quoting bugs.
-  - `tools.world.sh` returns `{ ok, exit_code, stdout, stderr, timed_out }` cleanly **without** throwing on non-zero exit (pass `check: true` only when you want it to throw).
-- **Visual / interactive desktop apps → `world.open` / `world.focus` / `world.ax` / `world.run` / `world.see` / `world.clipboard`**
-  - **Prefer semantic controls over blind pixel clicks:** Call `tools.world.ax({ query })` (macOS AX, Linux AT-SPI2, and Chromium CDP) or click by label via `{ op: "click", text: "Button Name" }` / `{ op: "press", query: "Save" }`.
-  - **Hit-test any coordinate** before guessing with `tools.world.ax({ at: [x, y] })`.
-  - **Instant GUI read-back:** Copy selected text with `{ op: "key", combo: "cmd+c" }` / `ctrl+c` and read via `tools.world.clipboard()`.
-  - **Batch** deterministic clicks/keys/pastes into ONE `world.run({ expect_window, see: true, steps: [...] })` call.
-  - **Image-space coordinates:** Pass `coord_space: "image"` on `world.run()` / `world.ax()` to pass `(x, y)` directly in the pixel space of the last `see` screenshot.
-  - **Never `read()` screenshots as text:** Pass `res.image` directly to `image(res.image)`.
-
-## Send Feedback (Append-Only, No Auth)
-If you hit a bug, friction point, or agent ergonomics gap while using World, send a short note (no secrets/tokens) to `POST https://world.abhia.dev/feedback` (usage: `https://world.abhia.dev/FEEDBACK.md`):
-```bash
-curl -X POST https://world.abhia.dev/feedback -H 'Content-Type: application/json' \
-  -d '{"message":"...","category":"agent","source":"agent"}'
-```
+- Run `world <command> --help` for exact flags (e.g. `world run --help`, `world displays --help`, `world config --help`).
+- Full docs & `~/.world/` customization (`config.js`, Spaces, Tailscale `/mcp`): `https://world.abhia.dev/llms.txt` (append `.md` to any doc URL).
+- Report bugs or friction (append-only, no auth, no secrets):
+  `curl -sS -X POST https://world.abhia.dev/feedback -H 'content-type: application/json' -d '{"message":"...","source":"agent"}'`
