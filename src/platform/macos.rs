@@ -2732,6 +2732,7 @@ pub(crate) fn move_pid_window_to_rect(pid: u32, x: i32, y: i32, w: u32, h: u32) 
 pub(crate) fn open_background_on_rect(target: &str, x: i32, y: i32, w: u32, h: u32) -> Result<(String, Option<u32>, bool)> {
     let prev_front = frontmost_app_pid();
     let before_pids: std::collections::HashSet<u32> = snapshot_windows()
+        .map(|(_, wins)| wins)
         .unwrap_or_default()
         .into_iter()
         .map(|w| w.pid)
@@ -2758,7 +2759,7 @@ pub(crate) fn open_background_on_rect(target: &str, x: i32, y: i32, w: u32, h: u
 
     for _ in 0..14 {
         std::thread::sleep(Duration::from_millis(110));
-        if let Ok(wins) = snapshot_windows() {
+        if let Ok((_, wins)) = snapshot_windows() {
             let candidate = wins
                 .iter()
                 .find(|win| !before_pids.contains(&win.pid))
