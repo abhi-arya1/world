@@ -233,6 +233,9 @@ pub fn normalize_endpoint(raw: &str) -> Result<String> {
 }
 
 #[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

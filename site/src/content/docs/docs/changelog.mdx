@@ -3,22 +3,27 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
-## v0.4.2
+## v0.5.0
 
-A big polish, speed, and security update across the CLI, Linux displays, iPhone app, and updater.
+Scoped virtual displays, iPhone Live Activities with Lock Screen approvals, session recordings, a cleaner CLI, and stronger security end to end.
 
 ### What's new
-- **Simpler commands:** Trimmed the CLI down to a clean ~14-command core (`world see`, `do`, `open`, `web`, `display`, `event`, `notify`, `approve`, `widget`, `sh`, `fs`, `host`, `doctor`, `setup`). Old commands still work so nothing breaks.
+- **Scoped virtual displays:** Restrict any virtual display to specific websites, require your approval before sensitive actions, and automatically pause and hand control back to you whenever a password, 2FA code, or passkey screen appears.
+- **iPhone Live Activities & Lock Screen approvals:** Watch long-running agent tasks progress right on your iPhone Lock Screen and Dynamic Island — including automatic start from a push notification — and approve or deny requests with a single tap.
+- **Display recordings:** Capture any virtual display session as an MP4 video alongside a step-by-step action timeline, making it easy to review what happened or attach proof to a pull request.
+- **Simpler commands:** Trimmed the CLI down to a clean ~14-command core (`world see`, `do`, `open`, `web`, `display`, `event`, `notify`, `approve`, `widget`, `sh`, `fs`, `host`, `doctor`, `setup`, `activity`). Old commands still work so nothing breaks.
 - **One-command setup & health check:** Run `world setup` to connect Claude Code, Pi, Codex, Cursor, or OpenCode automatically, and `world doctor` anytime to check if everything is healthy.
-- **Faster, cheaper actions:** `world do --then ax` now skips taking a screenshot when only the page structure is needed, cutting latency and token cost.
-- **Linux displays just work out of the box:** Virtual displays on Linux now launch with a built-in window manager, clean browser logins without keyring popups, and working software graphics.
-- **Smarter notifications:** `world notify` now tells you exactly where each alert landed (iPhone push, Mac/Linux banner, or both) and avoids sending duplicates.
+- **Faster, cheaper actions:** `world do --then ax` skips taking a screenshot when only the page structure is needed, cutting latency and token cost.
+- **Linux displays out of the box:** Virtual displays on Linux launch with a built-in window manager, clean browser logins without keyring popups, and working software graphics.
+- **Smarter notifications:** `world notify` reports where each alert landed (iPhone push, Mac/Linux banner, or both) and avoids sending duplicates.
+- **Built-in verification guide for agents:** Connected agents can read World's verification guide directly over MCP (`world://skill/verify`) so they check their own work before reporting done.
 
 ### Security & reliability
-- **Locked-down local bridge:** Local browser and app connections now require a private token and strict origin checks, blocking malicious websites from talking to your computer.
-- **Verified updates:** `world update` now checks SHA-256 checksums before replacing your binary.
+- **Authenticated push relay:** iPhone push notifications and Live Activity updates require a per-device secret, backed by per-IP rate limits and strict local file permissions.
+- **Locked-down local bridge:** Local browser and app connections require a private token and strict origin checks, blocking malicious websites from talking to your computer.
+- **Verified updates:** `world update` checks SHA-256 checksums before replacing your binary.
 - **Safer approvals:** Approval requests can no longer be self-approved by the same agent session that asked for them.
-- **Hardened push relay:** Added per-IP rate limits and abuse protection to the iPhone push relay, and tightened local device-token file permissions.
+- **Automated release checks:** Added pre-release checks covering version lockstep, plain-English release notes, architectural boundaries, and safe credential handling.
 
 ---
 

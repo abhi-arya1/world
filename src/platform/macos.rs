@@ -2518,7 +2518,7 @@ pub(crate) fn move_cursor_global(x: i32, y: i32, instant: bool) -> Result<()> {
 
 /// Scroll at global Quartz coordinates (supports virtual displays).
 /// Move and resize the currently focused macOS window onto the given global rect (e.g. a virtual display).
-pub(crate) fn move_focused_window_to_rect(x: i32, y: i32, w: u32, h: u32) -> bool {
+#[allow(dead_code)] pub(crate) fn move_focused_window_to_rect(x: i32, y: i32, w: u32, h: u32) -> bool {
     let Some(sys) = CfOwned::new(unsafe { AXUIElementCreateSystemWide() }) else {
         return false;
     };
@@ -3005,7 +3005,7 @@ pub(crate) fn scroll_in_window_background(
     const K_CG_MOUSE_EVENT_WINDOW_UNDER_MOUSE: CGEventField = 91;
     const K_CG_MOUSE_EVENT_WINDOW_CAN_HANDLE: CGEventField = 92;
 
-    let mut post_scroll = |v_delta: i32, h_delta: i32| -> Result<()> {
+    let post_scroll = |v_delta: i32, h_delta: i32| -> Result<()> {
         let ev = CgEvent::wrap(
             unsafe {
                 CGEventCreateScrollWheelEvent2(

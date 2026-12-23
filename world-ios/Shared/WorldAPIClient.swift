@@ -171,13 +171,104 @@ public struct WorldAPIClient {
         _ = try await requestData(method: "POST", path: "/widgets/\(widgetID)/action", body: body)
     }
 
-    public func registerPushDevice(token: String, sandbox: Bool, deviceName: String) async throws {
-        let body = try JSONSerialization.data(withJSONObject: [
+    // MARK: - Push Relay & Registration
+
+    public static let pushRelayRegisterURL = "https://world.abhia.dev/push/register"
+
+    /// Binds a per-device push_secret to an APNs / ActivityKit token on the stateless relay.
+    /// Best-effort: treats 401 `secret_already_bound` and transient errors as non-fatal.
+    public static func registerPushSecretOnRelay(token: String, pushSecret: String) async {
+        guard let url = URL(string: pushRelayRegisterURL) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(pushSecret, forHTTPHeaderField: "X-World-Push-Secret")
+        let payload: [String: Any] = [
+            "token": token,
+            "push_secret": pushSecret,
+        ]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        req.httpBody = body
+        do {
+            let (_, resp) = try await sharedSession.data(for: req)
+            if let http = resp as? HTTPURLResponse, http.statusCode == 401 {
+                // Token already bound to a secret on the relay; nothing more to do.
+                return
+            }
+        } catch {
+            // Best-effort relay binding; server registration proceeds regardless.
+        }
+    }
+
+    public func registerPushDevice(
+        token: String,
+        sandbox: Bool,
+        deviceName: String,
+        pushSecret: String? = nil
+    ) async throws {
+        var payload: [String: Any] = [
             "token": token,
             "platform": "ios",
             "sandbox": sandbox,
             "device_name": deviceName,
-        ])
+        ]
+        if let pushSecret, !pushSecret.isEmpty {
+            payload["push_secret"] = pushSecret
+        }
+        let body = try JSONSerialization.data(withJSONObject: payload)
         _ = try await requestData(method: "POST", path: "/push/devices", body: body)
+    }
+
+    // MARK: - Live Activities & Approvals
+
+    public func listActivities() async throws -> [WorldActivityRecord] {
+        let data = try await requestData(method: "GET", path: "/activities")
+        return try JSONDecoder().decode(ActivitiesListResponse.self, from: data).activities
+    }
+
+    public func registerActivityToken(
+        activityID: String,
+        token: String,
+        sandbox: Bool,
+        deviceName: String,
+        pushSecret: String
+    ) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "token": token,
+            "environment": sandbox ? "sandbox" : "production",
+            "device_name": deviceName,
+            "push_secret": pushSecret,
+        ])
+        _ = try await requestData(method: "POST", path: "/activities/\(activityID)/token", body: body)
+    }
+
+    public func registerPushToStartToken(
+        token: String,
+        sandbox: Bool,
+        deviceName: String,
+        pushSecret: String
+    ) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "token": token,
+            "environment": sandbox ? "sandbox" : "production",
+            "device_name": deviceName,
+            "push_secret": pushSecret,
+        ])
+        _ = try await requestData(method: "POST", path: "/activities/push-to-start-token", body: body)
+    }
+
+    public func decideApproval(id: String, approved: Bool, decidedBy: String = "ios-live-activity") async throws {
+        let action = approved ? "approve" : "deny"
+        let body = try JSONSerialization.data(withJSONObject: [
+            "approved": approved,
+            "decided_by": decidedBy,
+            "note": decidedBy,
+        ])
+        do {
+            _ = try await requestData(method: "POST", path: "/approvals/\(id)/\(action)", body: body)
+        } catch WorldAPIError.httpStatus(404, _) {
+            _ = try await requestData(method: "POST", path: "/approvals/\(id)/decide", body: body)
+        }
     }
 }

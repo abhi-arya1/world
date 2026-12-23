@@ -22,6 +22,10 @@
     <string>$(CURRENT_PROJECT_VERSION)</string>
     <key>ITSAppUsesNonExemptEncryption</key>
     <false/>
+    <key>NSSupportsLiveActivities</key>
+    <true/>
+    <key>NSSupportsLiveActivitiesFrequentUpdates</key>
+    <true/>
     <key>NSCameraUsageDescription</key>
     <string>Scan pairing QR codes printed by `world pair` to connect to your desktop.</string>
     <key>NSLocalNetworkUsageDescription</key>

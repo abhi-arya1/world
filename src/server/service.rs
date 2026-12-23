@@ -3,13 +3,13 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
-use super::{ServeOptions, clear_tcc_prompt_stamp, prompt_disabled_by_env, prompt_enabled_by_env};
+use super::{ServeOptions, clear_tcc_prompt_stamp, env_truthy};
 use crate::config;
 use crate::tailscale::TailscaleMode;
 
 pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
     let sock = opts.socket.unwrap_or_else(config::default_socket_path);
-    if !opts.no_prompt && !prompt_disabled_by_env() && prompt_enabled_by_env() {
+    if !opts.no_prompt && !env_truthy("WORLD_NO_PROMPT") && env_truthy("WORLD_PROMPT_PERMISSIONS") {
         clear_tcc_prompt_stamp();
     }
     if sock.exists() {
@@ -179,7 +179,7 @@ pub fn install_service(
 
         // Stop any detached server first so launchd owns the socket and Tailscale port cleanly.
         let _ = stop_background();
-        if !no_prompt && !prompt_disabled_by_env() {
+        if !no_prompt && !env_truthy("WORLD_NO_PROMPT") {
             clear_tcc_prompt_stamp();
         }
 

@@ -9,3 +9,4 @@ site/dist/
 site/.astro/
 site/.nimbus/
 
+__pycache__/

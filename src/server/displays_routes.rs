@@ -46,6 +46,48 @@ pub(super) fn display_control_label(
     }
 }
 
+/// Zero-Secret Handoff: if `redact_secrets` is enabled on `disp_id` and the display is under
+/// `Agent` control, detect sensitive auth/CAPTCHA surfaces, flip to `Human`, emit
+/// `display_handoff_needed`, and send a best-effort notification to the user's phone/desktop.
+#[allow(dead_code)]
+pub(super) fn check_and_handoff_if_sensitive(
+    state: &ServerState,
+    disp_id: &str,
+    url: Option<&str>,
+    window_title: Option<&str>,
+    controls: &[crate::types::ControlInfo],
+) -> Option<crate::display_policy::SensitiveSignal> {
+    let policy = state.displays.policy_for_display(disp_id)?;
+    if !policy.redact_secrets
+        || state.displays.control_for_display(disp_id) != Some(DisplayControl::Agent)
+    {
+        return None;
+    }
+    let signal = crate::display_policy::detect_sensitive_context(url, window_title, controls)?;
+    let _ = state.displays.set_control(disp_id, DisplayControl::Human);
+    state.events.emit(
+        "display_handoff_needed",
+        "policy",
+        serde_json::json!({
+            "id": disp_id,
+            "kind": signal.kind,
+            "reason": signal.reason,
+            "url": url,
+            "window_title": window_title,
+            "control": "human",
+        }),
+    );
+    let _ = crate::widgets::push_notification(crate::widgets::CreateNotificationRequest {
+        title: format!("Human handoff needed ({})", signal.kind),
+        body: format!("Display {disp_id} paused for {}: {}", signal.kind, signal.reason),
+        source: Some("world.policy".to_string()),
+        widget_id: None,
+        target: Some(format!("world://displays/{disp_id}")),
+        silent: false,
+    });
+    Some(signal)
+}
+
 /// Dispatch `/displays` and `/displays/:id/*` routes.
 /// Returns `Ok(None)` when the path/method does not belong to this module.
 pub(super) async fn dispatch_displays(
@@ -69,6 +111,9 @@ pub(super) async fn dispatch_displays(
                 name: None,
                 width: None,
                 height: None,
+                allow_domains: Vec::new(),
+                approve_actions: Vec::new(),
+                redact_secrets: false,
             }
         } else {
             serde_json::from_slice(&body).context("invalid JSON for POST /displays")?
@@ -222,6 +267,31 @@ pub(super) async fn dispatch_displays(
                 "server started with --no-exec: POST /displays/:id/open only permits http:// or https:// URLs",
             )));
         }
+        if let Some(policy) = state.displays.policy_for_display(disp_id) {
+            if let Err(err_msg) = policy.check_url(target_trimmed) {
+                let domain = crate::display_policy::extract_http_host(target_trimmed)
+                    .unwrap_or_else(|| target_trimmed.to_string());
+                state.events.emit(
+                    "policy_blocked",
+                    caller,
+                    serde_json::json!({
+                        "id": disp_id,
+                        "domain": domain,
+                        "target": target_trimmed,
+                        "error": err_msg,
+                    }),
+                );
+                return Ok(Some(json_resp(
+                    StatusCode::FORBIDDEN,
+                    &serde_json::json!({
+                        "ok": false,
+                        "error": err_msg,
+                        "policy_blocked": true,
+                        "domain": domain,
+                    }),
+                )));
+            }
+        }
         let mgr = state.displays.clone();
         let did = disp_id.to_string();
         let res = tokio::task::spawn_blocking(move || mgr.open_in_display(&did, &req.target))
@@ -253,6 +323,53 @@ pub(super) async fn dispatch_displays(
         return Ok(Some(json_resp(
             StatusCode::OK,
             &serde_json::json!({ "ok": true, "display": info }),
+        )));
+    }
+
+    if method == Method::POST && sub == "record/start" {
+        let req: crate::display_record::StartRecordRequest = if body.is_empty() {
+            crate::display_record::StartRecordRequest::default()
+        } else {
+            serde_json::from_slice(&body)
+                .context("invalid JSON for POST /displays/:id/record/start")?
+        };
+        let info = state.recorder.start(state.displays.clone(), disp_id, req)?;
+        state.events.emit(
+            "display_record_started",
+            caller,
+            serde_json::json!({ "id": disp_id, "recording_id": info.id, "fps": info.fps }),
+        );
+        return Ok(Some(json_resp(
+            StatusCode::OK,
+            &serde_json::json!({ "ok": true, "recording": info }),
+        )));
+    }
+
+    if method == Method::POST && sub == "record/stop" {
+        let recorder = state.recorder.clone();
+        let did = disp_id.to_string();
+        let info = tokio::task::spawn_blocking(move || recorder.stop(&did)).await??;
+        state.events.emit(
+            "display_record_stopped",
+            caller,
+            serde_json::json!({
+                "id": disp_id,
+                "recording_id": info.id,
+                "frames": info.frames_captured,
+                "mp4_path": info.mp4_path,
+            }),
+        );
+        return Ok(Some(json_resp(
+            StatusCode::OK,
+            &serde_json::json!({ "ok": true, "recording": info }),
+        )));
+    }
+
+    if method == Method::GET && sub == "record" {
+        let info = state.recorder.status(disp_id);
+        return Ok(Some(json_resp(
+            StatusCode::OK,
+            &serde_json::json!({ "ok": true, "recording": info }),
         )));
     }
 

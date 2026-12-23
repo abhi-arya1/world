@@ -7,8 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.4.0)"
+        description: "Release tag (e.g. v0.4.2)"
         required: true
+        type: string
+      draft:
+        description: "Leave GitHub Release as draft (e.g. while attaching local Mac World.app)"
+        required: false
+        default: false
+        type: boolean
+      skip_mac_app:
+        description: "Skip GitHub Actions macOS World.app build (attach local signed DMG/ZIP instead)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -16,8 +27,67 @@ permissions:
   attestations: write
 
 jobs:
+  preflight:
+    name: Preflight (tag sync, guardrails, release notes)
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      release_notes: ${{ steps.notes.outputs.body }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          CARGO_VER="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
+          if [[ -z "$TAG" || "$TAG" != v* ]]; then
+            echo "ERROR: Release tag must start with 'v' (got '$TAG')" >&2
+            exit 1
+          fi
+          if [[ "$VER" != "$CARGO_VER" ]]; then
+            echo "ERROR: Release tag '$TAG' ($VER) does not match Cargo.toml version ($CARGO_VER)" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Preflight version verified: $TAG == $CARGO_VER"
+
+      - name: Run repository guardrails
+        run: ./scripts/guardrails.sh
+
+      - name: Extract plain-English release notes from changelog.mdx
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          CHANGELOG="site/src/content/docs/docs/changelog.mdx"
+          NOTES="$(awk -v ver="## ${TAG}" '
+            $0 == ver { found = 1; next }
+            found && /^## v/ { exit }
+            found { print }
+          ' "$CHANGELOG" | sed -e '/^---$/d')"
+          if [[ -z "${NOTES//[[:space:]]/}" ]]; then
+            echo "ERROR: Could not extract non-empty release notes for ## ${TAG} from $CHANGELOG" >&2
+            exit 1
+          fi
+          {
+            echo "body<<WORLD_RELEASE_NOTES_EOF"
+            printf '%s\n' "$NOTES"
+            echo ""
+            echo "---"
+            echo "Full changelog: https://world.abhia.dev/docs/changelog/"
+            echo "WORLD_RELEASE_NOTES_EOF"
+          } >> "$GITHUB_OUTPUT"
+
   build-cli-linux:
     name: Build CLI linux-${{ matrix.arch_slug }}
+    needs: preflight
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -65,7 +135,7 @@ jobs:
       - name: Package tarball
         shell: bash
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${{ needs.preflight.outputs.tag }}"
           NAME="world-${TAG}-linux-${{ matrix.arch_slug }}"
           LATEST_NAME="world-linux-${{ matrix.arch_slug }}"
           mkdir -p "dist/${NAME}"
@@ -86,6 +156,7 @@ jobs:
 
   build-cli-macos:
     name: Build CLI darwin (arm64 + x86_64)
+    needs: preflight
     runs-on: macos-26
 
     steps:
@@ -159,7 +230,7 @@ jobs:
       - name: Package tarballs & browser extension
         shell: bash
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${{ needs.preflight.outputs.tag }}"
           for pair in "aarch64-apple-darwin:arm64" "x86_64-apple-darwin:x86_64"; do
             TARGET="${pair%%:*}"
             ARCH_SLUG="${pair##*:}"
@@ -188,6 +259,8 @@ jobs:
 
   build-desktop-macos:
     name: Build World.app (arm64 + x86_64)
+    needs: preflight
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_mac_app != true }}
     runs-on: macos-26
 
     steps:
@@ -227,7 +300,7 @@ jobs:
           else
             export WORLD_NOTARIZE=0
           fi
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${{ needs.preflight.outputs.tag }}"
           if [ -n "$MACOS_CERT_P12_BASE64" ]; then
             KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
             KEYCHAIN_PW="$(openssl rand -hex 24)"
@@ -270,6 +343,7 @@ jobs:
 
   build-desktop-linux:
     name: Build World desktop linux-${{ matrix.arch_slug }}
+    needs: preflight
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -295,7 +369,7 @@ jobs:
       - name: Build & package World desktop app
         shell: bash
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          TAG="${{ needs.preflight.outputs.tag }}"
           ARCH_SLUG="${{ matrix.arch_slug }}"
           TARBALL="world-desktop-${TAG}-linux-${ARCH_SLUG}.tar.gz"
           LATEST_TARBALL="world-desktop-linux-${ARCH_SLUG}.tar.gz"
@@ -316,41 +390,117 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [build-cli-linux, build-cli-macos, build-desktop-macos, build-desktop-linux]
-    runs-on: ubuntu-latest
+    needs: [preflight, build-cli-linux, build-cli-macos, build-desktop-macos, build-desktop-linux]
+    if: >-
+      always() &&
+      needs.preflight.result == 'success' &&
+      needs.build-cli-linux.result == 'success' &&
+      needs.build-cli-macos.result == 'success' &&
+      needs.build-desktop-linux.result == 'success' &&
+      (needs.build-desktop-macos.result == 'success' || needs.build-desktop-macos.result == 'skipped')
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
-      - name: Create combined checksums
+      - name: Create combined SHA256SUMS.txt & verify every checksum
+        shell: bash
         run: |
+          set -euo pipefail
           cd artifacts
           cat *.sha256 | sort -k2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: artifacts/*.tar.gz
 
-      - name: Create or update release
+      - name: Create or update GitHub Release (draft-first, then publish unless draft=true)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_NOTES: ${{ needs.preflight.outputs.release_notes }}
+          KEEP_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft == true }}
+        shell: bash
         run: |
-          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          set -euo pipefail
+          TAG="${{ needs.preflight.outputs.tag }}"
+          NOTES_FILE="$(mktemp)"
+          printf '%s\n' "$RELEASE_NOTES" > "$NOTES_FILE"
+
           ASSETS=(artifacts/*.tar.gz artifacts/SHA256SUMS.txt)
           if ls artifacts/*.dmg >/dev/null 2>&1; then ASSETS+=(artifacts/*.dmg); fi
           if ls artifacts/*.zip >/dev/null 2>&1; then ASSETS+=(artifacts/*.zip); fi
+
           PRERELEASE_FLAG=()
           if [[ "$TAG" == *-* ]]; then
             PRERELEASE_FLAG=(--prerelease)
           fi
+
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "${ASSETS[@]}" --clobber
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file "$NOTES_FILE"
           else
+            # Create as draft first so broken uploads never expose a half-populated release
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" "${ASSETS[@]}" \
               --title "world $TAG" \
-              --generate-notes \
+              --notes-file "$NOTES_FILE" \
+              --draft \
               "${PRERELEASE_FLAG[@]}"
           fi
+
+          if [[ "$KEEP_DRAFT" != "true" ]]; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false
+          else
+            echo "Release $TAG left as draft per workflow_dispatch input (attach local Mac World.app, then publish)."
+          fi
+
+  post-release-verify:
+    name: Post-release canary verification
+    needs: [preflight, publish]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.draft == true) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify world.abhia.dev endpoints & released Linux tarball checksum
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.preflight.outputs.tag }}"
+          VER="${{ needs.preflight.outputs.version }}"
+
+          # 1. Verify install.sh is reachable and valid POSIX sh
+          curl -fsSL https://world.abhia.dev/install.sh -o /tmp/world-install.sh
+          sh -n /tmp/world-install.sh
+          echo "[PASS] https://world.abhia.dev/install.sh (HTTP 200 + POSIX sh -n)"
+
+          # 2. Verify SKILL.md is HTTP 200
+          SKILL_CODE="$(curl -sSL -o /dev/null -w '%{http_code}' https://world.abhia.dev/SKILL.md)"
+          if [[ "$SKILL_CODE" != "200" ]]; then
+            echo "ERROR: https://world.abhia.dev/SKILL.md returned HTTP $SKILL_CODE" >&2
+            exit 1
+          fi
+          echo "[PASS] https://world.abhia.dev/SKILL.md (HTTP 200)"
+
+          # 3. Verify live changelog mentions the released version
+          CHANGELOG_HTML="$(curl -fsSL https://world.abhia.dev/docs/changelog/)"
+          if ! printf '%s' "$CHANGELOG_HTML" | grep -Fq "v${VER}"; then
+            echo "ERROR: https://world.abhia.dev/docs/changelog/ does not contain v${VER}" >&2
+            exit 1
+          fi
+          echo "[PASS] https://world.abhia.dev/docs/changelog/ contains v${VER}"
+
+          # 4. Download published Linux x86_64 tarball + SHA256SUMS.txt and verify checksum
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          TARBALL="world-${TAG}-linux-x86_64.tar.gz"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" \
+            --dir "$WORK" \
+            --pattern "$TARBALL" \
+            --pattern "SHA256SUMS.txt"
+          (cd "$WORK" && grep -F "  $TARBALL" SHA256SUMS.txt | sha256sum -c -)
+          tar -tzf "$WORK/$TARBALL" | grep -q "/world$"
+          echo "[PASS] Released $TARBALL verified against SHA256SUMS.txt"

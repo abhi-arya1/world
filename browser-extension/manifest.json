@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "World",
-  "version": "0.3.1",
+  "version": "0.5.0",
   "description": "World browser bridge — passive API capture, authenticated agent fetch, page mods & ⌥⇧Click",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtKFNVdk6yCS5lkoDGmAh5J3lHOB/NfeYPa0mGLW8oQBuDuELGr8wqmYD42TfV/nJA6cvY388sS5K9M8wcVoEBArOjnQUH+8aWdQdmGHdUDE89fqm1kRI3Q700Nlt91nQYCaxfzKDSJlALRIFqIb6BDtw3kFBvTGyC9Vk3JR26Q1Ufk6tuNSrOK1i4V7l5+C91ADEySTphNeodqg5TrETGm8zlC8PLkgusXDZ+CcXk/1eyeLWF196hITIpXUbK0QuQkY9W1evW8Y/DUiUwFzyGcPYL7o3Xlv8wm/QEDGlwA8Cmi6F9/lhMQMT3B7BjorejeqZZOO6cP+m3HbKxqmYSQIDAQAB",
   "icons": {

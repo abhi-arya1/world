@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// Shared App Group storage accessed by both the main iOS app and the WidgetKit extension.
 public final class SharedStore {
@@ -140,5 +141,26 @@ public final class SharedStore {
 
     public func saveNotificationsEnabled(_ enabled: Bool) {
         defaults.set(enabled, forKey: notifEnabledKey)
+    }
+
+    private let pushSecretKey = "world.push.secret.v1"
+
+    /// Returns a stable per-device 32-byte random hex secret persisted in App Group UserDefaults.
+    /// Used to bind APNs & ActivityKit tokens on the stateless push relay (world.abhia.dev/push/register).
+    public func loadOrCreatePushSecret() -> String {
+        if let existing = defaults.string(forKey: pushSecretKey), existing.count >= 32 {
+            return existing
+        }
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let secret: String
+        if status == errSecSuccess {
+            secret = bytes.map { String(format: "%02x", $0) }.joined()
+        } else {
+            let fallback = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+            secret = String(fallback.prefix(64))
+        }
+        defaults.set(secret, forKey: pushSecretKey)
+        return secret
     }
 }

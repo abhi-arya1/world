@@ -9,6 +9,8 @@
 
 pub mod do_cmd;
 pub mod doctor_cmd;
+pub mod activity_cmd;
+pub mod record_cmd;
 pub mod setup_cmd;
 pub mod fs_cmd;
 pub mod notify_cmd;

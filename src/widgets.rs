@@ -1412,9 +1412,7 @@ pub fn render_widget_ascii_preview(spec: &WidgetSpec) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use crate::config::TEST_ENV_LOCK as ENV_LOCK;
 
     #[test]
     fn widget_id_validation() {

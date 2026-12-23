@@ -1131,7 +1131,7 @@ fn save_activities(items: &[LiveActivity]) -> Result<()> {
     Ok(())
 }
 
-pub fn upsert_activity(
+#[allow(dead_code)] pub fn upsert_activity(
     id: &str,
     title: String,
     subtitle: Option<String>,

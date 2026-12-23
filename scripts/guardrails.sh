@@ -81,18 +81,47 @@ if (( mirror_ok == 1 )); then
 fi
 
 # ---------------------------------------------------------------------------
-# 3. Version sync across CLI/daemon, Desktop app, and iOS app
+# 3. Version sync across CLI, Desktop app, iOS app, Browser extension & Cargo.lock
 # ---------------------------------------------------------------------------
 cli_ver="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' Cargo.toml)"
 app_ver="$(awk -F'"' '/^version[[:space:]]*=/{print $2; exit}' world-app/Cargo.toml)"
 ios_ver="$(awk -F'"' '/MARKETING_VERSION:/{print $2; exit}' world-ios/project.yml)"
+ext_ver="$(awk -F'"' '/"version"[[:space:]]*:/{print $4; exit}' browser-extension/manifest.json)"
+lock_ver="$(awk '/^\[\[package\]\]/{p=0} /^name = "world"$/{p=1} p && /^version =/{gsub(/"/, "", $3); print $3; exit}' Cargo.lock)"
 
-if [[ -z "$cli_ver" || -z "$app_ver" || -z "$ios_ver" ]]; then
-  fail "Could not parse version strings (cli='$cli_ver', world-app='$app_ver', world-ios='$ios_ver')"
-elif [[ "$cli_ver" != "$app_ver" || "$cli_ver" != "$ios_ver" ]]; then
-  fail "Version mismatch: Cargo.toml=$cli_ver, world-app/Cargo.toml=$app_ver, world-ios/project.yml=$ios_ver"
+if [[ -z "$cli_ver" || -z "$app_ver" || -z "$ios_ver" || -z "$ext_ver" || -z "$lock_ver" ]]; then
+  fail "Could not parse version strings (cli='$cli_ver', world-app='$app_ver', world-ios='$ios_ver', ext='$ext_ver', lock='$lock_ver')"
+elif [[ "$cli_ver" != "$app_ver" || "$cli_ver" != "$ios_ver" || "$cli_ver" != "$ext_ver" || "$cli_ver" != "$lock_ver" ]]; then
+  fail "Version mismatch: Cargo.toml=$cli_ver, world-app/Cargo.toml=$app_ver, world-ios/project.yml=$ios_ver, browser-extension/manifest.json=$ext_ver, Cargo.lock=$lock_ver"
 else
-  pass "Version sync ($cli_ver across Cargo.toml, world-app, world-ios)"
+  pass "Version sync ($cli_ver across Cargo.toml, Cargo.lock, world-app, world-ios, browser-extension)"
+fi
+
+# ---------------------------------------------------------------------------
+# 3b. Plain-English changelog invariant for current version
+# ---------------------------------------------------------------------------
+CHANGELOG="site/src/content/docs/docs/changelog.mdx"
+if [[ ! -f "$CHANGELOG" ]]; then
+  fail "Missing $CHANGELOG"
+elif [[ -n "$cli_ver" ]]; then
+  section="$(awk -v ver="## v${cli_ver}" '
+    $0 == ver { found = 1; next }
+    found && /^## v/ { exit }
+    found { print }
+  ' "$CHANGELOG")"
+  if [[ -z "$section" ]]; then
+    fail "Changelog missing '## v${cli_ver}' heading in $CHANGELOG"
+  else
+    bullets="$(printf '%s\n' "$section" | grep -cE '^[[:space:]]*-[[:space:]]+' || true)"
+    placeholders="$(printf '%s\n' "$section" | grep -E '\b(TODO|TBD)\b' || true)"
+    if (( bullets < 2 )); then
+      fail "Changelog section '## v${cli_ver}' in $CHANGELOG needs at least 2 bullet items (found $bullets)"
+    elif [[ -n "$placeholders" ]]; then
+      fail "Changelog section '## v${cli_ver}' in $CHANGELOG contains TODO/TBD placeholders:"$'\n'"$placeholders"
+    else
+      pass "Changelog has '## v${cli_ver}' section ($bullets bullets, no TODO/TBD)"
+    fi
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -120,7 +149,7 @@ fi
 # 5. Shell syntax check on release/install scripts
 # ---------------------------------------------------------------------------
 shell_ok=1
-for sh_file in install.sh scripts/guardrails.sh world-app/bundle-mac.sh; do
+for sh_file in install.sh scripts/guardrails.sh scripts/cut-release.sh world-app/bundle-mac.sh; do
   if [[ -f "$sh_file" ]]; then
     if ! bash -n "$sh_file" 2>/dev/null; then
       fail "Shell syntax error in $sh_file"
@@ -129,7 +158,26 @@ for sh_file in install.sh scripts/guardrails.sh world-app/bundle-mac.sh; do
   fi
 done
 if (( shell_ok == 1 )); then
-  pass "Shell syntax valid (install.sh, scripts/guardrails.sh, world-app/bundle-mac.sh)"
+  pass "Shell syntax valid (install.sh, scripts/guardrails.sh, scripts/cut-release.sh, world-app/bundle-mac.sh)"
+fi
+
+# ---------------------------------------------------------------------------
+# 5b. Browser extension JS syntax check (when node is available)
+# ---------------------------------------------------------------------------
+if command -v node >/dev/null 2>&1 && [[ -d browser-extension ]]; then
+  js_ok=1
+  js_count=0
+  for js_file in browser-extension/*.js; do
+    [[ -f "$js_file" ]] || continue
+    js_count=$((js_count + 1))
+    if ! node --check "$js_file" 2>/dev/null; then
+      fail "JavaScript syntax error in $js_file"
+      js_ok=0
+    fi
+  done
+  if (( js_ok == 1 && js_count > 0 )); then
+    pass "Browser extension JS syntax valid ($js_count files)"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -161,6 +209,46 @@ if [[ -n "$secret_hits" ]]; then
 '"$secret_hits"
 else
   pass "No raw secret or private key literals in tracked sources"
+fi
+
+# ---------------------------------------------------------------------------
+# 9. Architecture import boundaries (shift-left: prevent layer inversion)
+# ---------------------------------------------------------------------------
+boundary_hits=""
+if [[ -d src/cli ]]; then
+  cli_srv="$(grep -rnE 'crate::server|super::server' src/cli/ 2>/dev/null || true)"
+  if [[ -n "$cli_srv" ]]; then
+    boundary_hits+="src/cli/ must not import crate::server (use Client HTTP/Unix IPC instead):"$'\n'"$cli_srv"$'\n'
+  fi
+fi
+if [[ -d src/platform ]]; then
+  plat_srv="$(grep -rnE 'crate::(server|cli)\b' src/platform/ 2>/dev/null || true)"
+  if [[ -n "$plat_srv" ]]; then
+    boundary_hits+="src/platform/ must not import crate::server or crate::cli (keep OS drivers pure):"$'\n'"$plat_srv"$'\n'
+  fi
+fi
+if [[ -n "$boundary_hits" ]]; then
+  fail "Architecture boundary violation:"$'\n'"$boundary_hits"
+else
+  pass "Architecture import boundaries clean (cli ↛ server, platform ↛ server/cli)"
+fi
+
+# ---------------------------------------------------------------------------
+# 10. Push/activity curl invocations must pass JSON via stdin (@-), never argv
+# ---------------------------------------------------------------------------
+argv_push_hits=""
+for f in src/push_delivery.rs src/activities.rs; do
+  if [[ -f "$f" ]]; then
+    h="$(grep -nE '"-d"|"--data"|"--data-raw"' "$f" || true)"
+    if [[ -n "$h" ]]; then
+      argv_push_hits+="$f:$h"$'\n'
+    fi
+  fi
+done
+if [[ -n "$argv_push_hits" ]]; then
+  fail "Push curl must use --data-binary @- on stdin (never pass JSON/tokens in argv):"$'\n'"$argv_push_hits"
+else
+  pass "Push & Live Activity curl calls use stdin (@-), never argv"
 fi
 
 if (( FAIL != 0 )); then

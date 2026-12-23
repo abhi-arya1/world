@@ -71,9 +71,12 @@ pub(super) async fn dispatch_comms(
         }
     }
 
-    // APNs push device registration (/push/devices)
+    // APNs push device registration (/push/devices) — never echo push_secret over HTTP
     if method == Method::GET && path == "/push/devices" {
-        let list = widgets::list_push_devices()?;
+        let list: Vec<serde_json::Value> = widgets::list_push_devices()?
+            .into_iter()
+            .map(redact_push_device)
+            .collect();
         return Ok(Some(json_resp(
             StatusCode::OK,
             &serde_json::json!({ "ok": true, "devices": list }),
@@ -82,7 +85,7 @@ pub(super) async fn dispatch_comms(
     if method == Method::POST && path == "/push/devices" {
         let req: widgets::RegisterPushDeviceRequest =
             serde_json::from_slice(&body).context("invalid JSON for POST /push/devices")?;
-        let dev = widgets::register_push_device(req)?;
+        let dev = redact_push_device(widgets::register_push_device(req)?);
         return Ok(Some(json_resp(
             StatusCode::OK,
             &serde_json::json!({ "ok": true, "device": dev }),
@@ -355,4 +358,15 @@ async fn handle_widget_action(
             "dispatched": dispatched,
         }),
     ))
+}
+
+fn redact_push_device(dev: widgets::PushDevice) -> serde_json::Value {
+    serde_json::json!({
+        "token": dev.token,
+        "platform": dev.platform,
+        "sandbox": dev.sandbox,
+        "device_name": dev.device_name,
+        "updated_at_ms": dev.updated_at_ms,
+        "has_push_secret": dev.push_secret.as_deref().is_some_and(|s| !s.is_empty()),
+    })
 }
