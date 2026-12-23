@@ -362,6 +362,29 @@ impl DisplayManager {
         }
     }
 
+    /// Fast-path raw RGBA capture for local desktop streaming (avoids JPEG encode + decode roundtrip on macOS).
+    pub fn capture_frame_rgba(&self, id: &str, max_width: u32) -> Result<(u32, u32, Vec<u8>)> {
+        let inst = self.get_instance(id)?;
+        let g = inst.lock().unwrap();
+        #[cfg(target_os = "macos")]
+        {
+            let cg_id = g.mac_virtual.display_id();
+            crate::platform::capture_display_rgba(cg_id, max_width)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let img = g.driver.capture(max_width, 75, ImageFormatKind::Jpeg, None, false)?;
+            let dec = image::load_from_memory(&img.bytes)?.to_rgba8();
+            let (w, h) = dec.dimensions();
+            Ok((w, h, dec.into_raw()))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (max_width, &g);
+            bail!("unsupported platform")
+        }
+    }
+
     pub fn windows(&self, id: &str) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)> {
         let inst = self.get_instance(id)?;
         let g = inst.lock().unwrap();

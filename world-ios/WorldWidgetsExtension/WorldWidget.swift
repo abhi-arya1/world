@@ -2,12 +2,104 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
+struct WorldWidgetEntity: AppEntity, Identifiable {
+    /// Encoded as "<serverID>::<widgetID>" so widgets from any paired computer can be picked by name.
+    let id: String
+    let serverID: String
+    let serverName: String
+    let widgetID: String
+    let title: String
+    let subtitle: String?
+    let icon: String?
+
+    static var typeDisplayRepresentation: TypeDisplayRepresentation = "World Widget"
+    static var defaultQuery = WorldWidgetEntityQuery()
+
+    var displayRepresentation: DisplayRepresentation {
+        let sub: String = {
+            if let subtitle, !subtitle.isEmpty {
+                return "\(subtitle) · \(serverName)"
+            }
+            return serverName
+        }()
+        if let icon, !icon.isEmpty {
+            return DisplayRepresentation(
+                title: LocalizedStringResource(stringLiteral: title),
+                subtitle: LocalizedStringResource(stringLiteral: sub),
+                image: .init(systemName: icon)
+            )
+        }
+        return DisplayRepresentation(
+            title: LocalizedStringResource(stringLiteral: title),
+            subtitle: LocalizedStringResource(stringLiteral: sub)
+        )
+    }
+
+    static func compositeID(serverID: String, widgetID: String) -> String {
+        "\(serverID)::\(widgetID)"
+    }
+}
+
+struct WorldWidgetEntityQuery: EntityQuery {
+    func entities(for identifiers: [WorldWidgetEntity.ID]) async throws -> [WorldWidgetEntity] {
+        let all = await loadAllEntities()
+        let set = Set(identifiers)
+        return all.filter { set.contains($0.id) }
+    }
+
+    func suggestedEntities() async throws -> [WorldWidgetEntity] {
+        await loadAllEntities()
+    }
+
+    func defaultResult() async -> WorldWidgetEntity? {
+        await loadAllEntities().first
+    }
+
+    private func loadAllEntities() async -> [WorldWidgetEntity] {
+        let servers = SharedStore.shared.loadServers()
+        guard !servers.isEmpty else { return [] }
+
+        var results: [WorldWidgetEntity] = []
+        for server in servers {
+            var specs: [WidgetSpec] = []
+            let client = WorldAPIClient(baseURL: server.baseURL, timeout: 4)
+            if let live = try? await client.listWidgets(), !live.isEmpty {
+                specs = live
+                let snapshot = WidgetSnapshot(
+                    serverID: server.id,
+                    serverName: server.name,
+                    serverURL: server.baseURL,
+                    widgets: live,
+                    fetchedAt: Date(),
+                    isOffline: false
+                )
+                SharedStore.shared.saveSnapshot(snapshot)
+            } else if let cached = SharedStore.shared.loadSnapshot(serverID: server.id) {
+                specs = cached.widgets
+            }
+
+            for spec in specs {
+                results.append(WorldWidgetEntity(
+                    id: WorldWidgetEntity.compositeID(serverID: server.id, widgetID: spec.id),
+                    serverID: server.id,
+                    serverName: server.name,
+                    widgetID: spec.id,
+                    title: spec.title,
+                    subtitle: spec.subtitle,
+                    icon: spec.icon
+                ))
+            }
+        }
+        return results
+    }
+}
+
 struct SelectWorldWidgetIntent: WidgetConfigurationIntent {
     static var title: LocalizedStringResource = "Choose World Widget"
-    static var description = IntentDescription("Pick a widget from one of your paired World computers.")
+    static var description = IntentDescription("Pick a widget by name from any of your paired World computers.")
 
-    @Parameter(title: "Widget ID")
-    var widgetID: String?
+    @Parameter(title: "Widget")
+    var widget: WorldWidgetEntity?
 }
 
 struct WorldWidgetEntry: TimelineEntry {
@@ -44,11 +136,19 @@ struct WorldWidgetProvider: AppIntentTimelineProvider {
 
     private func loadEntry(for configuration: SelectWorldWidgetIntent) async -> WorldWidgetEntry {
         let preset = SharedStore.shared.loadThemePreset()
-        guard let server = SharedStore.shared.homeServer() else {
+        let servers = SharedStore.shared.loadServers()
+        let selectedServer: WorldServer? = {
+            if let sid = configuration.widget?.serverID,
+               let match = servers.first(where: { $0.id == sid }) {
+                return match
+            }
+            return SharedStore.shared.homeServer()
+        }()
+        guard let server = selectedServer else {
             return WorldWidgetEntry(date: Date(), spec: nil, serverURL: "", serverName: "World", isOffline: false, themePreset: preset)
         }
 
-        let desiredID = configuration.widgetID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let desiredID = configuration.widget?.widgetID.trimmingCharacters(in: .whitespacesAndNewlines)
         let client = WorldAPIClient(baseURL: server.baseURL, timeout: 8)
 
         do {

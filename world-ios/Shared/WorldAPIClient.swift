@@ -170,4 +170,14 @@ public struct WorldAPIClient {
         ])
         _ = try await requestData(method: "POST", path: "/widgets/\(widgetID)/action", body: body)
     }
+
+    public func registerPushDevice(token: String, sandbox: Bool, deviceName: String) async throws {
+        let body = try JSONSerialization.data(withJSONObject: [
+            "token": token,
+            "platform": "ios",
+            "sandbox": sandbox,
+            "device_name": deviceName,
+        ])
+        _ = try await requestData(method: "POST", path: "/push/devices", body: body)
+    }
 }

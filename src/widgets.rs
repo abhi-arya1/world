@@ -247,7 +247,228 @@ pub fn push_notification(req: CreateNotificationRequest) -> Result<NotificationR
         .open(&path)
         .with_context(|| format!("open {}", path.display()))?;
     writeln!(f, "{}", serde_json::to_string(&rec)?)?;
+    if !cfg!(test) {
+        let rec_for_desktop = rec.clone();
+        std::thread::spawn(move || {
+            deliver_desktop_notification(&rec_for_desktop);
+        });
+        let rec_for_push = rec.clone();
+        std::thread::spawn(move || {
+            deliver_apns_push(&rec_for_push);
+        });
+    }
     Ok(rec)
+}
+
+/// Registered mobile device token for instant APNs push via world.abhia.dev/push relay.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushDevice {
+    pub token: String,
+    #[serde(default = "default_push_platform")]
+    pub platform: String,
+    #[serde(default)]
+    pub sandbox: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    pub updated_at_ms: u64,
+}
+
+fn default_push_platform() -> String {
+    "ios".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RegisterPushDeviceRequest {
+    pub token: String,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub sandbox: bool,
+    #[serde(default)]
+    pub device_name: Option<String>,
+}
+
+pub fn push_devices_path() -> PathBuf {
+    config::world_dir().join("push-devices.json")
+}
+
+pub fn list_push_devices() -> Result<Vec<PushDevice>> {
+    let path = push_devices_path();
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let list: Vec<PushDevice> = serde_json::from_str(&raw).unwrap_or_default();
+    Ok(list)
+}
+
+fn save_push_devices(devices: &[PushDevice]) -> Result<()> {
+    config::ensure_private_dir(&config::world_dir())?;
+    let path = push_devices_path();
+    let tmp = config::world_dir().join(".push-devices.json.tmp");
+    let body = serde_json::to_string_pretty(devices)?;
+    std::fs::write(&tmp, format!("{body}\n"))?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+pub fn register_push_device(req: RegisterPushDeviceRequest) -> Result<PushDevice> {
+    let token = req.token.trim().to_ascii_lowercase();
+    ensure!(
+        token.len() >= 32 && token.len() <= 256 && token.bytes().all(|b| b.is_ascii_hexdigit()),
+        "invalid APNs device token"
+    );
+    let mut devices = list_push_devices().unwrap_or_default();
+    devices.retain(|d| d.token != token);
+    let entry = PushDevice {
+        token,
+        platform: req
+            .platform
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(default_push_platform),
+        sandbox: req.sandbox,
+        device_name: req
+            .device_name
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        updated_at_ms: now_ms(),
+    };
+    devices.push(entry.clone());
+    if devices.len() > 20 {
+        devices.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms));
+        devices.truncate(20);
+    }
+    save_push_devices(&devices)?;
+    Ok(entry)
+}
+
+pub fn unregister_push_device(token: &str) -> Result<bool> {
+    let tok = token.trim().to_ascii_lowercase();
+    let mut devices = list_push_devices().unwrap_or_default();
+    let before = devices.len();
+    devices.retain(|d| d.token != tok);
+    if devices.len() != before {
+        save_push_devices(&devices)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn push_relay_url() -> String {
+    std::env::var("WORLD_PUSH_RELAY_URL")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "https://world.abhia.dev/push".to_string())
+}
+
+fn current_host_label() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|s| s.trim().trim_end_matches(".local").to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "World".to_string())
+}
+
+/// Fire-and-forget APNs push delivery for every paired mobile device via the stateless relay.
+pub fn deliver_apns_push(rec: &NotificationRecord) {
+    let devices = match list_push_devices() {
+        Ok(d) if !d.is_empty() => d,
+        _ => return,
+    };
+    let relay = push_relay_url();
+    let server_name = current_host_label();
+    let mut to_prune: Vec<String> = Vec::new();
+    for dev in devices {
+        if dev.platform != "ios" {
+            continue;
+        }
+        let payload = serde_json::json!({
+            "token": dev.token,
+            "sandbox": dev.sandbox,
+            "id": rec.id,
+            "title": rec.title,
+            "body": rec.body,
+            "source": rec.source,
+            "widget_id": rec.widget_id,
+            "target": rec.target,
+            "silent": rec.silent,
+            "server_name": server_name,
+        });
+        let Ok(body_str) = serde_json::to_string(&payload) else {
+            continue;
+        };
+        let out = std::process::Command::new("curl")
+            .args([
+                "-sS",
+                "--max-time",
+                "8",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                "-X",
+                "POST",
+                "-H",
+                "Content-Type: application/json",
+                "--data-binary",
+                &body_str,
+                &relay,
+            ])
+            .output();
+        if let Ok(o) = out {
+            let code = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if code == "410" {
+                to_prune.push(dev.token);
+            }
+        }
+    }
+    for stale in to_prune {
+        let _ = unregister_push_device(&stale);
+    }
+}
+
+/// Best-effort native desktop notification on macOS (osascript) or Linux (notify-send).
+/// Skipped when WORLD_NO_DESKTOP_NOTIFY=1 or when the notification is silent.
+pub fn deliver_desktop_notification(rec: &NotificationRecord) {
+    if rec.silent {
+        return;
+    }
+    if std::env::var("WORLD_NO_DESKTOP_NOTIFY")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+    {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
+        let title = esc(&rec.title);
+        let body = esc(&rec.body);
+        let script = if let Some(src) = rec.source.as_deref() {
+            format!(
+                r#"display notification "{body}" with title "{title}" subtitle "{}" sound name "default""#,
+                esc(src)
+            )
+        } else {
+            format!(r#"display notification "{body}" with title "{title}" sound name "default""#)
+        };
+        let _ = std::process::Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("notify-send")
+            .args(["-a", "World", &rec.title, &rec.body])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 pub fn list_notifications(since_ms: Option<u64>, limit: usize) -> Result<Vec<NotificationRecord>> {

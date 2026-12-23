@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import UserNotifications
 
 /// Delivers non-critical World & widget notifications locally on iOS (never critical alerts).
@@ -24,9 +25,13 @@ final class WorldNotificationManager: NSObject, ObservableObject, UNUserNotifica
     func requestPermissionIfNeeded() async {
         let settings = await center.notificationSettings()
         authorizationStatus = settings.authorizationStatus
-        guard settings.authorizationStatus == .notDetermined else { return }
-        _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-        await refreshAuthorizationStatus()
+        if settings.authorizationStatus == .notDetermined {
+            _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
+            await refreshAuthorizationStatus()
+        }
+        if authorizationStatus == .authorized || authorizationStatus == .provisional {
+            UIApplication.shared.registerForRemoteNotifications()
+        }
     }
 
     /// Deliver any unseen non-critical notifications from a computer.

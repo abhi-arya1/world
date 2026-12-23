@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import UIKit
 import WidgetKit
 
 @MainActor
@@ -68,11 +69,43 @@ final class AppState: ObservableObject {
         WidgetCenter.shared.reloadAllTimelines()
     }
 
+    private var apnsDeviceToken: String? = WorldAppDelegate.latestDeviceToken
+
+    func bootstrapNotificationsIfEnabled() {
+        guard notificationsEnabled else { return }
+        Task {
+            await WorldNotificationManager.shared.requestPermissionIfNeeded()
+            if let tok = apnsDeviceToken ?? WorldAppDelegate.latestDeviceToken {
+                await registerAPNsTokenWithAllServers(tok)
+            }
+        }
+    }
+
+    func handleAPNsToken(_ hex: String) {
+        apnsDeviceToken = hex
+        guard notificationsEnabled else { return }
+        Task { await registerAPNsTokenWithAllServers(hex) }
+    }
+
+    private func registerAPNsTokenWithAllServers(_ token: String) async {
+        #if DEBUG
+        let sandbox = true
+        #else
+        let sandbox = false
+        #endif
+        let deviceName = UIDevice.current.name
+        let targets = servers
+        for srv in targets {
+            let client = WorldAPIClient(baseURL: srv.baseURL)
+            try? await client.registerPushDevice(token: token, sandbox: sandbox, deviceName: deviceName)
+        }
+    }
+
     func setNotificationsEnabled(_ enabled: Bool) {
         notificationsEnabled = enabled
         SharedStore.shared.saveNotificationsEnabled(enabled)
         if enabled {
-            Task { await WorldNotificationManager.shared.requestPermissionIfNeeded() }
+            bootstrapNotificationsIfEnabled()
         }
     }
 
@@ -102,6 +135,7 @@ final class AppState: ObservableObject {
             activeServerID = server.id
         }
         persistServers()
+        bootstrapNotificationsIfEnabled()
         Task { await refreshAll() }
     }
 

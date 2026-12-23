@@ -1432,6 +1432,34 @@ fn main() {
             let poll_pip = pip_overlay.clone();
             let poll_tray = tray_slot.clone();
             let poll_insp = global_inspector.clone();
+            let active_display_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+            let stream_disp_id = active_display_id.clone();
+            let stream_host = host_handle.clone();
+            let stream_pip = pip_overlay.clone();
+            // Dedicated ~8 FPS display frame streamer (decoupled from the 1s snapshot/tray poll)
+            std::thread::spawn(move || loop {
+                let target_id = stream_disp_id.lock().ok().and_then(|g| g.clone());
+                if let Some(did) = target_id {
+                    let started = std::time::Instant::now();
+                    if let Some((w, h, rgba)) = daemon::fetch_display_frame_rgba(&did) {
+                        let px = Pixels::from_rgba(w, h, rgba);
+                        let px_pip = px.clone();
+                        stream_host.update(move |h, _| {
+                            h.display_frame = Some(px);
+                        });
+                        stream_pip.update(move |pip, _| {
+                            pip.frame = Some(px_pip);
+                        });
+                    }
+                    let elapsed = started.elapsed();
+                    if elapsed < Duration::from_millis(120) {
+                        std::thread::sleep(Duration::from_millis(120) - elapsed);
+                    }
+                } else {
+                    std::thread::sleep(Duration::from_millis(350));
+                }
+            });
+
             let overlay_shown = Arc::new(AtomicBool::new(false));
             std::thread::spawn(move || loop {
                 let snap = daemon::fetch_snapshot();
@@ -1441,12 +1469,10 @@ fn main() {
                 let apps_for_tray = snap.apps.clone();
                 let apps_for_pal = snap.apps.clone();
                 let active_display = snap.displays.first().cloned();
-                let live_frame = active_display
-                    .as_ref()
-                    .and_then(|d| daemon::fetch_display_frame_rgba(&d.id))
-                    .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba));
+                if let Ok(mut g) = active_display_id.lock() {
+                    *g = active_display.as_ref().map(|d| d.id.clone());
+                }
 
-                let host_frame = live_frame.clone();
                 poll_host.update(move |h, _| {
                     if let Some((kind, since)) = h.daemon_transition {
                         let elapsed = since.elapsed().as_secs_f32();
@@ -1474,15 +1500,18 @@ fn main() {
                     if h.selected_display.is_none() {
                         h.selected_display = snap.displays.first().map(|d| d.id.clone());
                     }
-                    h.display_frame = host_frame;
+                    if snap.displays.is_empty() {
+                        h.display_frame = None;
+                    }
                     h.snap = snap;
                     h.perms = perms;
                 });
 
                 poll_pip.update(move |pip, _| {
+                    let clear = active_display.is_none();
                     pip.display = active_display;
-                    if live_frame.is_some() {
-                        pip.frame = live_frame;
+                    if clear {
+                        pip.frame = None;
                     }
                 });
 

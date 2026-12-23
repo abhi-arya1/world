@@ -267,7 +267,7 @@ struct DisplayDetailView: View {
         .task {
             while !Task.isCancelled {
                 await pollFrame()
-                try? await Task.sleep(for: .milliseconds(display.isHumanTakeover ? 450 : 900))
+                try? await Task.sleep(for: .milliseconds(display.isHumanTakeover ? 200 : 450))
             }
         }
     }

@@ -748,6 +748,8 @@ async fn handle_bridge_request(
         || path.starts_with("/widgets/")
         || path == "/notifications"
         || path.starts_with("/notifications/")
+        || path == "/push/devices"
+        || path.starts_with("/push/devices/")
         || path == "/me"
         || path == "/events/emit"
     {
@@ -1916,13 +1918,8 @@ async fn dispatch_v05(
             if method == Method::GET && sub == "frame.rgba" {
                 let mgr = state.displays.clone();
                 let did = disp_id.to_string();
-                let (w, h, rgba) = tokio::task::spawn_blocking(move || -> Result<(u32, u32, Vec<u8>)> {
-                    let img = mgr.capture_frame(&did, 960, 75, ImageFormatKind::Jpeg)?;
-                    let dec = image::load_from_memory(&img.bytes).context("decode display frame")?.to_rgba8();
-                    let (w, h) = dec.dimensions();
-                    Ok((w, h, dec.into_raw()))
-                })
-                .await??;
+                let (w, h, rgba) = tokio::task::spawn_blocking(move || mgr.capture_frame_rgba(&did, 960))
+                    .await??;
                 return Ok(Some(
                     Response::builder()
                         .status(StatusCode::OK)
@@ -1986,6 +1983,24 @@ async fn dispatch_v05(
                 state.events.emit("display_handback", &caller, serde_json::json!({ "id": disp_id, "control": "agent" }));
                 return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
             }
+        }
+    }
+
+    // APNs push device registration (/push/devices) — paired mobile devices register their APNs token
+    if method == Method::GET && path == "/push/devices" {
+        let list = crate::widgets::list_push_devices()?;
+        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "devices": list }))));
+    }
+    if method == Method::POST && path == "/push/devices" {
+        let req: crate::widgets::RegisterPushDeviceRequest = serde_json::from_slice(&body)
+            .context("invalid JSON for POST /push/devices")?;
+        let dev = crate::widgets::register_push_device(req)?;
+        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "device": dev }))));
+    }
+    if let Some(tok) = path.strip_prefix("/push/devices/") {
+        if method == Method::DELETE && !tok.is_empty() {
+            let removed = crate::widgets::unregister_push_device(tok)?;
+            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
         }
     }
 

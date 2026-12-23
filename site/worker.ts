@@ -2,10 +2,15 @@
 // - Case-insensitive /SKILL.md and /FEEDBACK.md
 // - Append-only POST /feedback backed by unified 'world' D1 (no read routes)
 // - Append-only POST /t for anonymized feature telemetry (no IP stored, strict allowlist)
+// - Stateless POST /push APNs relay for paired World Mobile devices (no tokens stored)
 
 interface Env {
   ASSETS: Fetcher;
   WORLD_DB: D1Database;
+  APNS_KEY_ID?: string;
+  APNS_TEAM_ID?: string;
+  APNS_PRIVATE_KEY?: string;
+  APNS_BUNDLE_ID?: string;
 }
 
 const MIN_CHARS = 5;
@@ -300,6 +305,172 @@ async function handleTelemetryPost(request: Request, env: Env, ctx: ExecutionCon
   });
 }
 
+const PUSH_MAX_BYTES = 4096;
+const PUSH_MAX_PER_HOUR = 240;
+
+let cachedApnsJwt: { token: string; exp: number; kid: string } | null = null;
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function pemToPkcs8(pem: string): ArrayBuffer {
+  const b64 = pem
+    .replace(/-----BEGIN PRIVATE KEY-----/g, "")
+    .replace(/-----END PRIVATE KEY-----/g, "")
+    .replace(/\s+/g, "");
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+
+async function getApnsJwt(env: Env): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const kid = (env.APNS_KEY_ID || "").trim();
+  const teamId = (env.APNS_TEAM_ID || "").trim();
+  const privateKeyPem = (env.APNS_PRIVATE_KEY || "").trim();
+  if (!kid || !teamId || !privateKeyPem) {
+    throw new Error("apns_not_configured");
+  }
+  // APNs tokens are valid for up to 60 minutes; rotate at 45 minutes
+  if (cachedApnsJwt && cachedApnsJwt.kid === kid && cachedApnsJwt.exp > now + 60) {
+    return cachedApnsJwt.token;
+  }
+  const header = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: "ES256", kid })));
+  const claims = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ iss: teamId, iat: now })));
+  const signingInput = `${header}.${claims}`;
+
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pemToPkcs8(privateKeyPem),
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["sign"],
+  );
+  // WebCrypto ECDSA returns IEEE P1363 raw (r || s) 64 bytes — exact format required by JWS ES256
+  const sig = await crypto.subtle.sign(
+    { name: "ECDSA", hash: "SHA-256" },
+    key,
+    new TextEncoder().encode(signingInput),
+  );
+  const token = `${signingInput}.${base64UrlEncode(new Uint8Array(sig))}`;
+  cachedApnsJwt = { token, exp: now + 45 * 60, kid };
+  return token;
+}
+
+async function handlePushPost(request: Request, env: Env): Promise<Response> {
+  const contentLength = Number(request.headers.get("content-length") || "0");
+  if (contentLength > PUSH_MAX_BYTES) {
+    return json({ ok: false, error: "payload_too_large" }, 413);
+  }
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).length > PUSH_MAX_BYTES) {
+    return json({ ok: false, error: "payload_too_large" }, 413);
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    const val = JSON.parse(rawBody);
+    if (!val || typeof val !== "object" || Array.isArray(val)) {
+      return json({ ok: false, error: "invalid_json" }, 400);
+    }
+    parsed = val as Record<string, unknown>;
+  } catch {
+    return json({ ok: false, error: "invalid_json" }, 400);
+  }
+
+  const deviceToken = typeof parsed.token === "string" ? parsed.token.trim().toLowerCase() : "";
+  if (!/^[a-f0-9]{32,256}$/.test(deviceToken)) {
+    return json({ ok: false, error: "invalid_device_token" }, 400);
+  }
+
+  const title = cleanStr(parsed.title, 160);
+  const body = cleanStr(parsed.body, 800);
+  if (!title || !body) {
+    return json({ ok: false, error: "missing_title_or_body" }, 400);
+  }
+
+  const sandbox = parsed.sandbox === true || parsed.environment === "sandbox";
+  const silent = parsed.silent === true;
+  const notificationId = cleanStr(parsed.id, 80);
+  const source = cleanStr(parsed.source, 64);
+  const widgetId = cleanStr(parsed.widget_id, 64);
+  const target = cleanStr(parsed.target, 160);
+  const serverName = cleanStr(parsed.server_name, 80);
+
+  // Rate limit by hashed device token (never persisted in plaintext)
+  const tokHash = (await sha256Hex(`world-push-v1:${deviceToken}`)).slice(0, 24);
+  const hourCheck = await checkAndIncrementLimit(env.WORLD_DB, `push:h:${tokHash}`, 3600, PUSH_MAX_PER_HOUR);
+  if (!hourCheck.ok) {
+    return json(
+      { ok: false, error: "rate_limited", retry_after_seconds: hourCheck.retryAfter },
+      429,
+      { "retry-after": String(hourCheck.retryAfter) },
+    );
+  }
+
+  let jwt: string;
+  try {
+    jwt = await getApnsJwt(env);
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : "apns_not_configured";
+    return json({ ok: false, error: msg }, 503);
+  }
+
+  const topic = (env.APNS_BUNDLE_ID || "dev.abhia.world").trim();
+  const apnsHost = sandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
+
+  const aps: Record<string, unknown> = {
+    alert: {
+      title,
+      ...(serverName ? { subtitle: serverName } : {}),
+      body,
+    },
+    "mutable-content": 1,
+    "interruption-level": silent ? "passive" : "active",
+  };
+  if (!silent) {
+    aps.sound = "default";
+  }
+
+  const apnsPayload: Record<string, unknown> = { aps };
+  if (notificationId) apnsPayload.world_notification_id = notificationId;
+  if (source) apnsPayload.world_source = source;
+  if (widgetId) apnsPayload.world_widget_id = widgetId;
+  if (target) apnsPayload.world_target = target;
+
+  const apnsRes = await fetch(`${apnsHost}/3/device/${deviceToken}`, {
+    method: "POST",
+    headers: {
+      authorization: `bearer ${jwt}`,
+      "apns-topic": topic,
+      "apns-push-type": "alert",
+      "apns-priority": silent ? "5" : "10",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(apnsPayload),
+  });
+
+  if (apnsRes.status === 200) {
+    return json({ ok: true, apns_id: apnsRes.headers.get("apns-id") || undefined }, 200);
+  }
+
+  let reason = `apns_http_${apnsRes.status}`;
+  try {
+    const errJson = (await apnsRes.json()) as { reason?: string };
+    if (errJson?.reason) reason = errJson.reason;
+  } catch {}
+
+  // BadDeviceToken / Unregistered -> 410 so server prunes stale tokens
+  if (apnsRes.status === 410 || reason === "BadDeviceToken" || reason === "Unregistered") {
+    return json({ ok: false, error: reason, prune: true }, 410);
+  }
+  return json({ ok: false, error: reason, apns_status: apnsRes.status }, 502);
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
@@ -357,6 +528,13 @@ export default {
         return Response.redirect("https://world.abhia.dev/docs/telemetry/", 302);
       }
       return new Response(null, { status: 405, headers: { allow: "POST" } });
+    }
+
+    if (lowerPath === "/push" || lowerPath === "/push/") {
+      if (request.method === "POST") {
+        return handlePushPost(request, env);
+      }
+      return json({ ok: false, error: "method_not_allowed" }, 405, { allow: "POST" });
     }
 
     return env.ASSETS.fetch(request);

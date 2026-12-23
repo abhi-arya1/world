@@ -5,7 +5,18 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-const WORLD_BIN = process.env.WORLD_BIN || "world";
+function resolveWorldBin(): string {
+  if (process.env.WORLD_BIN) return process.env.WORLD_BIN;
+  for (const candidate of [
+    join(homedir(), ".world", "bin", "world"),
+    join(homedir(), ".local", "bin", "world"),
+  ]) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return "world";
+}
+
+const WORLD_BIN = resolveWorldBin();
 
 const SHOT_DIR = join(homedir(), "Temp", "world-shots");
 
