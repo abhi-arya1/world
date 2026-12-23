@@ -1,10 +1,12 @@
 #!/bin/sh
 # Standalone installer for world (macOS & Linux).
+# On macOS, installs both the `world` CLI and `World.app` into /Applications.
 #
 # Usage:
 #   curl -fsSL https://world.abhia.dev/install.sh | sh
-#   curl -fsSL https://world.abhia.dev/install.sh | WORLD_VERSION=v0.3.1 sh
-#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --version v0.3.1
+#   curl -fsSL https://world.abhia.dev/install.sh | WORLD_VERSION=v0.4.0-prerelease sh
+#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --version v0.4.0-prerelease
+#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --no-app
 #   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --bin-dir /usr/local/bin
 #   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --source
 
@@ -14,25 +16,35 @@ unset CDPATH
 REPO="${WORLD_REPO:-abhi-arya1/world}"
 VERSION="${WORLD_VERSION:-latest}"
 BIN_DIR="${WORLD_BIN_DIR:-}"
+APP_DIR="${WORLD_APP_DIR:-}"
+INSTALL_APP=1
+if [ "${WORLD_NO_APP:-0}" = "1" ]; then
+  INSTALL_APP=0
+fi
 FORCE_SOURCE=0
 
 usage() {
   cat <<'EOF'
-Install world — pure-Rust computer-use CLI & daemon for macOS and Linux.
+Install world — pure-Rust computer-use CLI, daemon & desktop app for macOS and Linux.
 
 Usage:
-  install.sh [--version <tag|latest>] [--bin-dir <dir>] [--source]
+  install.sh [--version <tag|latest>] [--bin-dir <dir>] [--app-dir <dir>] [--no-app] [--source]
 
 Options:
-  --version <tag>   Install a specific GitHub release tag (e.g. v0.3.1). Default: latest
+  --version <tag>   Install a specific GitHub release tag (e.g. v0.4.0). Default: latest
   --bin-dir <dir>   Destination directory for the world binary.
                     Default: first writable PATH dir (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin)
-  --source          Build from source via cargo instead of downloading a release binary
+  --app-dir <dir>   Destination directory for World.app on macOS.
+                    Default: /Applications (falls back to ~/Applications if not writable)
+  --no-app          Skip installing World.app on macOS (CLI only)
+  --source          Build the CLI from source via cargo instead of downloading a release binary
   -h, --help        Show this help message
 
 Environment:
-  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.3.1)
+  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.4.0)
   WORLD_BIN_DIR     Same as --bin-dir
+  WORLD_APP_DIR     Same as --app-dir
+  WORLD_NO_APP      Set to 1 to skip installing World.app on macOS
 EOF
 }
 
@@ -47,6 +59,15 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { echo "Error: --bin-dir requires an argument" >&2; exit 1; }
       BIN_DIR="$2"
       shift 2
+      ;;
+    --app-dir)
+      [ "$#" -ge 2 ] || { echo "Error: --app-dir requires an argument" >&2; exit 1; }
+      APP_DIR="$2"
+      shift 2
+      ;;
+    --no-app)
+      INSTALL_APP=0
+      shift
       ;;
     --source)
       FORCE_SOURCE=1
@@ -299,8 +320,83 @@ install_from_source() {
   install -m 755 "$TMP_DIR/src/target/release/world" "$BIN_DIR/world"
 }
 
+pick_default_app_dir() {
+  if can_write_dir "/Applications"; then
+    printf '%s' "/Applications"
+  else
+    printf '%s' "$HOME/Applications"
+  fi
+}
+
+install_macos_app() {
+  tag="$1"
+  if [ "$OS_SLUG" != "darwin" ] || [ "$INSTALL_APP" -eq 0 ]; then
+    return 1
+  fi
+
+  dest_dir="$APP_DIR"
+  if [ -z "$dest_dir" ]; then
+    dest_dir="$(pick_default_app_dir)"
+  fi
+
+  app_zip="$TMP_DIR/World.app.zip"
+  downloaded=0
+
+  if [ -n "$tag" ]; then
+    app_asset="World-${tag}-darwin-${ARCH_SLUG}.zip"
+    app_url="https://github.com/${REPO}/releases/download/${tag}/${app_asset}"
+    echo "Downloading World.app ${tag} (darwin/${ARCH_SLUG})..."
+    if fetch "$app_url" "$app_zip" 2>/dev/null; then
+      downloaded=1
+    fi
+  fi
+
+  if [ "$downloaded" -eq 0 ] && [ "$VERSION" = "latest" ]; then
+    latest_app_url="https://github.com/${REPO}/releases/latest/download/World-darwin-${ARCH_SLUG}.zip"
+    if fetch "$latest_app_url" "$app_zip" 2>/dev/null; then
+      downloaded=1
+    fi
+  fi
+
+  if [ "$downloaded" -eq 0 ]; then
+    echo "Note: World.app archive not published for this release; skipping desktop app install."
+    return 1
+  fi
+
+  app_extract="$TMP_DIR/app-extract"
+  mkdir -p "$app_extract"
+  if command -v ditto >/dev/null 2>&1; then
+    ditto -xk "$app_zip" "$app_extract"
+  elif command -v unzip >/dev/null 2>&1; then
+    unzip -q "$app_zip" -d "$app_extract"
+  else
+    echo "Warning: neither 'ditto' nor 'unzip' found; cannot extract World.app." >&2
+    return 1
+  fi
+
+  extracted_app="$(find "$app_extract" -maxdepth 2 -type d -name "World.app" | head -n 1 || true)"
+  if [ -z "$extracted_app" ]; then
+    echo "Warning: World.app not found inside downloaded archive." >&2
+    return 1
+  fi
+
+  mkdir -p "$dest_dir"
+  dest_app="$dest_dir/World.app"
+  rm -rf "$dest_app"
+  if command -v ditto >/dev/null 2>&1; then
+    ditto "$extracted_app" "$dest_app"
+  else
+    cp -R "$extracted_app" "$dest_app"
+  fi
+  xattr -dr com.apple.quarantine "$dest_app" 2>/dev/null || true
+
+  INSTALLED_APP_PATH="$dest_app"
+  return 0
+}
+
 RESOLVED_TAG=""
 INSTALLED=0
+INSTALLED_APP_PATH=""
 
 if [ "$FORCE_SOURCE" -eq 0 ]; then
   RESOLVED_TAG="$(resolve_version)"
@@ -316,9 +412,16 @@ if [ "$INSTALLED" -eq 0 ]; then
   install_from_source "$RESOLVED_TAG"
 fi
 
+if [ "$OS_SLUG" = "darwin" ] && [ "$INSTALL_APP" -eq 1 ]; then
+  install_macos_app "$RESOLVED_TAG" || true
+fi
+
 INSTALLED_VER="$("$BIN_DIR/world" --version 2>/dev/null || echo "world")"
 echo ""
 echo "Installed ${INSTALLED_VER} -> ${BIN_DIR}/world"
+if [ -n "$INSTALLED_APP_PATH" ]; then
+  echo "Installed World.app -> ${INSTALLED_APP_PATH}"
+fi
 
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
@@ -335,6 +438,9 @@ esac
 
 echo ""
 echo "Next steps:"
+if [ -n "$INSTALLED_APP_PATH" ]; then
+  echo "  Open the desktop app:        open -a World"
+fi
 echo "  On the machine to control:   world server start --tailscale"
 echo "  Auto-start at login:         world server install"
 echo "  From your agent machine:     world hosts discover"

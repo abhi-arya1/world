@@ -169,13 +169,15 @@ jobs:
           DMG="World-${TAG}-darwin-${{ matrix.arch_slug }}.dmg"
           LATEST_DMG="World-darwin-${{ matrix.arch_slug }}.dmg"
           ZIP="World-${TAG}-darwin-${{ matrix.arch_slug }}.zip"
+          LATEST_ZIP="World-darwin-${{ matrix.arch_slug }}.zip"
           ./world-app/bundle-mac.sh \
             --out "dist-app/World.app" \
             --version "${TAG#v}" \
             --dmg "$DMG" \
             --zip "$ZIP"
           cp "$DMG" "$LATEST_DMG"
-          shasum -a 256 "$DMG" "$LATEST_DMG" "$ZIP" > "World-${TAG}-darwin-${{ matrix.arch_slug }}.sha256"
+          cp "$ZIP" "$LATEST_ZIP"
+          shasum -a 256 "$DMG" "$LATEST_DMG" "$ZIP" "$LATEST_ZIP" > "World-${TAG}-darwin-${{ matrix.arch_slug }}.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
