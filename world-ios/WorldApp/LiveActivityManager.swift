@@ -161,7 +161,7 @@ final class LiveActivityManager: ObservableObject {
                 )
             }
             await MainActor.run {
-                self?.tokenObservationTasks.removeValue(forKey: activityID)
+                _ = self?.tokenObservationTasks.removeValue(forKey: activityID)
             }
         }
     }
@@ -198,7 +198,7 @@ final class LiveActivityManager: ObservableObject {
                 }
             }
             await MainActor.run {
-                self?.tokenObservationTasks.removeValue(forKey: activityID)
+                _ = self?.tokenObservationTasks.removeValue(forKey: activityID)
             }
         }
     }
