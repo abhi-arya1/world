@@ -2,7 +2,7 @@
 
 **Give your agent your computer.**
 
-Cloud sandboxes don't have your apps, your logins, or your workflow. World is the operating system layer that turns your real Mac and Linux machines into a malleable workspace for agents, using your actual apps and never needing you unless you want them to.
+Your real apps, your real logins, on your own Mac and Linux machines. World is the malleable OS layer built for agents.
 
 [**Website**](https://world.abhia.dev) · [**Docs**](https://world.abhia.dev/docs/) · [**Benchmarks**](https://world.abhia.dev/docs/benchmarks/) · [**Releases**](https://github.com/abhi-arya1/world/releases)
 
