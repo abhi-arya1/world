@@ -25,28 +25,68 @@ pub(crate) async fn handle_events(
     autostart: bool,
     json_mode: bool,
 ) -> Result<()> {
+    if matches!(cmd, EventsCmd::Kinds) {
+        let specs = crate::events::event_kind_specs();
+        if json_mode {
+            println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "kinds": specs }))?);
+            return Ok(());
+        }
+        ui::heading("Event Kinds");
+        for s in specs {
+            println!("  {}  {}", ui::bold_cyan(&s.kind), s.description);
+        }
+        return Ok(());
+    }
+
     let poll_timeout = timeout.max(Duration::from_secs(35));
     let c = Client::resolve(server_arg, poll_timeout, autostart).await?;
     match cmd {
-        EventsCmd::Watch { kinds, since, max, once } => {
+        EventsCmd::Kinds => unreachable!(),
+        EventsCmd::Tail { kinds, where_filters, limit } => {
+            let filters = crate::cli_parse::parse_where_filters(&where_filters)?;
+            let canonical_kinds: Vec<String> = kinds.iter().map(|k| crate::events::canonical_event_kind(k)).collect();
+            let resp = c
+                .events_poll(&EventsPollRequest {
+                    since: Some(0),
+                    kinds: canonical_kinds,
+                    wait_ms: Some(0),
+                    limit: Some(limit.clamp(1, 500)),
+                })
+                .await?;
+            let matched: Vec<_> = resp
+                .events
+                .into_iter()
+                .filter(|ev| crate::cli_parse::event_matches_where(&ev.data, &filters))
+                .collect();
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "events": matched }))?);
+            } else {
+                for ev in matched {
+                    println!("{}", serde_json::to_string(&ev)?);
+                }
+            }
+            Ok(())
+        }
+        EventsCmd::Watch { kinds, where_filters, since, max, once } => {
+            let filters = crate::cli_parse::parse_where_filters(&where_filters)?;
+            let canonical_kinds: Vec<String> = kinds.iter().map(|k| crate::events::canonical_event_kind(k)).collect();
             let mut cursor = since;
             let mut printed: usize = 0;
             loop {
                 let resp = c
                     .events_poll(&EventsPollRequest {
                         since: cursor,
-                        kinds: kinds.clone(),
+                        kinds: canonical_kinds.clone(),
                         wait_ms: if once { Some(0) } else { Some(15_000) },
                         limit: Some(64),
                     })
                     .await?;
                 for ev in resp.events {
                     cursor = Some(ev.seq);
-                    if json_mode || once {
-                        println!("{}", serde_json::to_string(&ev)?);
-                    } else {
-                        println!("{}", serde_json::to_string(&ev)?);
+                    if !crate::cli_parse::event_matches_where(&ev.data, &filters) {
+                        continue;
                     }
+                    println!("{}", serde_json::to_string(&ev)?);
                     printed += 1;
                     if let Some(m) = max {
                         if printed >= m {
@@ -65,7 +105,8 @@ pub(crate) async fn handle_events(
         EventsCmd::Emit { kind, data, source } => {
             let parsed: serde_json::Value =
                 serde_json::from_str(&data).context("--data must be valid JSON")?;
-            let resp = c.events_emit(&EventEmitRequest { kind, source, data: parsed }).await?;
+            let canonical = crate::events::canonical_event_kind(&kind);
+            let resp = c.events_emit(&EventEmitRequest { kind: canonical, source, data: parsed }).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
@@ -73,9 +114,11 @@ pub(crate) async fn handle_events(
             }
             Ok(())
         }
-        EventsCmd::Wait { kinds, contains, timeout_secs } => {
-            let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
-            // Seed cursor at current head so we only match new events arriving from now on
+        EventsCmd::Wait { kinds, where_filters, contains, wait_timeout } => {
+            let wait_dur = crate::cli_parse::parse_duration(&wait_timeout)?;
+            let filters = crate::cli_parse::parse_where_filters(&where_filters)?;
+            let canonical_kinds: Vec<String> = kinds.iter().map(|k| crate::events::canonical_event_kind(k)).collect();
+            let deadline = std::time::Instant::now() + wait_dur;
             let init = c
                 .events_poll(&EventsPollRequest {
                     since: None,
@@ -89,19 +132,22 @@ pub(crate) async fn handle_events(
             loop {
                 let now = std::time::Instant::now();
                 if now >= deadline {
-                    anyhow::bail!("timed out after {timeout_secs}s waiting for event");
+                    anyhow::bail!("timed out after {}s waiting for event", wait_dur.as_secs_f64());
                 }
                 let rem_ms = (deadline - now).as_millis().min(15_000) as u64;
                 let resp = c
                     .events_poll(&EventsPollRequest {
                         since: cursor,
-                        kinds: kinds.clone(),
+                        kinds: canonical_kinds.clone(),
                         wait_ms: Some(rem_ms.max(200)),
                         limit: Some(64),
                     })
                     .await?;
                 for ev in resp.events {
                     cursor = Some(ev.seq);
+                    if !crate::cli_parse::event_matches_where(&ev.data, &filters) {
+                        continue;
+                    }
                     let raw = serde_json::to_string(&ev)?;
                     let matched = match &needle {
                         None => true,
@@ -943,9 +989,15 @@ pub(crate) async fn handle_widgets(
     autostart: bool,
     json_mode: bool,
 ) -> Result<()> {
+    if matches!(cmd, WidgetsCmd::Schema) {
+        let schema = widgets::widget_schema_json();
+        println!("{}", serde_json::to_string_pretty(&schema)?);
+        return Ok(());
+    }
     let c = Client::resolve(server_arg, timeout, autostart).await?;
     use hyper::Method;
     match cmd {
+        WidgetsCmd::Schema => unreachable!(),
         WidgetsCmd::List => {
             let v = c.raw_json(Method::GET, "/widgets", None).await?;
             if json_mode {
@@ -971,23 +1023,53 @@ pub(crate) async fn handle_widgets(
                 );
             }
         }
-        WidgetsCmd::Set { id, widget_json, json_output } => {
+        WidgetsCmd::Set { id, spec, widget_json, json_output, preview, dry_run } => {
             widgets::validate_widget_id(&id)?;
-            let raw = match widget_json {
-                Some(s) => s,
-                None => {
-                    use std::io::Read;
-                    let mut buf = String::new();
-                    std::io::stdin()
-                        .read_to_string(&mut buf)
-                        .context("read widget JSON from stdin")?;
-                    buf
-                }
+            let raw = match (spec, widget_json) {
+                (Some(s), _) => crate::cli_parse::read_spec_arg(s.as_str())?,
+                (None, Some(s)) => crate::cli_parse::read_spec_arg(s.as_str())?,
+                (None, None) => crate::cli_parse::read_spec_arg("-")?,
             };
             let payload: serde_json::Value =
                 serde_json::from_str(&raw).context("widget spec must be valid JSON")?;
+            let req: widgets::UpsertWidgetRequest = serde_json::from_value(payload.clone())
+                .context("widget spec does not match UpsertWidgetRequest schema — run world widget schema")?;
+            let preview_spec = widgets::WidgetSpec {
+                id: id.clone(),
+                title: req.title,
+                subtitle: req.subtitle,
+                icon: req.icon,
+                accent: req.accent,
+                sizes: req.sizes.unwrap_or_else(|| vec![widgets::WidgetSize::Medium]),
+                refresh_secs: req.refresh_secs,
+                items: req.items,
+                actions: req.actions,
+                open_target: req.open_target,
+                notify: req.notify,
+                updated_at_ms: 0,
+            };
+            let warnings = widgets::validate_widget_spec(&preview_spec);
+            if preview {
+                println!("{}", widgets::render_widget_ascii_preview(&preview_spec));
+            }
+            if dry_run {
+                if json_output || json_mode {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                        "ok": true,
+                        "dry_run": true,
+                        "id": id,
+                        "warnings": warnings,
+                    }))?);
+                } else if !preview {
+                    ui::ok_line(&format!("validated widget {} ({} warning(s))", ui::bold(&id), warnings.len()));
+                    for w in &warnings {
+                        println!("  {} {w}", ui::yellow("warning:"));
+                    }
+                }
+                return Ok(());
+            }
             let v = c.raw_json(Method::PUT, &format!("/widgets/{id}"), Some(&payload)).await?;
-            if json_output {
+            if json_output || json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 let title = v
@@ -996,6 +1078,9 @@ pub(crate) async fn handle_widgets(
                     .and_then(|t| t.as_str())
                     .unwrap_or(&id);
                 ui::ok_line(&format!("saved widget {} ({})", ui::bold(&id), title));
+                for w in &warnings {
+                    println!("  {} {w}", ui::yellow("warning:"));
+                }
             }
         }
         WidgetsCmd::Get { id } => {

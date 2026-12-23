@@ -506,8 +506,9 @@ impl X11State {
     }
 
     fn list_windows(&self) -> Result<(Option<WindowInfo>, Vec<WindowInfo>)> {
-        let active_id = self.active_xid();
+        let mut active_id = self.active_xid();
         let mut ids: Vec<Window> = Vec::new();
+        let mut from_query_tree = false;
         for atom in [self.atoms.net_client_list_stacking, self.atoms.net_client_list] {
             if let Ok(c) = self.conn.get_property(false, self.root, atom, AtomEnum::WINDOW, 0, 1024) {
                 if let Ok(r) = c.reply() {
@@ -523,15 +524,40 @@ impl X11State {
                 }
             }
         }
+        if ids.is_empty() {
+            // Fallback for Xvfb / WM-less displays (or before a newly spawned WM populates EWMH):
+            // walk top-level children of root in reverse stacking order (topmost first).
+            if let Some(tree) = self.conn.query_tree(self.root).ok().and_then(|c| c.reply().ok()) {
+                ids = tree.children;
+                ids.reverse();
+                from_query_tree = true;
+            }
+            if active_id.is_none() {
+                if let Some(focus) = self.conn.get_input_focus().ok().and_then(|c| c.reply().ok()) {
+                    if focus.focus != 0 && focus.focus != self.root {
+                        active_id = Some(focus.focus);
+                    }
+                }
+            }
+        }
         let mut out = Vec::new();
         let mut active = None;
         for w in ids {
             if self.is_desktop_or_dock(w) { continue; }
-            let minimized = self.conn.get_window_attributes(w)
+            let attrs = self.conn.get_window_attributes(w)
                 .ok()
-                .and_then(|c| c.reply().ok())
-                .is_none_or(|a| a.map_state != MapState::VIEWABLE);
+                .and_then(|c| c.reply().ok());
+            if from_query_tree {
+                let Some(ref a) = attrs else { continue };
+                if a.map_state != MapState::VIEWABLE || a.override_redirect {
+                    continue;
+                }
+            }
+            let minimized = attrs.is_none_or(|a| a.map_state != MapState::VIEWABLE);
             let Some(bounds) = self.window_bounds(w) else { continue };
+            if from_query_tree && (bounds.w <= 1 || bounds.h <= 1) {
+                continue;
+            }
             let app = self.window_app(w);
             let title = self.window_title(w);
             let title = if title.is_empty() { app.clone() } else { title };
@@ -550,6 +576,12 @@ impl X11State {
                 active = Some(info.clone());
             }
             out.push(info);
+        }
+        if active.is_none() && from_query_tree {
+            if let Some(first) = out.first_mut() {
+                first.active = true;
+                active = Some(first.clone());
+            }
         }
         Ok((active, out))
     }
@@ -969,10 +1001,15 @@ fn key_token_to_keysym(tok: &str) -> Option<u32> {
 pub struct Platform {
     display: String,
     state: Arc<Mutex<Option<X11State>>>,
+    cdp_port: Option<u16>,
 }
 
 impl Platform {
     pub fn connect(display: Option<&str>) -> Result<Self> {
+        Self::connect_with_cdp_port(display, None)
+    }
+
+    pub fn connect_with_cdp_port(display: Option<&str>, cdp_port: Option<u16>) -> Result<Self> {
         let disp = display
             .map(str::to_string)
             .or_else(|| std::env::var("DISPLAY").ok().filter(|s| !s.is_empty()))
@@ -982,7 +1019,13 @@ impl Platform {
         Ok(Self {
             display: disp,
             state: Arc::new(Mutex::new(initial)),
+            cdp_port,
         })
+    }
+
+    fn resolve_cdp_port(&self, target_pid: Option<u32>, wins: &[WindowInfo]) -> Option<u16> {
+        self.cdp_port
+            .or_else(|| super::cdp::detect_port_for_windows(target_pid, wins))
     }
 
     fn with_x11<T>(&self, f: impl FnOnce(&X11State) -> Result<T>) -> Result<T> {
@@ -1120,11 +1163,15 @@ impl DesktopDriver for Platform {
         };
 
         if is_http {
-            // Optional zero-config Chrome CDP fast path: if a Chromium browser on this machine was
-            // explicitly started with --remote-debugging-port, open tabs via /json/new so SingletonLock
-            // never blocks URL navigation.
+            // Optional zero-config Chrome CDP fast path: if a Chromium browser on this display/machine
+            // exposes --remote-debugging-port, open tabs via /json/new so SingletonLock never blocks.
+            if let Some(port) = self.cdp_port {
+                if let Ok(msg) = super::cdp::open_url(port, &expanded) {
+                    return Ok(msg);
+                }
+            }
             if let Ok((active, wins)) = self.windows() {
-                if let Some(port) = super::cdp::detect_port_for_windows(active.as_ref().map(|w| w.pid), &wins) {
+                if let Some(port) = self.resolve_cdp_port(active.as_ref().map(|w| w.pid), &wins) {
                     if let Ok(msg) = super::cdp::open_url(port, &expanded) {
                         return Ok(msg);
                     }
@@ -1339,32 +1386,32 @@ impl DesktopDriver for Platform {
             None => active,
         };
         let (win, mut controls, note) = linux_atspi::list_controls(bus_prop, target.clone(), query)?;
-        if let Some(ref tw) = target {
-            if super::cdp::is_chromium_app(&tw.app) {
-                if let Some(port) = super::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
-                    if let Ok((cdp_controls, cdp_note)) = super::cdp::list_controls(port, Some(tw), query) {
-                        if !cdp_controls.is_empty() {
-                            if controls.is_empty() {
-                                return Ok((win.or(target), cdp_controls, Some(cdp_note)));
-                            }
-                            // AT-SPI on Chromium without --force-renderer-accessibility often exposes only
-                            // browser toolbar chrome and 0 page controls; append CDP DOM controls so web elements are visible.
-                            let merged_note = match note {
-                                Some(n) => Some(format!("{n}; +{cdp_note}")),
-                                None => Some(format!("AT-SPI2 + {cdp_note}")),
-                            };
-                            controls.extend(cdp_controls);
-                            return Ok((win.or(target), controls, merged_note));
+        let is_chromium = target.as_ref().is_some_and(|tw| super::cdp::is_chromium_app(&tw.app));
+        let explicit_cdp_fallback = self.cdp_port.is_some() && controls.is_empty();
+        if is_chromium || explicit_cdp_fallback {
+            if let Some(port) = self.resolve_cdp_port(target.as_ref().map(|w| w.pid), &wins) {
+                if let Ok((cdp_controls, cdp_note)) = super::cdp::list_controls(port, target.as_ref(), query) {
+                    if !cdp_controls.is_empty() {
+                        if controls.is_empty() {
+                            return Ok((win.or(target), cdp_controls, Some(cdp_note)));
                         }
+                        // AT-SPI on Chromium without --force-renderer-accessibility often exposes only
+                        // browser toolbar chrome and 0 page controls; append CDP DOM controls so web elements are visible.
+                        let merged_note = match note {
+                            Some(n) => Some(format!("{n}; +{cdp_note}")),
+                            None => Some(format!("AT-SPI2 + {cdp_note}")),
+                        };
+                        controls.extend(cdp_controls);
+                        return Ok((win.or(target), controls, merged_note));
                     }
-                } else if controls.is_empty() && note.is_none() {
-                    let diag = if query.is_some() {
-                        "0 matching controls (query missed or Chromium has no --remote-debugging-port)".to_string()
-                    } else {
-                        "0 interactive controls exposed (Chromium without --force-renderer-accessibility or --remote-debugging-port)".to_string()
-                    };
-                    return Ok((win.or(target), controls, Some(diag)));
                 }
+            } else if is_chromium && controls.is_empty() && note.is_none() {
+                let diag = if query.is_some() {
+                    "0 matching controls (query missed or Chromium has no --remote-debugging-port)".to_string()
+                } else {
+                    "0 interactive controls exposed (Chromium without --force-renderer-accessibility or --remote-debugging-port)".to_string()
+                };
+                return Ok((win.or(target), controls, Some(diag)));
             }
         }
         Ok((win, controls, note))
@@ -1381,7 +1428,7 @@ impl DesktopDriver for Platform {
             None => active,
         };
         if id.starts_with("cdp:") {
-            if let Some(port) = super::cdp::detect_port_for_windows(target.as_ref().map(|w| w.pid), &wins) {
+            if let Some(port) = self.resolve_cdp_port(target.as_ref().map(|w| w.pid), &wins) {
                 return super::cdp::press_control(port, target.as_ref(), id);
             }
             return Ok(false);
@@ -1414,15 +1461,16 @@ impl DesktopDriver for Platform {
             None => active,
         };
         if id.starts_with("cdp:") {
-            if let Some(port) = super::cdp::detect_port_for_windows(target.as_ref().map(|w| w.pid), &wins) {
+            if let Some(port) = self.resolve_cdp_port(target.as_ref().map(|w| w.pid), &wins) {
                 let (ctrls, _) = super::cdp::list_controls(port, target.as_ref(), None)?;
                 let ctrl = ctrls
                     .into_iter()
                     .find(|c| c.id == id)
                     .ok_or_else(|| anyhow::anyhow!("CDP control {id} not found"))?;
                 if let Some(sel) = ctrl.selector {
-                    if let Some(ref tw) = target {
-                        let mut sess = super::cdp::CdpWebSession::connect(tw)?;
+                    let title = target.as_ref().map(|tw| tw.title.as_str());
+                    let wid = target.as_ref().map(|tw| tw.id).unwrap_or(0);
+                    if let Ok(mut sess) = super::cdp::CdpWebSession::connect_on_port(port, title, wid) {
                         sess.run_step(&crate::types::Step::WebFill {
                             selector: sel.clone(),
                             text: text.to_string(),
@@ -1493,6 +1541,17 @@ impl DesktopDriver for Platform {
             Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(active),
             None => active,
         };
-        linux_atspi::extract_window_text(bus_prop, target, max_chars)
+        let atspi = linux_atspi::extract_window_text(bus_prop, target.clone(), max_chars)?;
+        if atspi.as_ref().is_some_and(|s| !s.trim().is_empty()) {
+            return Ok(atspi);
+        }
+        if let Some(port) = self.resolve_cdp_port(target.as_ref().map(|w| w.pid), &wins) {
+            if let Ok((_url, _title, text)) = super::cdp::read_page_text(port, target.as_ref(), max_chars) {
+                if !text.trim().is_empty() {
+                    return Ok(Some(text));
+                }
+            }
+        }
+        Ok(atspi)
     }
 }

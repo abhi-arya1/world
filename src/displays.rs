@@ -56,6 +56,8 @@ pub struct DisplayInfo {
     pub origin_x: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_y: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdp_port: Option<u16>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -91,6 +93,10 @@ struct DisplayInstance {
     #[cfg(target_os = "linux")]
     xvfb: Option<Child>,
     #[cfg(target_os = "linux")]
+    wm: Option<Child>,
+    #[cfg(target_os = "linux")]
+    chrome_profile_dir: std::path::PathBuf,
+    #[cfg(target_os = "linux")]
     driver: crate::platform::Platform,
     #[cfg(target_os = "macos")]
     mac_virtual: macos_virtual::VirtualDisplayHandle,
@@ -103,15 +109,6 @@ struct DisplayInstance {
 
 impl Drop for DisplayInstance {
     fn drop(&mut self) {
-        #[cfg(target_os = "linux")]
-        if let Some(mut child) = self.xvfb.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        #[cfg(target_os = "macos")]
-        for wid in &self.chrome_window_ids {
-            crate::platform::close_real_chrome_window(*wid);
-        }
         #[cfg(unix)]
         for pid in &self.spawned_pids {
             let _ = Command::new("kill")
@@ -119,6 +116,24 @@ impl Drop for DisplayInstance {
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(mut wm) = self.wm.take() {
+            let _ = wm.kill();
+            let _ = wm.wait();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(mut child) = self.xvfb.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(parent) = self.chrome_profile_dir.parent() {
+            let _ = std::fs::remove_dir_all(parent);
+        }
+        #[cfg(target_os = "macos")]
+        for wid in &self.chrome_window_ids {
+            crate::platform::close_real_chrome_window(*wid);
         }
     }
 }
@@ -224,7 +239,18 @@ impl DisplayManager {
                 bail!("timed out waiting for Xvfb socket {sock_path}");
             }
 
-            let driver = crate::platform::Platform::connect(Some(&display_ref))?;
+            // Best-effort lightweight EWMH window manager so _NET_CLIENT_LIST / focus / maximize work
+            let wm = spawn_linux_wm(&display_ref);
+            let cdp_port = alloc_free_tcp_port();
+            let chrome_profile_dir = crate::config::world_dir()
+                .join("displays")
+                .join(&id)
+                .join("chrome-profile");
+
+            let driver = crate::platform::Platform::connect_with_cdp_port(
+                Some(&display_ref),
+                cdp_port,
+            )?;
             let _ = driver.status();
 
             let info = DisplayInfo {
@@ -242,10 +268,13 @@ impl DisplayManager {
                 cg_display_id: None,
                 origin_x: Some(0),
                 origin_y: Some(0),
+                cdp_port,
             };
             let inst = Arc::new(Mutex::new(DisplayInstance {
                 info: info.clone(),
                 xvfb: Some(child),
+                wm,
+                chrome_profile_dir,
                 driver,
                 spawned_pids: Vec::new(),
             }));
@@ -280,6 +309,7 @@ impl DisplayManager {
                 cg_display_id: Some(cg_id),
                 origin_x: Some(ox),
                 origin_y: Some(oy),
+                cdp_port: None,
             };
             let inst = Arc::new(Mutex::new(DisplayInstance {
                 info: info.clone(),
@@ -430,44 +460,7 @@ impl DisplayManager {
 
         #[cfg(target_os = "linux")]
         {
-            let is_url = target.starts_with("http://") || target.starts_with("https://");
-            let mut cmd = if is_url {
-                let browser = which_bin("google-chrome")
-                    .or_else(|| which_bin("chromium"))
-                    .or_else(|| which_bin("chromium-browser"))
-                    .or_else(|| which_bin("firefox"))
-                    .ok_or_else(|| anyhow!("no browser binary found in PATH"))?;
-                let mut c = Command::new(&browser);
-                if browser.contains("chrome") || browser.contains("chromium") {
-                    let profile = format!("/tmp/world-display-{}", g.info.id);
-                    c.args([
-                        &format!("--user-data-dir={profile}"),
-                        "--no-first-run",
-                        "--no-default-browser-check",
-                        "--disable-gpu",
-                        "--disable-dev-shm-usage",
-                        "--disable-software-rasterizer",
-                        "--window-position=0,0",
-                        &format!("--window-size={w},{h}"),
-                        "--new-window",
-                        target,
-                    ]);
-                } else {
-                    c.arg(target);
-                }
-                c
-            } else {
-                let mut c = Command::new("sh");
-                c.args(["-c", target]);
-                c
-            };
-            cmd.env("DISPLAY", &display_ref)
-                .env_remove("WAYLAND_DISPLAY")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let child = cmd.spawn().with_context(|| format!("failed to open {target:?} in {display_ref}"))?;
-            let pid = child.id();
-            g.spawned_pids.push(pid);
+            let (pid, cdp_ready) = launch_linux_in_display(&mut g, target, w, h)?;
             g.info.last_activity_ms = now_unix_ms();
             g.info.last_action = Some(format!("open:{target}"));
             Ok(serde_json::json!({
@@ -476,6 +469,8 @@ impl DisplayManager {
                 "display": display_ref,
                 "target": target,
                 "pid": pid,
+                "cdp_port": g.info.cdp_port,
+                "cdp_ready": cdp_ready,
             }))
         }
 
@@ -648,6 +643,22 @@ impl DisplayManager {
         let inst = self.get_instance(id)?;
         let g = inst.lock().unwrap();
         Ok(g.info.display_ref.clone())
+    }
+
+    /// Return the allocated Chrome DevTools Protocol port for a display, if any.
+    #[allow(dead_code)]
+    pub fn cdp_port_for_display(&self, id: &str) -> Option<u16> {
+        let inst = self.get_instance(id).ok()?;
+        let g = inst.lock().ok()?;
+        g.info.cdp_port
+    }
+
+    /// Return the current control owner (`Agent` or `Human`) for a display, if it exists.
+    #[allow(dead_code)]
+    pub fn control_for_display(&self, id: &str) -> Option<DisplayControl> {
+        let inst = self.get_instance(id).ok()?;
+        let g = inst.lock().ok()?;
+        Some(g.info.control)
     }
 }
 
@@ -874,48 +885,13 @@ impl DesktopDriver for DisplayDriver {
 
         #[cfg(target_os = "linux")]
         {
-            let is_url = target.starts_with("http://") || target.starts_with("https://");
-            let mut cmd = if is_url {
-                let browser = which_bin("google-chrome")
-                    .or_else(|| which_bin("chromium"))
-                    .or_else(|| which_bin("chromium-browser"))
-                    .or_else(|| which_bin("firefox"))
-                    .ok_or_else(|| anyhow!("no browser binary found in PATH"))?;
-                let mut c = Command::new(&browser);
-                if browser.contains("chrome") || browser.contains("chromium") {
-                    let profile = format!("/tmp/world-display-{}", g.info.id);
-                    c.args([
-                        &format!("--user-data-dir={profile}"),
-                        "--no-first-run",
-                        "--no-default-browser-check",
-                        "--disable-gpu",
-                        "--disable-dev-shm-usage",
-                        "--disable-software-rasterizer",
-                        "--window-position=0,0",
-                        &format!("--window-size={w},{h}"),
-                        "--new-window",
-                        target,
-                    ]);
-                } else {
-                    c.arg(target);
-                }
-                c
-            } else {
-                let mut c = Command::new("sh");
-                c.args(["-c", target]);
-                c
-            };
-            cmd.env("DISPLAY", &display_ref)
-                .env_remove("WAYLAND_DISPLAY")
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let child = cmd
-                .spawn()
-                .with_context(|| format!("failed to open {target:?} in {display_ref}"))?;
-            let pid = child.id();
-            g.spawned_pids.push(pid);
+            let _ = &display_ref;
+            let (pid, _) = launch_linux_in_display(&mut g, target, w, h)?;
             Self::note_action(&mut g, &format!("open:{target}"));
-            Ok(format!("opened {target} in display {} (pid {pid})", g.info.id))
+            Ok(match pid {
+                Some(p) => format!("opened {target} in display {} (pid {p})", g.info.id),
+                None => format!("opened {target} in display {} via CDP", g.info.id),
+            })
         }
 
         #[cfg(target_os = "macos")]
@@ -1253,6 +1229,133 @@ fn which_bin(name: &str) -> Option<String> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if s.is_empty() { None } else { Some(s) }
+}
+
+#[cfg(target_os = "linux")]
+fn alloc_free_tcp_port() -> Option<u16> {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .ok()
+        .and_then(|l| l.local_addr().ok())
+        .map(|a| a.port())
+}
+
+/// Spawn a lightweight EWMH window manager inside the given Xvfb display, trying candidates
+/// in priority order. Returns `None` gracefully if no supported WM is installed.
+#[cfg(target_os = "linux")]
+fn spawn_linux_wm(display_ref: &str) -> Option<Child> {
+    const CANDIDATES: &[(&str, &[&str])] = &[
+        ("openbox", &[]),
+        ("fluxbox", &[]),
+        ("xfwm4", &["--compositor=off"]),
+        ("metacity", &[]),
+        ("icewm", &[]),
+    ];
+    for (bin, args) in CANDIDATES {
+        let Some(path) = which_bin(bin) else { continue };
+        let Ok(mut child) = Command::new(path)
+            .args(*args)
+            .env("DISPLAY", display_ref)
+            .env_remove("WAYLAND_DISPLAY")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
+            continue;
+        };
+        // Give the WM a short beat to claim the screen or fail fast
+        std::thread::sleep(Duration::from_millis(80));
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            continue;
+        }
+        return Some(child);
+    }
+    None
+}
+
+/// Launch a URL (via managed Chrome with CDP + persistent display profile) or shell command
+/// inside a Linux virtual display. Returns `(spawned_pid, cdp_ready)`.
+#[cfg(target_os = "linux")]
+fn launch_linux_in_display(
+    g: &mut DisplayInstance,
+    target: &str,
+    w: u32,
+    h: u32,
+) -> Result<(Option<u32>, bool)> {
+    let display_ref = g.info.display_ref.clone();
+    let is_url = target.starts_with("http://") || target.starts_with("https://");
+
+    if is_url {
+        // Fast path: if managed Chrome is already running on this display's CDP port, navigate directly
+        if let Some(port) = g.info.cdp_port {
+            if crate::platform::cdp::open_url(port, target).is_ok() {
+                return Ok((None, true));
+            }
+        }
+    }
+
+    let mut is_chromium = false;
+    let mut cmd = if is_url {
+        let browser = which_bin("google-chrome")
+            .or_else(|| which_bin("chromium"))
+            .or_else(|| which_bin("chromium-browser"))
+            .or_else(|| which_bin("firefox"))
+            .ok_or_else(|| anyhow!("no browser binary found in PATH"))?;
+        let mut c = Command::new(&browser);
+        if browser.contains("chrome") || browser.contains("chromium") {
+            is_chromium = true;
+            let _ = std::fs::create_dir_all(&g.chrome_profile_dir);
+            let profile = g.chrome_profile_dir.to_string_lossy().into_owned();
+            c.args([
+                &format!("--user-data-dir={profile}"),
+                "--password-store=basic",
+                "--use-mock-keychain",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-gpu",
+                "--disable-dev-shm-usage",
+                "--disable-software-rasterizer",
+                "--window-position=0,0",
+                &format!("--window-size={w},{h}"),
+                "--new-window",
+            ]);
+            if let Some(port) = g.info.cdp_port {
+                c.arg(format!("--remote-debugging-port={port}"));
+            }
+            c.arg(target);
+        } else {
+            c.arg(target);
+        }
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", target]);
+        c
+    };
+
+    cmd.env("DISPLAY", &display_ref)
+        .env_remove("WAYLAND_DISPLAY")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    let child = cmd
+        .spawn()
+        .with_context(|| format!("failed to open {target:?} in {display_ref}"))?;
+    let pid = child.id();
+    g.spawned_pids.push(pid);
+
+    let cdp_ready = if is_chromium {
+        if let Some(port) = g.info.cdp_port {
+            crate::platform::cdp::wait_for_port(port, Duration::from_secs(3))
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+
+    Ok((Some(pid), cdp_ready))
 }
 
 // ---------------------------------------------------------------------------

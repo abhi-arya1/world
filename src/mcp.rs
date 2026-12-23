@@ -5,9 +5,9 @@
 //! with **inline base64 images** returned directly in tool results — eliminating the 2-call
 //! `world see` + `read` shell tax.
 //!
-//! By default `world mcp` exposes a tight **5-tool** GUI surface:
-//!   `world_see`, `world_run`, `world_ax`, `world_windows` (includes status/platform fields),
-//!   and `world_clipboard`.
+//! By default `world mcp` exposes the core computer-use primitives:
+//!   `world_see`, `world_do`, `world_run`, `world_open`, `world_ax`, `world_windows`,
+//!   `world_clipboard`, `world_display`, `world_web`, `world_event`, `world_widget`, `world_notify`.
 //! Pass `--with-fs` (or target a remote host with `-S <host>`) to also expose
 //! `world_sh`, `world_read`, and `world_write`.
 //!
@@ -18,6 +18,7 @@ use crate::client::Client;
 use crate::types::*;
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use hyper::Method;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::time::Duration;
@@ -174,9 +175,14 @@ fn write_json_line(out: &mut impl Write, val: &Value) -> Result<()> {
     Ok(())
 }
 
-const MCP_INSTRUCTIONS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. world_see and world_run return an inline screenshot AND changed interactive AX/CDP controls (ax: "diff" by default) in a single round-trip — do NOT call world_see alongside world_run. Prefer semantic targeting when controls are listed: click({id}|{selector}|{text}) and fill({id}|{selector}|{query}, text) survive layout shifts and execute natively; use image-space x/y coordinates for canvas, drag, hover, or unlabeled widgets. Use world_ax({text: true}) to read full visible text from browser or desktop apps without scrolling."#;
+const MCP_INSTRUCTIONS: &str = r#"World is a fast native computer-use daemon for macOS and Linux built around ~12 orthogonal primitives:
+- Observe: world_see (inline screenshot + AX/CDP diff), world_ax (semantic controls & visible text), world_windows.
+- Act: world_do (single step DSL or batched steps with then: "ax"|"see"|"none") and world_run (batched steps + inline screenshot). Prefer semantic click({id}|{selector}|{text}) and fill({id}|{selector}|{query}, text) over blind x/y.
+- Isolate: world_display (ls/new/rm/takeover/handback). Pass display: "<id>" to world_see/world_do/world_open/world_ax/world_windows/world_web/world_run to stay off the user's main screen.
+- Web: world_web (dom/eval/click/fill/fetch/captures) for live browser DOM/CDP and authenticated session fetch.
+- React & report: world_event (kinds/tail/wait/emit), world_widget (ls/set/get/rm/schema), world_notify (desktop + APNs push with delivery report), world_clipboard."#;
 
-const MCP_INSTRUCTIONS_FS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. Prefer world_sh / world_write / world_read for deterministic remote file, script, and system work. For GUI work, world_see and world_run return an inline screenshot AND changed interactive AX/CDP controls (ax: "diff" by default) in ONE round-trip — prefer semantic click({id}|{selector}|{text}) and fill({id}|{selector}|{query}, text) when controls are listed, and x/y image coordinates for canvas/drag/hover."#;
+const MCP_INSTRUCTIONS_FS: &str = r#"World is a fast native computer-use daemon for macOS and Linux. Prefer world_sh / world_read / world_write for deterministic shell and file work. For GUI work, isolate inside world_display({action:"new"}) and pass display: "<id>" to world_see, world_do (then:"ax"|"see"|"none"), world_open, world_ax, world_windows, world_web (dom/eval/click/fill/fetch/captures), and world_run. Use world_event (kinds/tail/wait/emit) for reactive waits, world_widget (ls/set/get/rm/schema) for glanceable cards, and world_notify for desktop + mobile push."#;
 
 fn tool_definitions(expose_fs: bool) -> Value {
     let mut tools = vec![
@@ -294,14 +300,145 @@ fn tool_definitions(expose_fs: bool) -> Value {
             }
         }),
         json!({
+            "name": "world_do",
+            "description": "Execute a single step DSL string (e.g. 'click 420 260', 'press Save', 'paste_enter hi') or an array of step objects/DSL strings, with explicit post-action feedback via then: 'ax' (default, compact AX diff), 'see' (inline screenshot + AX diff), or 'none'.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string" },
+                    "display": { "type": "string", "description": "Optional virtual display ID (e.g. disp-xxxxxx)" },
+                    "step": { "type": "string", "description": "Single step DSL string (e.g. 'click 420 260', 'press Submit', 'key cmd+l', 'open https://...')" },
+                    "steps": {
+                        "type": "array",
+                        "description": "Array of step DSL strings or step objects ({op, ...})",
+                        "items": { "type": ["string", "object"] }
+                    },
+                    "then": { "type": "string", "enum": ["ax", "see", "none"], "description": "Post-action return mode: 'ax' (default), 'see' (inline screenshot + AX), or 'none'" },
+                    "coord_space": { "type": "string", "enum": ["image", "screen"], "description": "Coordinate space for x/y steps (default 'image')" },
+                    "settle_ms": { "type": "integer", "description": "Visual settle budget ms before screenshot when then='see' (default 450)" },
+                    "window": { "type": ["integer", "string"], "description": "Optional target window ID for AX steps" },
+                    "expect_window": { "type": "string" },
+                    "expect_app": { "type": "string" },
+                    "continue_on_error": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "world_open",
+            "description": "Open a URL, application, or file path on the target machine (or inside an isolated virtual display via display).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string" },
+                    "display": { "type": "string", "description": "Optional virtual display ID (e.g. disp-xxxxxx)" },
+                    "target": { "type": "string", "description": "URL, app name, or file path to open" },
+                    "wait": { "type": ["string", "boolean"], "description": "Wait for window title/app substring (or true for smart URL wait)" },
+                    "app": { "type": "string", "description": "Restrict wait match to this app name" },
+                    "timeout_ms": { "type": "integer", "description": "Wait timeout ms (default 12000)" },
+                    "see": { "type": "boolean", "description": "Return inline screenshot after opening (default false)" }
+                },
+                "required": ["target"]
+            }
+        }),
+        json!({
             "name": "world_clipboard",
             "description": "Read or write the target machine's system clipboard (UTF-8 text).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "host": { "type": "string" },
+                    "display": { "type": "string", "description": "Optional virtual display ID" },
                     "set": { "type": "string", "description": "Text to set in clipboard; omit to read current clipboard" }
                 }
+            }
+        }),
+        json!({
+            "name": "world_display",
+            "description": "Manage isolated virtual displays (ls, new, rm, takeover, handback). Pass the returned display ID as display:'<id>' on GUI/web tools.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string" },
+                    "action": { "type": "string", "enum": ["ls", "new", "rm", "takeover", "handback"], "description": "Display lifecycle action" },
+                    "id": { "type": "string", "description": "Display ID (required for rm/takeover/handback)" },
+                    "name": { "type": "string", "description": "Optional human label for action:'new'" },
+                    "width": { "type": "integer", "description": "Width px for action:'new' (default 1280)" },
+                    "height": { "type": "integer", "description": "Height px for action:'new' (default 800)" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "world_widget",
+            "description": "Manage declarative glanceable widgets for iOS WidgetKit & mobile app (ls, set, get, rm, schema).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string" },
+                    "action": { "type": "string", "enum": ["ls", "set", "get", "rm", "schema"], "description": "Widget action" },
+                    "id": { "type": "string", "description": "Widget slug ID (required for set/get/rm)" },
+                    "spec": { "type": "object", "description": "Widget JSON spec for action:'set' (call action:'schema' first for full schema & size limits)" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "world_notify",
+            "description": "Send a desktop + mobile APNs push notification and return the full delivery report.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string" },
+                    "title": { "type": "string", "description": "Notification title" },
+                    "body": { "type": "string", "description": "Notification body text" },
+                    "widget": { "type": "string", "description": "Optional associated widget ID" },
+                    "silent": { "type": "boolean", "description": "Deliver silently without banner/sound (default false)" },
+                    "dedupe_key": { "type": "string", "description": "Optional deduplication key to coalesce duplicate alerts" }
+                },
+                "required": ["title", "body"]
+            }
+        }),
+        json!({
+            "name": "world_event",
+            "description": "Inspect or react to live OS/World events (kinds, tail, wait, emit) with optional structured where_filters.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string" },
+                    "action": { "type": "string", "enum": ["kinds", "tail", "wait", "emit"], "description": "Event bus action" },
+                    "kind": { "type": "string", "description": "Event kind filter (for tail/wait) or event kind to emit (required for emit)" },
+                    "where_filters": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional structured field filters like ['app=Chrome', 'title~GitHub'] for tail/wait"
+                    },
+                    "limit": { "type": "integer", "description": "Max events to return for tail (default 20)" },
+                    "timeout_ms": { "type": "integer", "description": "Wait timeout in ms for action:'wait' (default 15000, max 25000)" },
+                    "data": { "type": "object", "description": "JSON payload for action:'emit'" }
+                },
+                "required": ["action"]
+            }
+        }),
+        json!({
+            "name": "world_web",
+            "description": "Browser DOM/CDP & authenticated web API primitive (dom, eval, click, fill, fetch, captures). Pass display:'<id>' to target a virtual display's browser.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "host": { "type": "string" },
+                    "display": { "type": "string", "description": "Optional virtual display ID (e.g. disp-xxxxxx)" },
+                    "action": { "type": "string", "enum": ["dom", "eval", "click", "fill", "fetch", "captures"], "description": "Web action" },
+                    "selector": { "type": "string", "description": "CSS selector for click/fill or query filter for dom" },
+                    "value": { "type": "string", "description": "Input value for action:'fill'" },
+                    "expr": { "type": "string", "description": "JavaScript expression or query for action:'eval'" },
+                    "url": { "type": "string", "description": "Target URL for action:'fetch' (or host substring filter for action:'captures')" },
+                    "method": { "type": "string", "description": "HTTP method for action:'fetch' (default GET)" },
+                    "body": { "type": "string", "description": "Optional request body for action:'fetch'" },
+                    "headers": { "type": "object", "description": "Optional request headers map for action:'fetch'" },
+                    "enter": { "type": "boolean", "description": "Press Enter after fill (default false)" },
+                    "limit": { "type": "integer", "description": "Max controls/captures to return" }
+                },
+                "required": ["action"]
             }
         }),
     ];
@@ -811,6 +948,427 @@ async fn call_tool(
             let resp = c.run(&req).await?;
             run_resp_to_mcp(resp)
         }
+        "world_do" => {
+            let mut steps = parse_do_steps(&args)?;
+            if let Some(wid) = parse_window_id_arg(&args) {
+                for s in &mut steps {
+                    match s {
+                        Step::Click { window, .. } | Step::Press { window, .. } | Step::AxFill { window, .. } => {
+                            if window.is_none() {
+                                *window = Some(wid);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let then_mode = args
+                .get("then")
+                .and_then(|v| v.as_str())
+                .unwrap_or("ax")
+                .trim()
+                .to_ascii_lowercase();
+            let (see, ax) = match then_mode.as_str() {
+                "see" => (true, AxMode::Diff),
+                "none" => (false, AxMode::None),
+                "ax" | "" => (false, AxMode::Diff),
+                other => return Err(anyhow!("invalid 'then' mode {other:?}; expected 'ax', 'see', or 'none'")),
+            };
+            let req = RunRequest {
+                steps,
+                settle_ms: args.get("settle_ms").and_then(|v| v.as_u64()).unwrap_or(450),
+                see,
+                max_width: args.get("max_width").and_then(|v| v.as_u64()).unwrap_or(1024) as u32,
+                quality: args.get("quality").and_then(|v| v.as_u64()).unwrap_or(78) as u8,
+                format: parse_format_arg(&args),
+                region: parse_region_arg(&args)?,
+                cursor: args.get("cursor").and_then(|v| v.as_bool()).unwrap_or(true),
+                coord_space: parse_coord_space_arg(&args, CoordSpace::Image)?,
+                coord_width: args.get("coord_width").and_then(|v| v.as_u64()).map(|v| v as u32),
+                coord_height: args.get("coord_height").and_then(|v| v.as_u64()).map(|v| v as u32),
+                expect_window: args.get("expect_window").and_then(|v| v.as_str()).map(str::to_string),
+                expect_app: args.get("expect_app").and_then(|v| v.as_str()).map(str::to_string),
+                yield_human_ms: args.get("yield_human_ms").and_then(|v| v.as_u64()),
+                continue_on_error: args.get("continue_on_error").and_then(|v| v.as_bool()).unwrap_or(false),
+                ax,
+                ax_limit: args.get("ax_limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(48)),
+            };
+            let c = Client::resolve(host_arg, timeout.max(req.estimated_timeout()), autostart)
+                .await?
+                .with_display(display_arg);
+            let resp = c.run(&req).await?;
+            run_resp_to_mcp(resp)
+        }
+        "world_display" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .context("world_display requires 'action'")?
+                .trim()
+                .to_ascii_lowercase();
+            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let resp = match action.as_str() {
+                "ls" | "list" => c.raw_json(Method::GET, "/displays", None).await?,
+                "new" | "create" => {
+                    let mut body = serde_json::Map::new();
+                    if let Some(n) = args.get("name").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                        body.insert("name".into(), json!(n));
+                    }
+                    if let Some(w) = args.get("width").and_then(|v| v.as_u64()) {
+                        body.insert("width".into(), json!(w));
+                    }
+                    if let Some(h) = args.get("height").and_then(|v| v.as_u64()) {
+                        body.insert("height".into(), json!(h));
+                    }
+                    c.raw_json(Method::POST, "/displays", Some(&Value::Object(body))).await?
+                }
+                "rm" | "remove" | "destroy" => {
+                    let id = args
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_display action:'rm' requires 'id'")?;
+                    c.raw_json(Method::DELETE, &format!("/displays/{id}"), None).await?
+                }
+                "takeover" => {
+                    let id = args
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_display action:'takeover' requires 'id'")?;
+                    c.raw_json(Method::POST, &format!("/displays/{id}/takeover"), Some(&json!({}))).await?
+                }
+                "handback" => {
+                    let id = args
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_display action:'handback' requires 'id'")?;
+                    c.raw_json(Method::POST, &format!("/displays/{id}/handback"), Some(&json!({}))).await?
+                }
+                other => return Err(anyhow!("unknown world_display action {other:?}; expected ls|new|rm|takeover|handback")),
+            };
+            Ok(ToolOutput::text(serde_json::to_string(&resp)?))
+        }
+        "world_widget" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .context("world_widget requires 'action'")?
+                .trim()
+                .to_ascii_lowercase();
+            if action == "schema" {
+                return Ok(ToolOutput::text(serde_json::to_string(&widget_schema_json())?));
+            }
+            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let resp = match action.as_str() {
+                "ls" | "list" => c.raw_json(Method::GET, "/widgets", None).await?,
+                "get" => {
+                    let id = args
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_widget action:'get' requires 'id'")?;
+                    c.raw_json(Method::GET, &format!("/widgets/{id}"), None).await?
+                }
+                "set" => {
+                    let id = args
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_widget action:'set' requires 'id'")?;
+                    let spec = args
+                        .get("spec")
+                        .context("world_widget action:'set' requires 'spec' object")?;
+                    c.raw_json(Method::PUT, &format!("/widgets/{id}"), Some(spec)).await?
+                }
+                "rm" | "remove" | "delete" => {
+                    let id = args
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_widget action:'rm' requires 'id'")?;
+                    c.raw_json(Method::DELETE, &format!("/widgets/{id}"), None).await?
+                }
+                other => return Err(anyhow!("unknown world_widget action {other:?}; expected ls|set|get|rm|schema")),
+            };
+            Ok(ToolOutput::text(serde_json::to_string(&resp)?))
+        }
+        "world_notify" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .context("world_notify requires 'title'")?;
+            let body = args
+                .get("body")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .context("world_notify requires 'body'")?;
+            let mut payload = serde_json::Map::new();
+            payload.insert("title".into(), json!(title));
+            payload.insert("body".into(), json!(body));
+            payload.insert("source".into(), json!("mcp"));
+            if let Some(w) = args.get("widget").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                payload.insert("widget_id".into(), json!(w));
+            }
+            if let Some(s) = args.get("silent").and_then(|v| v.as_bool()) {
+                payload.insert("silent".into(), json!(s));
+            }
+            if let Some(dk) = args.get("dedupe_key").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                payload.insert("dedupe_key".into(), json!(dk));
+            }
+            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            let resp = c.raw_json(Method::POST, "/notifications", Some(&Value::Object(payload))).await?;
+            Ok(ToolOutput::text(serde_json::to_string(&resp)?))
+        }
+        "world_event" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .context("world_event requires 'action'")?
+                .trim()
+                .to_ascii_lowercase();
+            if action == "kinds" {
+                return Ok(ToolOutput::text(serde_json::to_string(&event_kinds_json())?));
+            }
+            let c = Client::resolve(host_arg, timeout, autostart).await?;
+            match action.as_str() {
+                "emit" => {
+                    let kind = args
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_event action:'emit' requires 'kind'")?
+                        .to_string();
+                    let data = args.get("data").cloned().unwrap_or_else(|| json!({}));
+                    let resp = c
+                        .events_emit(&EventEmitRequest {
+                            kind,
+                            source: Some("mcp".into()),
+                            data,
+                        })
+                        .await?;
+                    Ok(ToolOutput::text(serde_json::to_string(&resp)?))
+                }
+                "tail" => {
+                    let kinds = args
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| vec![s.to_string()])
+                        .unwrap_or_default();
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).clamp(1, 256) as usize;
+                    let filters = parse_where_filters(&args);
+                    let resp = c
+                        .events_poll(&EventsPollRequest {
+                            since: args.get("since").and_then(|v| v.as_u64()),
+                            kinds,
+                            wait_ms: Some(0),
+                            limit: Some(if filters.is_empty() { limit } else { 256 }),
+                        })
+                        .await?;
+                    let filtered: Vec<WorldEvent> = resp
+                        .events
+                        .into_iter()
+                        .filter(|ev| event_matches_where(ev, &filters))
+                        .take(limit)
+                        .collect();
+                    Ok(ToolOutput::text(serde_json::to_string(&json!({
+                        "ok": true,
+                        "count": filtered.len(),
+                        "next_seq": resp.next_seq,
+                        "events": filtered
+                    }))?))
+                }
+                "wait" => {
+                    let kinds = args
+                        .get("kind")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|s| vec![s.to_string()])
+                        .unwrap_or_default();
+                    let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(15_000).clamp(100, 25_000);
+                    let filters = parse_where_filters(&args);
+                    let wait_timeout = timeout.max(Duration::from_millis(timeout_ms + 5_000));
+                    let c_wait = Client::resolve(host_arg, wait_timeout, autostart).await?;
+                    // Advance cursor past already-buffered events unless caller passed explicit since
+                    let mut since = match args.get("since").and_then(|v| v.as_u64()) {
+                        Some(s) => Some(s),
+                        None => {
+                            let snap = c_wait
+                                .events_poll(&EventsPollRequest {
+                                    since: None,
+                                    kinds: vec![],
+                                    wait_ms: Some(0),
+                                    limit: Some(256),
+                                })
+                                .await?;
+                            Some(snap.next_seq)
+                        }
+                    };
+                    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+                    loop {
+                        let rem_ms = deadline
+                            .saturating_duration_since(tokio::time::Instant::now())
+                            .as_millis() as u64;
+                        if rem_ms == 0 {
+                            return Ok(ToolOutput::text(serde_json::to_string(&json!({
+                                "ok": false,
+                                "timed_out": true,
+                                "next_seq": since.unwrap_or(0)
+                            }))?));
+                        }
+                        let resp = c_wait
+                            .events_poll(&EventsPollRequest {
+                                since,
+                                kinds: kinds.clone(),
+                                wait_ms: Some(rem_ms.min(25_000)),
+                                limit: Some(64),
+                            })
+                            .await?;
+                        since = Some(resp.next_seq);
+                        if let Some(ev) = resp.events.into_iter().find(|e| event_matches_where(e, &filters)) {
+                            return Ok(ToolOutput::text(serde_json::to_string(&json!({
+                                "ok": true,
+                                "timed_out": false,
+                                "event": ev,
+                                "next_seq": resp.next_seq
+                            }))?));
+                        }
+                    }
+                }
+                other => Err(anyhow!("unknown world_event action {other:?}; expected kinds|tail|wait|emit")),
+            }
+        }
+        "world_web" => {
+            let action = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .context("world_web requires 'action'")?
+                .trim()
+                .to_ascii_lowercase();
+            let c = Client::resolve(host_arg, timeout, autostart).await?.with_display(display_arg);
+            match action.as_str() {
+                "dom" => {
+                    let req = AxRequest {
+                        query: args.get("selector").and_then(|v| v.as_str()).map(str::to_string),
+                        press: None,
+                        window: parse_window_id_arg(&args),
+                        at: None,
+                        coord_space: CoordSpace::Image,
+                        coord_width: None,
+                        coord_height: None,
+                        limit: args.get("limit").and_then(|v| v.as_u64()).map(|v| v as usize).or(Some(80)),
+                        text: true,
+                    };
+                    let resp = c.ax(&req).await?;
+                    Ok(ToolOutput::text(serde_json::to_string(&compact_ax_resp(&resp))?))
+                }
+                "eval" => {
+                    let expr = args
+                        .get("expr")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_web action:'eval' requires 'expr'")?;
+                    let resp = c.raw_json(Method::POST, "/web/eval", Some(&json!({ "expr": expr }))).await?;
+                    Ok(ToolOutput::text(serde_json::to_string(&resp)?))
+                }
+                "click" => {
+                    let selector = args
+                        .get("selector")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_web action:'click' requires 'selector'")?
+                        .to_string();
+                    let req = RunRequest {
+                        steps: vec![Step::WebClick { selector }],
+                        settle_ms: 350,
+                        see: false,
+                        max_width: 1024,
+                        quality: 78,
+                        format: ImageFormatKind::Jpeg,
+                        region: None,
+                        cursor: false,
+                        coord_space: CoordSpace::Image,
+                        coord_width: None,
+                        coord_height: None,
+                        expect_window: None,
+                        expect_app: None,
+                        yield_human_ms: None,
+                        continue_on_error: false,
+                        ax: AxMode::Diff,
+                        ax_limit: Some(48),
+                    };
+                    let resp = c.run(&req).await?;
+                    run_resp_to_mcp(resp)
+                }
+                "fill" => {
+                    let selector = args
+                        .get("selector")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_web action:'fill' requires 'selector'")?
+                        .to_string();
+                    let value = args
+                        .get("value")
+                        .and_then(|v| v.as_str())
+                        .context("world_web action:'fill' requires 'value'")?
+                        .to_string();
+                    let enter = args.get("enter").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let req = RunRequest {
+                        steps: vec![Step::WebFill { selector, text: value, enter }],
+                        settle_ms: 350,
+                        see: false,
+                        max_width: 1024,
+                        quality: 78,
+                        format: ImageFormatKind::Jpeg,
+                        region: None,
+                        cursor: false,
+                        coord_space: CoordSpace::Image,
+                        coord_width: None,
+                        coord_height: None,
+                        expect_window: None,
+                        expect_app: None,
+                        yield_human_ms: None,
+                        continue_on_error: false,
+                        ax: AxMode::Diff,
+                        ax_limit: Some(48),
+                    };
+                    let resp = c.run(&req).await?;
+                    run_resp_to_mcp(resp)
+                }
+                "fetch" => {
+                    let url = args
+                        .get("url")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .context("world_web action:'fetch' requires 'url'")?;
+                    let mut payload = serde_json::Map::new();
+                    payload.insert("url".into(), json!(url));
+                    if let Some(m) = args.get("method").and_then(|v| v.as_str()) {
+                        payload.insert("method".into(), json!(m));
+                    }
+                    if let Some(b) = args.get("body") {
+                        payload.insert("body".into(), b.clone());
+                    }
+                    if let Some(h) = args.get("headers") {
+                        payload.insert("headers".into(), h.clone());
+                    }
+                    let resp = c.browser_fetch(&Value::Object(payload)).await?;
+                    Ok(ToolOutput::text(serde_json::to_string(&resp)?))
+                }
+                "captures" => {
+                    let path = match args.get("url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+                        Some(host) => format!("/captures/{}", crate::widgets::encode_query_component(host)),
+                        None => "/captures".to_string(),
+                    };
+                    let resp = c.raw_json(Method::GET, &path, None).await?;
+                    Ok(ToolOutput::text(serde_json::to_string(&resp)?))
+                }
+                other => Err(anyhow!("unknown world_web action {other:?}; expected dom|eval|click|fill|fetch|captures")),
+            }
+        }
         "world_clipboard" => {
             let text = args.get("set").and_then(|v| v.as_str()).map(str::to_string);
             let c = Client::resolve(host_arg, timeout, autostart).await?.with_display(display_arg);
@@ -865,6 +1423,145 @@ async fn call_tool(
     }
 }
 
+fn parse_do_steps(args: &Value) -> Result<Vec<Step>> {
+    if let Some(step_str) = args.get("step").and_then(|v| v.as_str()) {
+        return Ok(vec![crate::cli_parse::parse_step_dsl(step_str)?]);
+    }
+    if let Some(arr) = args.get("steps").and_then(|v| v.as_array()) {
+        if arr.is_empty() {
+            return Err(anyhow!("world_do 'steps' array must not be empty"));
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            match item {
+                Value::String(s) => out.push(crate::cli_parse::parse_step_dsl(s)?),
+                Value::Object(_) => {
+                    let parsed = parse_steps_json(&serde_json::to_string(&vec![item])?)?;
+                    out.extend(parsed);
+                }
+                _ => return Err(anyhow!("world_do steps entries must be DSL strings or step objects")),
+            }
+        }
+        return Ok(out);
+    }
+    Err(anyhow!("world_do requires 'step' (DSL string) or 'steps' (array)"))
+}
+
+fn parse_where_filters(args: &Value) -> Vec<(String, char, String)> {
+    let mut out = Vec::new();
+    let Some(arr) = args.get("where_filters").and_then(|v| v.as_array()) else {
+        return out;
+    };
+    for v in arr {
+        let Some(raw) = v.as_str() else { continue };
+        let s = raw.trim();
+        if let Some((k, val)) = s.split_once('~') {
+            out.push((k.trim().to_string(), '~', val.trim().to_string()));
+        } else if let Some((k, val)) = s.split_once('=') {
+            out.push((k.trim().to_string(), '=', val.trim().to_string()));
+        }
+    }
+    out
+}
+
+fn lookup_event_field(ev: &WorldEvent, key: &str) -> Option<String> {
+    match key {
+        "kind" => Some(ev.kind.clone()),
+        "source" => Some(ev.source.clone()),
+        "seq" => Some(ev.seq.to_string()),
+        _ => {
+            let mut cur = &ev.data;
+            for part in key.split('.') {
+                cur = cur.get(part)?;
+            }
+            match cur {
+                Value::String(s) => Some(s.clone()),
+                Value::Null => None,
+                other => Some(other.to_string()),
+            }
+        }
+    }
+}
+
+fn event_matches_where(ev: &WorldEvent, filters: &[(String, char, String)]) -> bool {
+    filters.iter().all(|(k, op, expected)| {
+        let Some(actual) = lookup_event_field(ev, k) else {
+            return false;
+        };
+        match op {
+            '~' => actual.to_ascii_lowercase().contains(&expected.to_ascii_lowercase()),
+            _ => actual.eq_ignore_ascii_case(expected),
+        }
+    })
+}
+
+fn widget_schema_json() -> Value {
+    json!({
+        "ok": true,
+        "schema": {
+            "id": "slug (1..=64 ASCII alphanumeric, '-', '_')",
+            "title": "string (required)",
+            "subtitle": "string (optional)",
+            "icon": "SF Symbol name (optional, e.g. 'bolt.fill')",
+            "accent": "hex or semantic tone (optional)",
+            "size": ["small", "medium", "large"],
+            "size_limits": {
+                "small": { "max_items": 2, "max_actions": 1 },
+                "medium": { "max_items": 4, "max_actions": 2 },
+                "large": { "max_items": 8, "max_actions": 3 }
+            },
+            "items": [
+                { "kind": "stat", "label": "string", "value": "string", "delta": "string?", "tone": "string?" },
+                { "kind": "row", "label": "string", "value": "string?", "badge": "string?", "tone": "string?" },
+                { "kind": "list", "heading": "string?", "items": ["string"] },
+                { "kind": "status", "label": "string", "state": "string", "detail": "string?", "tone": "string?" },
+                { "kind": "progress", "label": "string", "value": "0.0..=1.0", "detail": "string?" },
+                { "kind": "text", "text": "string", "muted": "bool?" }
+            ],
+            "actions": [
+                {
+                    "id": "string",
+                    "label": "string",
+                    "icon": "SF Symbol?",
+                    "style": "primary|secondary|destructive",
+                    "ask": "agent prompt string?",
+                    "open": "URL/app target?",
+                    "sh": "shell command?",
+                    "payload": "any JSON?"
+                }
+            ],
+            "refresh_secs": "integer (optional)",
+            "notify": "optional notification body string"
+        }
+    })
+}
+
+fn event_kinds_json() -> Value {
+    json!({
+        "ok": true,
+        "kinds": [
+            { "kind": "window_focused", "fields": ["id", "app", "title", "bounds"] },
+            { "kind": "title_changed", "fields": ["id", "app", "title"] },
+            { "kind": "app_launched", "fields": ["app", "id", "title"] },
+            { "kind": "app_closed", "fields": ["app"] },
+            { "kind": "clipboard_changed", "fields": ["preview", "size"] },
+            { "kind": "idle_changed", "fields": ["idle", "hid_idle_ms"] },
+            { "kind": "display_created", "fields": ["id", "name", "display_ref", "backend"] },
+            { "kind": "display_destroyed", "fields": ["id"] },
+            { "kind": "display_takeover", "fields": ["id", "control"] },
+            { "kind": "display_handback", "fields": ["id", "control"] },
+            { "kind": "widget_updated", "fields": ["id", "title"] },
+            { "kind": "widget_removed", "fields": ["id"] },
+            { "kind": "widget.action", "fields": ["widget_id", "action_id", "payload"] },
+            { "kind": "notification", "fields": ["id", "title", "body", "widget_id"] },
+            { "kind": "approval_created", "fields": ["id", "action", "app"] },
+            { "kind": "approval_resolved", "fields": ["id", "approved"] },
+            { "kind": "mod_triggered", "fields": ["mod_id", "event"] },
+            { "kind": "browser_action", "fields": ["url", "action"] }
+        ]
+    })
+}
+
 fn run_resp_to_mcp(resp: RunResponse) -> Result<ToolOutput> {
     let is_error = !resp.ok;
     let img_b64 = resp.jpeg_b64.clone();
@@ -882,7 +1579,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mcp_default_surface_is_five_tools_and_with_fs_adds_three() {
+    fn mcp_default_surface_exposes_core_primitives_and_with_fs_adds_three() {
         let base = tool_definitions(false);
         let base_names: Vec<&str> = base
             .as_array()
@@ -892,7 +1589,20 @@ mod tests {
             .collect();
         assert_eq!(
             base_names,
-            vec!["world_see", "world_run", "world_ax", "world_windows", "world_clipboard"]
+            vec![
+                "world_see",
+                "world_run",
+                "world_ax",
+                "world_windows",
+                "world_do",
+                "world_open",
+                "world_clipboard",
+                "world_display",
+                "world_widget",
+                "world_notify",
+                "world_event",
+                "world_web",
+            ]
         );
 
         let full = tool_definitions(true);
@@ -902,7 +1612,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(full_names.len(), 8);
+        assert_eq!(full_names.len(), base_names.len() + 3);
         assert!(full_names.contains(&"world_sh"));
         assert!(full_names.contains(&"world_write"));
         assert!(full_names.contains(&"world_read"));
@@ -990,6 +1700,55 @@ mod tests {
 
         let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
         let lresp = handle_jsonrpc_request(&list, None, Duration::from_secs(5), false, false).await.unwrap();
-        assert!(lresp["result"]["tools"].as_array().unwrap().len() >= 5);
+        let tools = lresp["result"]["tools"].as_array().unwrap();
+        assert!(tools.len() >= 12);
+        // Verify display parameter is exposed on all display-scoped tools
+        for name in ["world_see", "world_do", "world_open", "world_ax", "world_windows", "world_web", "world_run"] {
+            let t = tools.iter().find(|x| x["name"] == name).unwrap_or_else(|| panic!("missing {name}"));
+            assert!(
+                t["inputSchema"]["properties"].get("display").is_some(),
+                "{name} must accept optional 'display'"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_schema_and_event_kinds_work_offline() {
+        let req = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"world_widget","arguments":{"action":"schema"}}});
+        let resp = handle_jsonrpc_request(&req, None, Duration::from_secs(5), false, false).await.unwrap();
+        assert_eq!(resp["result"]["isError"], json!(false));
+        let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(txt).unwrap();
+        assert_eq!(parsed["ok"], json!(true));
+        assert!(parsed["schema"]["size_limits"]["small"].is_object());
+
+        let ev_req = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"world_event","arguments":{"action":"kinds"}}});
+        let ev_resp = handle_jsonrpc_request(&ev_req, None, Duration::from_secs(5), false, false).await.unwrap();
+        assert_eq!(ev_resp["result"]["isError"], json!(false));
+        let ev_txt = ev_resp["result"]["content"][0]["text"].as_str().unwrap();
+        let ev_parsed: Value = serde_json::from_str(ev_txt).unwrap();
+        assert!(ev_parsed["kinds"].as_array().unwrap().len() >= 10);
+    }
+
+    #[test]
+    fn mcp_parse_do_steps_and_where_filters() {
+        let single = parse_do_steps(&json!({"step": "click 100 200"})).unwrap();
+        assert_eq!(single.len(), 1);
+        let mixed = parse_do_steps(&json!({
+            "steps": ["key cmd+l", {"op": "paste", "text": "hello", "enter": true}]
+        })).unwrap();
+        assert_eq!(mixed.len(), 2);
+
+        let ev = WorldEvent {
+            seq: 7,
+            ts_ms: 1234,
+            kind: "window_focused".into(),
+            source: "watcher".into(),
+            data: json!({"app": "Google Chrome", "title": "GitHub — World"}),
+        };
+        let f1 = parse_where_filters(&json!({"where_filters": ["app~chrome", "title~github"]}));
+        assert!(event_matches_where(&ev, &f1));
+        let f2 = parse_where_filters(&json!({"where_filters": ["app=Safari"]}));
+        assert!(!event_matches_where(&ev, &f2));
     }
 }

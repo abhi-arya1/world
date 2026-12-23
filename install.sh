@@ -667,6 +667,14 @@ else
   step_ok "Installed CLI → ${PRETTY_BIN_DIR}/world"
 fi
 
+# Always symlink ~/.local/bin/world -> $BIN_DIR/world so non-login shells & Node spawn("world") find it
+LOCAL_BIN_DIR="$HOME/.local/bin"
+if [ "$BIN_DIR" != "$LOCAL_BIN_DIR" ]; then
+  if mkdir -p "$LOCAL_BIN_DIR" 2>/dev/null; then
+    ln -sf "$BIN_DIR/world" "$LOCAL_BIN_DIR/world" 2>/dev/null && step_ok "Linked $(pretty_path "$LOCAL_BIN_DIR/world") → ${PRETTY_BIN_DIR}/world" || true
+  fi
+fi
+
 if [ "$OS_SLUG" = "darwin" ] && [ "$INSTALL_APP" -eq 1 ]; then
   install_macos_app "$RESOLVED_TAG" || true
 elif [ "$OS_SLUG" = "linux" ] && [ "$INSTALL_APP" -eq 1 ]; then

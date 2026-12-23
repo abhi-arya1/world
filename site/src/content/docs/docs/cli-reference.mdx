@@ -1,9 +1,9 @@
 ---
 title: CLI Reference
-description: Complete list of World CLI commands and global flags.
+description: Core World CLI commands, global flags, and back-compat aliases.
 ---
 
-Full CLI parser and command definitions live in [`src/main.rs`](https://github.com/abhi-arya1/world/blob/main/src/main.rs) and [`src/cli_v05.rs`](https://github.com/abhi-arya1/world/blob/main/src/cli_v05.rs).
+World organizes computer control into ~14 orthogonal commands. Every interaction command accepts `-D <display_id>` to target an isolated virtual display and `--json` for machine-readable output.
 
 ## Global flags
 
@@ -13,40 +13,81 @@ Full CLI parser and command definitions live in [`src/main.rs`](https://github.c
 | `-S, --server <host>` | Target a remote Tailscale host (or set `WORLD_SERVER`) |
 | `--json` | Emit machine-readable JSON output |
 
-## Displays
+## Observe & act
 
 | Command | What it does |
 | --- | --- |
-| `world displays list` | List active isolated displays |
-| `world displays create --name <name>` | Create a new isolated display |
-| `world displays open <id> <url-or-cmd>` | Open a URL or app inside a display |
-| `world displays see <id> --out <path>` | Capture a screenshot of the display |
-| `world displays input <id> <op> ...` | Send click, move, type, key, or scroll |
-| `world displays takeover <id>` | Pause agent input and take control |
-| `world displays handback <id>` | Hand control back to the agent |
-| `world displays destroy <id>` | Close and remove a display |
+| `world [-D <id>] see [--ax] [--windows] [-o shot.jpg]` | Capture the screen, accessibility tree, and window list |
+| `world [-D <id>] do "<step>" [--then ax\|diff\|see\|none]` | Run one or more batched steps (`-s`) with semantic targets (`@e12`, `ax-...`, `cdp:N`, CSS selectors) |
+| `world [-D <id>] open <target> [--wait <str>]` | Open a URL, app, or file (and optionally wait for load/text) |
 
-## Desktop & Browser
+## Shell & files
 
 | Command | What it does |
 | --- | --- |
-| `world status` | Check server, screen size, and permissions |
-| `world see [--out path]` | Capture the screen with the agent pointer |
-| `world ax [--query text]` | Inspect native accessibility tree elements |
-| `world windows` | List open windows and bounds |
-| `world click <x> <y>` | Click at screen coordinates |
-| `world type <text>` | Type text |
-| `world key <combo>` | Press a key or shortcut |
-| `world run` | Execute a batched JSON or `-s` action plan |
+| `world sh "<cmd>"` | Run a shell command on the local or remote machine |
+| `world fs read <path>` | Read a file cleanly without shell-quoting issues |
+| `world fs write <path> <text>` | Write text to a file |
+| `world fs push <local> <remote>` | Copy a local file to a remote host |
+| `world fs pull <remote> <local>` | Copy a remote file to the local machine |
 
-## Mobile, Server, Hosts & Config
+## Virtual displays
+
+`world display` handles virtual display lifecycle only. Once created, pass `-D <id>` to `see`, `do`, `open`, and `web`.
 
 | Command | What it does |
 | --- | --- |
+| `world display ls` | List active isolated displays (including `control: agent\|human` and CDP port) |
+| `world display new [--name <name>]` | Create a new isolated display with a managed window manager and Chrome CDP |
+| `world display rm <id>` | Close and remove a display |
+| `world display takeover <id>` | Pause agent input (returns HTTP 423 to agents) and hand control to the human |
+| `world display handback <id>` | Return control of the display to the agent |
+
+## Browser DOM & authenticated fetch
+
+| Command | What it does |
+| --- | --- |
+| `world [-D <id>] web dom` | Inspect compact interactive DOM/ARIA elements in Chrome |
+| `world [-D <id>] web eval "<js>"` | Evaluate JavaScript in the active tab |
+| `world [-D <id>] web click <selector>` | Click an element by CSS selector or handle |
+| `world [-D <id>] web fill <selector> <text>` | Fill a form field by CSS selector or handle |
+| `world web fetch <url>` | Make an authenticated request through your live Chrome session |
+| `world web captures` | List captured API requests from the browser extension |
+
+## Events, notifications & approvals
+
+| Command | What it does |
+| --- | --- |
+| `world event kinds` | Print all 28 event kinds and payload schemas |
+| `world event tail [--where key=val]` | Stream recent OS, browser, display, and widget events |
+| `world event wait -k <kind> [--where key=val] [--timeout 15s]` | Block until a matching event fires (no sleep loops) |
+| `world event watch [--where key=val]` | Stream live events as they happen |
+| `world notify --title "..." --body "..." [--dedupe-key <k>]` | Send desktop + iOS APNs push notification with a delivery report |
+| `world approve "<title>" [--detail "..."]` | Pause for explicit human approval before a sensitive action |
+
+## Mobile widgets, hosts, mods & server
+
+| Command | What it does |
+| --- | --- |
+| `world widget schema\|ls\|set\|get\|rm` | Print widget JSON Schema, manage iOS Home Screen widgets, or preview in terminal (`--preview`) |
+| `world host ls\|use\|add` | List, switch, or save remote Tailscale machines |
+| `world mod ls\|init\|enable\|disable` | Manage reversible local browser, event, and HUD mods |
+| `world server status\|start\|stop\|run` | Inspect or control the local World daemon |
 | `world pair` | Print a `world://pair` link and QR code for World iOS |
-| `world widgets list | set | delete` | Manage iOS Home Screen widget specs |
-| `world notify <title> <body>` | Send a non-critical notification to paired iOS apps |
-| `world server run [--tailscale]` | Start the local daemon |
-| `world hosts list | add` | Manage saved remote machines |
-| `world config show | open | theme` | Inspect or edit `~/.world/config.js` |
+| `world skill show\|setup\|status\|remove` | Install or check the bundled agent `SKILL.md` |
+| `world config show\|open\|theme` | Inspect or edit `~/.world/config.js` |
 | `world update` | Update World to the latest release |
+
+## Back-compat aliases
+
+Legacy plural and verb-first commands remain available as hidden aliases so existing scripts keep working:
+
+- `world displays list|create|destroy|open|see|input` → `world display ls|new|rm` and `world -D <id> open|see|do`
+- `world widgets list|set|delete|schema` → `world widget ls|set|rm|schema`
+- `world events ...` → `world event ...`
+- `world hosts ...` → `world host ...`
+- `world mods ...` → `world mod ...`
+- `world run`, `world click`, `world type`, `world key` → `world do`
+- `world ax`, `world windows` → `world see --ax`, `world see --windows`
+- `world read`, `world write`, `world push`, `world pull` → `world fs read|write|push|pull`
+- `world browser-fetch` → `world web fetch`

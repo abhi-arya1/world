@@ -6,14 +6,21 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 function resolveWorldBin(): string {
-  if (process.env.WORLD_BIN) return process.env.WORLD_BIN;
+  if (process.env.WORLD_BIN && existsSync(process.env.WORLD_BIN)) return process.env.WORLD_BIN;
   for (const candidate of [
     join(homedir(), ".world", "bin", "world"),
     join(homedir(), ".local", "bin", "world"),
+    "/opt/homebrew/bin/world",
+    "/usr/local/bin/world",
   ]) {
     if (existsSync(candidate)) return candidate;
   }
-  return "world";
+  const pathDirs = (process.env.PATH || "").split(":").filter(Boolean);
+  for (const dir of pathDirs) {
+    const candidate = join(dir, "world");
+    if (existsSync(candidate)) return candidate;
+  }
+  return process.env.WORLD_BIN || "world";
 }
 
 const WORLD_BIN = resolveWorldBin();
@@ -453,10 +460,11 @@ function resolveShotPath(saveAs?: string, format?: "jpeg" | "png"): { path: stri
 
 async function execWorld(
   args: string[],
-  opts: { host?: string; timeoutSec?: number; stdin?: string; allowNonZeroJson?: boolean } = {},
+  opts: { host?: string; display?: string; timeoutSec?: number; stdin?: string; allowNonZeroJson?: boolean } = {},
 ): Promise<any> {
   const fullArgs: string[] = ["--json"];
   if (opts.host) fullArgs.push("-S", opts.host);
+  if (opts.display) fullArgs.push("-D", opts.display);
   if (opts.timeoutSec) fullArgs.push("--timeout", String(Math.ceil(opts.timeoutSec)));
   fullArgs.push(...args);
 
@@ -543,30 +551,26 @@ function resolveHostArg(params: { host?: string }): string | undefined {
   return params.host;
 }
 
-const WORLD_INSTRUCTIONS = `Control & customize local or Tailscale-connected macOS/Linux machines natively via one unified surface (v0.3.1).
+const WORLD_INSTRUCTIONS = `Control & customize local or Tailscale-connected macOS/Linux machines natively via World's ~12-primitive surface (v0.4.2).
 
-ALL 16 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
-- status({ host? }) — screen [W,H], active window, open_apps, pointer, accessibility, exec_enabled (~50ms).
-- sh({ command, cwd?, timeout_ms?, check?, host? }) — shell command (inherits DISPLAY & AT-SPI2 a11y env). Returns { ok, exit_code, stdout, stderr, timed_out } WITHOUT throwing by default (set check:true to throw on nonzero).
-- write({ path, content, mode?, host? }) / read({ path, host? }) — direct UTF-8 file I/O (zero escaping).
-- push({ local, remote, host? }) / pull({ remote, local?, host? }) — binary file transfer up to 20 MiB.
-- clipboard({ set?, host? }) — read (omit set) or write (set: "text") the system clipboard (instant GUI read-back after Ctrl/Cmd+C!).
-- windows({ host? }) — list all visible windows with IDs, app, title, bounds.
-- see({ max_width?, quality?, format?: "jpeg"|"png", save_as?, region?, cursor?, windows?, host? }) — screenshot (default 1024px) + scale_x/scale_y + active + pointer + res.image (pass cursor:true to draw a crosshair at the pointer; save_as writes on the local caller machine; use world.push for remote hosts).
-- open({ target, wait?: string|boolean, app?, timeout_ms?, see?, cursor?, save_as?, format?, max_width?, host? }) — open URL/file/app (URL wait:true waits smartly for browser; fast-fails if launcher errors).
-- focus({ target|id, see?, cursor?, max_width?, host? }) — raise & verify frontmost window.
-- ax({ query?, press?, window?, at?: [x,y], coord_space?: "image"|"screen", limit?, text?, host? }) — macOS AX, Linux AT-SPI2, & Chromium CDP DOM/ARIA controls (with unique CSS 'selector' hints), text: true for instant page innerText, hit-test via at:[x,y], or press by ID ('ax-...' or 'cdp:N').
-- run({ steps, coord_space?: "image"|"screen", coord_width?, coord_height?, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, cursor?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (pass coord_space:"image" to use coordinates directly from the last screenshot; click/double_click/right_click; on CDP Chromium: web_fill, web_click, web_wait using unique CSS selectors from world.ax()).
-- events({ action: "watch"|"emit", kinds?, since?, max?, once?, timeout_sec?, kind?, data?, source?, host? }) — watch live OS/app/window/clipboard/idle/mod events or emit a custom event onto the World event bus.
-- mod({ action: "list"|"init"|"enable"|"disable"|"remove"|"export_extension"|"bridge_token", id?, surface?, name?, matches?, events?, app?, out_dir?, port?, host? }) — manage reversible personal OS/browser mods in ~/.world/mods/, export the MV3 Chrome/Arc extension to ~/.world/browser-extension/, or fetch the loopback bridge token.
-- Unified ~/.world/ root: config.js (World.app keybinds, theme, custom ⌘K commands via require("@world/config")), settings.json, apps/ (Spaces), state/, mods/, captures/. Use \`world config path|show|init|theme|open\` via sh() or edit ~/.world/config.js directly.
+CORE PRIMITIVES (call as tools.world.<name>(args) or tools.world__<name>(args); inspect signatures via api("world__<name>")):
+- display({ action: "ls"|"new"|"rm"|"takeover"|"handback", id?, name?, width?, height?, host? }) — isolate GUI work in a virtual display; pass display: "<id>" to see/do/open/ax/windows/web/run so you never hijack the user's cursor.
+- see({ display?, max_width?, quality?, format?, region?, cursor?, windows?, ax?, host? }) — screenshot + scale_x/scale_y + active window + inline AX/CDP controls (res.image).
+- do({ display?, step?, steps?, then?: "ax"|"see"|"none", coord_space?, expect_window?, host? }) — single action verb (DSL string or batched steps) with explicit post-action feedback (default then:"ax").
+- open({ target, display?, wait?, app?, timeout_ms?, see?, host? }) — open URL/app/file (smart URL wait when wait:true).
+- web({ action: "dom"|"eval"|"click"|"fill"|"fetch"|"captures", display?, selector?, value?, expr?, url?, host? }) — live browser DOM/CDP inspection/interaction + authenticated session fetch & passive API captures.
+- event({ action: "kinds"|"tail"|"wait"|"emit", kind?, where_filters?, limit?, timeout_ms?, data?, host? }) — reactive OS/app/display/widget events with structured where filters.
+- widget({ action: "ls"|"set"|"get"|"rm"|"schema", id?, spec?, host? }) — declarative glanceable cards for iOS WidgetKit & mobile app (call action:"schema" for JSON schema & size limits).
+- notify({ title, body, widget?, silent?, dedupe_key?, host? }) — desktop + mobile APNs push notification with full delivery report.
+- sh({ command, cwd?, timeout_ms?, check?, host? }) & write/read/push/pull — deterministic shell and file I/O.
+- status / windows / ax / focus / run / clipboard / approve / mod — direct lower-level & legacy primitives also available.
 
 OPERATING RULES (SPEED & RELIABILITY):
-1. Start with ONE tools.world.status() call to get screen [W,H], active window, open_apps, accessibility.
-2. Files, scripts, builds, data → tools.world.write + tools.world.sh (or tools.write for local scripts — avoid embedding huge Python/HTML scripts with '$' inside JS template literals to prevent syntax errors; prefer tools.write or String.raw/array join).
-3. Run independent web/shell/file checks in parallel (Promise.all). Do NOT add redundant bash sleep calls after world.run({ see: true }) — World waits for pixel change + settle automatically.
-4. Prefer world.ax() or { op: "click", text: "..." } over blind pixel guessing when accessibility controls exist; when clicking visually off a screenshot, pass coord_space: "image" to world.run() / world.ax() so World auto-maps image pixels (including cropped region offsets) to logical desktop coords with zero math.
-5. Batch multi-step GUI sequences in ONE tools.world.run({ expect_window, see: true, steps: [...] }) call. Pass res.image to image(res.image) only when you actually need to look at it (older screenshots are auto-pruned in batches to keep context fast).`;
+1. Shell & files first: use sh/read/write/web(fetch) before automating a GUI.
+2. Isolate GUI work: create a virtual display with world.display({ action: "new" }) and pass display: "<id>" to see/do/open/ax/web/run. Destroy it when finished.
+3. Prefer semantic controls over blind pixels: use world.ax() / world.web({ action: "dom" }) and target by ID, selector, or text; pass coord_space: "image" when clicking visually off a screenshot.
+4. Batch deterministic sequences in ONE world.do({ steps, then: "ax"|"see" }) or world.run({ steps, see: true }) call. Pass res.image to image(res.image) only when you need to inspect pixels.
+5. Hand off auth & destructive steps: use display({ action: "takeover" }) for logins/2FA and approve() before irreversible actions.`;
 
 // Cache-friendly batch image pruning: only prune when total image blocks across the transcript
 // exceed PRUNE_TRIGGER, then drop images older than the newest KEEP_RECENT. Because the watermark
@@ -791,10 +795,11 @@ export default function (pi: ExtensionAPI) {
     description: "List all visible windows with IDs, app names, titles, and logical bounds, plus the active window and cursor.",
     parameters: Type.Object({
       host: Type.Optional(Type.String()),
+      display: Type.Optional(Type.String({ description: "Optional virtual display ID (e.g. disp-xxxxxx)" })),
     }),
     outputSchema: WindowsOutputSchema,
     async execute(_id, params: any) {
-      const data = await execWorld(["windows"], { host: resolveHostArg(params) });
+      const data = await execWorld(["windows"], { host: resolveHostArg(params), display: params.display });
       return okResult(data);
     },
   });
@@ -807,6 +812,7 @@ export default function (pi: ExtensionAPI) {
     description: "Capture a fresh screenshot (JPEG or PNG, optional save_as path) + scale_x/scale_y + active window + cursor. Pass res.image to image(res.image).",
     parameters: Type.Object({
       host: Type.Optional(Type.String()),
+      display: Type.Optional(Type.String({ description: "Optional virtual display ID (e.g. disp-xxxxxx)" })),
       region: Type.Optional(RegionInputSchema),
       max_width: Type.Optional(Type.Integer({ minimum: 0, maximum: 3840, description: "Default 1024 (0 = native logical resolution)" })),
       quality: Type.Optional(Type.Integer({ minimum: 30, maximum: 95, description: "JPEG quality (default 78)" })),
@@ -830,7 +836,7 @@ export default function (pi: ExtensionAPI) {
       if (params.ax === true) args.push("--ax=full");
       else if (params.ax === "diff") args.push("--ax=diff");
       if (params.ax_limit !== undefined) args.push("--ax-limit", String(params.ax_limit));
-      const data = await execWorld(args, { host: resolveHostArg(params) });
+      const data = await execWorld(args, { host: resolveHostArg(params), display: params.display });
       return okResult(data, true);
     },
   });
@@ -844,6 +850,7 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       target: Type.String({ description: "URL (https://...), file path, or app name (e.g. 'Google Chrome', 'Keynote')" }),
       host: Type.Optional(Type.String()),
+      display: Type.Optional(Type.String({ description: "Optional virtual display ID (e.g. disp-xxxxxx)" })),
       wait: Type.Optional(Type.Union([Type.String(), Type.Boolean()], { description: "Window title/app substring to wait for, or true (smart browser wait for URLs)" })),
       app: Type.Optional(Type.String({ description: "Restrict wait match to this app name (e.g. 'Google Chrome')" })),
       timeout_ms: Type.Optional(Type.Integer({ description: "Wait timeout ms (default 12000)" })),
@@ -878,7 +885,7 @@ export default function (pi: ExtensionAPI) {
         args.push("--see", "-o", shot);
         if (params.cursor) args.push("--cursor");
       }
-      const data = await execWorld(args, { host: resolveHostArg(params) });
+      const data = await execWorld(args, { host: resolveHostArg(params), display: params.display });
       return okResult(data, Boolean(params.see));
     },
   });
@@ -923,6 +930,7 @@ export default function (pi: ExtensionAPI) {
     description: "Inspect accessibility controls (macOS AX, Linux AT-SPI2, and Chromium CDP DOM/ARIA with CSS selector hints), extract page text (text: true), hit-test via at: [x, y], or press by ID (ax-... or cdp:N).",
     parameters: Type.Object({
       host: Type.Optional(Type.String()),
+      display: Type.Optional(Type.String({ description: "Optional virtual display ID (e.g. disp-xxxxxx)" })),
       query: Type.Optional(Type.String({ description: "Filter controls by label/role substring" })),
       press: Type.Optional(Type.String({ description: "Exact control ID (ax-... or cdp:N) to press natively" })),
       window: Type.Optional(Type.Integer({ description: "Optional window ID (inspect/press without stealing focus)" })),
@@ -943,7 +951,7 @@ export default function (pi: ExtensionAPI) {
       if (params.coord_space) args.push("--coord-space", String(params.coord_space));
       if (params.limit !== undefined) args.push("--limit", String(params.limit));
       if (params.text) args.push("--text");
-      const data = await execWorld(args, { host: resolveHostArg(params) });
+      const data = await execWorld(args, { host: resolveHostArg(params), display: params.display });
       return okResult(data);
     },
   });
@@ -957,6 +965,7 @@ export default function (pi: ExtensionAPI) {
     parameters: Type.Object({
       steps: Type.Array(StepSchema, { minItems: 1, description: "Typed GUI steps — each has an 'op' discriminator" }),
       host: Type.Optional(Type.String()),
+      display: Type.Optional(Type.String({ description: "Optional virtual display ID (e.g. disp-xxxxxx)" })),
       coord_space: Type.Optional(Type.Union([Type.Literal("screen"), Type.Literal("image")], { description: "Coordinate space for x/y steps: 'screen' (default logical) or 'image' (auto-scaled from last see image, incl. cropped region offset)" })),
       coord_width: Type.Optional(Type.Integer({ minimum: 1, description: "Optional explicit source image width (implies coord_space: 'image')" })),
       coord_height: Type.Optional(Type.Integer({ minimum: 1, description: "Optional explicit source image height (implies coord_space: 'image')" })),
@@ -1010,6 +1019,7 @@ export default function (pi: ExtensionAPI) {
       const timeoutSec = Math.min(180, Math.max(45, Math.ceil(estMs / 1000)));
       const data = await execWorld(args, {
         host: resolveHostArg(params),
+        display: params.display,
         timeoutSec,
         stdin: JSON.stringify(payload),
         allowNonZeroJson: true,
@@ -1289,6 +1299,353 @@ export default function (pi: ExtensionAPI) {
       const timeoutSec = params.timeout_secs ?? 300;
       args.push("--timeout-secs", String(timeoutSec));
       return okResult(await execWorld(args, { host, timeoutSec: params.no_wait ? 30 : timeoutSec + 10 }));
+    },
+  });
+
+  pi.registerTool({
+    name: "world__display",
+    label: "world.display",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Manage isolated virtual displays (ls, new, rm, takeover, handback). Pass the returned id as display:'<id>' to see/do/open/ax/windows/web/run.",
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("ls"),
+        Type.Literal("new"),
+        Type.Literal("rm"),
+        Type.Literal("takeover"),
+        Type.Literal("handback"),
+      ]),
+      host: Type.Optional(Type.String({ description: "Optional remote host alias" })),
+      id: Type.Optional(Type.String({ description: "Display ID (required for rm/takeover/handback)" })),
+      name: Type.Optional(Type.String({ description: "Optional label for action:'new'" })),
+      width: Type.Optional(Type.Integer({ minimum: 320, maximum: 3840, description: "Width px for action:'new' (default 1280)" })),
+      height: Type.Optional(Type.Integer({ minimum: 240, maximum: 2160, description: "Height px for action:'new' (default 800)" })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      switch (params.action) {
+        case "ls":
+          return okResult(await execWorld(["displays", "list"], { host }));
+        case "new": {
+          const args = ["displays", "create"];
+          if (params.name) args.push("--name", String(params.name));
+          if (params.width !== undefined) args.push("--width", String(params.width));
+          if (params.height !== undefined) args.push("--height", String(params.height));
+          return okResult(await execWorld(args, { host }));
+        }
+        case "rm": {
+          if (!params.id) throw new Error("world.display action:'rm' requires 'id'");
+          return okResult(await execWorld(["displays", "destroy", String(params.id)], { host }));
+        }
+        case "takeover":
+        case "handback": {
+          if (!params.id) throw new Error(`world.display action:'${params.action}' requires 'id'`);
+          return okResult(await execWorld(["displays", params.action, String(params.id)], { host }));
+        }
+        default:
+          throw new Error(`Unknown world.display action: ${String(params.action)}`);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "world__widget",
+    label: "world.widget",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Manage declarative glanceable widgets for iOS WidgetKit & mobile app (ls, set, get, rm, schema).",
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("ls"),
+        Type.Literal("set"),
+        Type.Literal("get"),
+        Type.Literal("rm"),
+        Type.Literal("schema"),
+      ]),
+      host: Type.Optional(Type.String({ description: "Optional remote host alias" })),
+      id: Type.Optional(Type.String({ description: "Widget slug ID (required for set/get/rm)" })),
+      spec: Type.Optional(Type.Any({ description: "Widget JSON spec object (required for action:'set')" })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      switch (params.action) {
+        case "ls":
+          return okResult(await execWorld(["widgets", "list"], { host }));
+        case "get":
+          if (!params.id) throw new Error("world.widget action:'get' requires 'id'");
+          return okResult(await execWorld(["widgets", "get", String(params.id)], { host }));
+        case "set": {
+          if (!params.id) throw new Error("world.widget action:'set' requires 'id'");
+          if (params.spec === undefined) throw new Error("world.widget action:'set' requires 'spec'");
+          const raw = typeof params.spec === "string" ? params.spec : JSON.stringify(params.spec);
+          return okResult(await execWorld(["widgets", "set", String(params.id), "--json", raw], { host }));
+        }
+        case "rm":
+          if (!params.id) throw new Error("world.widget action:'rm' requires 'id'");
+          return okResult(await execWorld(["widgets", "remove", String(params.id)], { host }));
+        case "schema":
+          return okResult(await execWorld(["widgets", "schema"], { host }));
+        default:
+          throw new Error(`Unknown world.widget action: ${String(params.action)}`);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "world__notify",
+    label: "world.notify",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Send a desktop + mobile APNs push notification and return the full delivery report.",
+    parameters: Type.Object({
+      title: Type.String({ description: "Notification title" }),
+      body: Type.String({ description: "Notification body" }),
+      host: Type.Optional(Type.String({ description: "Optional remote host alias" })),
+      widget: Type.Optional(Type.String({ description: "Optional associated widget ID" })),
+      silent: Type.Optional(Type.Boolean({ description: "Deliver silently without banner/sound" })),
+      dedupe_key: Type.Optional(Type.String({ description: "Optional deduplication key" })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      const args = ["notify", "--title", String(params.title), "--body", String(params.body)];
+      if (params.widget) args.push("--widget", String(params.widget));
+      if (params.silent) args.push("--silent");
+      if (params.dedupe_key) args.push("--dedupe-key", String(params.dedupe_key));
+      return okResult(await execWorld(args, { host }));
+    },
+  });
+
+  pi.registerTool({
+    name: "world__do",
+    label: "world.do",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Execute a single step DSL string (e.g. 'click 420 260', 'press Save') or batched steps array with explicit post-action feedback via then: 'ax' (default), 'see' (inline screenshot), or 'none'.",
+    parameters: Type.Object({
+      step: Type.Optional(Type.String({ description: "Single step DSL string (e.g. 'click 420 260', 'paste_enter hi')" })),
+      steps: Type.Optional(Type.Array(Type.Union([Type.String(), StepSchema]), { minItems: 1, description: "Array of step DSL strings or typed step objects" })),
+      then: Type.Optional(Type.Union([Type.Literal("ax"), Type.Literal("see"), Type.Literal("none")], { description: "Post-action return mode (default 'ax')" })),
+      display: Type.Optional(Type.String({ description: "Optional virtual display ID (e.g. disp-xxxxxx)" })),
+      host: Type.Optional(Type.String()),
+      coord_space: Type.Optional(Type.Union([Type.Literal("screen"), Type.Literal("image")])),
+      settle_ms: Type.Optional(Type.Integer()),
+      expect_window: Type.Optional(Type.String()),
+      expect_app: Type.Optional(Type.String()),
+      continue_on_error: Type.Optional(Type.Boolean()),
+    }),
+    outputSchema: RunOutputSchema,
+    async execute(_id, params: any) {
+      const thenMode = params.then ?? "ax";
+      const wantSee = thenMode === "see";
+      const shotInfo = wantSee ? resolveShotPath() : null;
+      const args: string[] = ["run"];
+      const host = resolveHostArg(params);
+      const display = params.display ? String(params.display) : undefined;
+
+      const list: any[] = [];
+      if (typeof params.step === "string" && params.step.trim()) list.push(params.step.trim());
+      if (Array.isArray(params.steps)) list.push(...params.steps);
+      if (list.length === 0) throw new Error("world.do requires 'step' or 'steps'");
+
+      const allStrings = list.every((item) => typeof item === "string");
+      let stdin: string | undefined;
+      if (allStrings) {
+        for (const s of list) args.push("-s", s);
+        if (params.coord_space) args.push("--coord-space", String(params.coord_space));
+        if (params.settle_ms !== undefined) args.push("--settle", String(params.settle_ms));
+        if (params.expect_window) args.push("--expect-window", String(params.expect_window));
+        if (params.expect_app) args.push("--expect-app", String(params.expect_app));
+        if (params.continue_on_error) args.push("--continue-on-error");
+        if (wantSee && shotInfo) args.push("--see", "-o", shotInfo.path);
+        if (thenMode === "ax" || wantSee) args.push("--ax=diff");
+      } else {
+        const stepsObjs = list.map((item) =>
+          typeof item === "string" ? { op: "raw_dsl", raw: item } : item,
+        );
+        // If mixed, pass JSON payload when all objects; otherwise pass -s for strings and JSON string for objects
+        if (stepsObjs.some((s: any) => s.op === "raw_dsl")) {
+          for (const item of list) {
+            args.push("-s", typeof item === "string" ? item : JSON.stringify(item));
+          }
+          if (params.coord_space) args.push("--coord-space", String(params.coord_space));
+          if (params.settle_ms !== undefined) args.push("--settle", String(params.settle_ms));
+          if (params.expect_window) args.push("--expect-window", String(params.expect_window));
+          if (params.expect_app) args.push("--expect-app", String(params.expect_app));
+          if (params.continue_on_error) args.push("--continue-on-error");
+          if (wantSee && shotInfo) args.push("--see", "-o", shotInfo.path);
+          if (thenMode === "ax" || wantSee) args.push("--ax=diff");
+        } else {
+          args.push("-");
+          if (shotInfo) args.push("-o", shotInfo.path);
+          stdin = JSON.stringify({
+            steps: list,
+            settle_ms: params.settle_ms ?? 450,
+            see: wantSee,
+            max_width: 1024,
+            quality: 78,
+            format: "jpeg",
+            cursor: true,
+            coord_space: params.coord_space ?? "image",
+            expect_window: params.expect_window,
+            expect_app: params.expect_app,
+            continue_on_error: Boolean(params.continue_on_error),
+            ax: thenMode === "none" ? false : "diff",
+          });
+        }
+      }
+      const data = await execWorld(args, { host, display, stdin, allowNonZeroJson: true });
+      if (!data.ok && !params.continue_on_error) {
+        const err = new Error(`world.do failed: ${data.error || "step failed"}`) as Error & { details?: unknown };
+        err.details = data;
+        throw err;
+      }
+      return okResult(data, wantSee);
+    },
+  });
+
+  pi.registerTool({
+    name: "world__event",
+    label: "world.event",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Inspect or react to World events (kinds, tail, wait, emit) with optional structured where_filters.",
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("kinds"),
+        Type.Literal("tail"),
+        Type.Literal("wait"),
+        Type.Literal("emit"),
+      ]),
+      host: Type.Optional(Type.String()),
+      kind: Type.Optional(Type.String({ description: "Event kind filter (tail/wait) or kind to emit" })),
+      where_filters: Type.Optional(Type.Array(Type.String(), { description: "Structured filters like ['app=Chrome', 'title~GitHub']" })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 256, description: "Max events for tail (default 20)" })),
+      timeout_ms: Type.Optional(Type.Integer({ minimum: 100, maximum: 60000, description: "Timeout ms for wait (default 15000)" })),
+      data: Type.Optional(Type.Any({ description: "JSON payload for emit" })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      switch (params.action) {
+        case "kinds":
+          return okResult(await execWorld(["event", "kinds"], { host }));
+        case "emit": {
+          if (!params.kind) throw new Error("world.event action:'emit' requires 'kind'");
+          const args = ["events", "emit", String(params.kind), "--source", "pi"];
+          if (params.data !== undefined) {
+            args.push("--data", typeof params.data === "string" ? params.data : JSON.stringify(params.data));
+          }
+          return okResult(await execWorld(args, { host }));
+        }
+        case "tail": {
+          const args = ["event", "tail", "--limit", String(params.limit ?? 20)];
+          if (params.kind) args.push("-k", String(params.kind));
+          if (Array.isArray(params.where_filters)) {
+            for (const f of params.where_filters) args.push("--where", String(f));
+          }
+          return okResult(await execWorld(args, { host }));
+        }
+        case "wait": {
+          const tms = params.timeout_ms ?? 15000;
+          const args = ["event", "wait", "--timeout", `${tms}ms`];
+          if (params.kind) args.push("-k", String(params.kind));
+          if (Array.isArray(params.where_filters)) {
+            for (const f of params.where_filters) args.push("--where", String(f));
+          }
+          return okResult(await execWorld(args, { host, timeoutSec: Math.ceil(tms / 1000) + 10 }));
+        }
+        default:
+          throw new Error(`Unknown world.event action: ${String(params.action)}`);
+      }
+    },
+  });
+
+  pi.registerTool({
+    name: "world__web",
+    label: "world.web",
+    namespace: ns,
+    exposure: "codemode",
+    description:
+      "Browser DOM/CDP & authenticated web API primitive (dom, eval, click, fill, fetch, captures). Pass display:'<id>' for a virtual display's browser.",
+    parameters: Type.Object({
+      action: Type.Union([
+        Type.Literal("dom"),
+        Type.Literal("eval"),
+        Type.Literal("click"),
+        Type.Literal("fill"),
+        Type.Literal("fetch"),
+        Type.Literal("captures"),
+      ]),
+      display: Type.Optional(Type.String({ description: "Optional virtual display ID (e.g. disp-xxxxxx)" })),
+      host: Type.Optional(Type.String()),
+      selector: Type.Optional(Type.String({ description: "CSS selector (click/fill) or filter query (dom)" })),
+      value: Type.Optional(Type.String({ description: "Input text for action:'fill'" })),
+      expr: Type.Optional(Type.String({ description: "JavaScript expression for action:'eval'" })),
+      url: Type.Optional(Type.String({ description: "Target URL (fetch) or host filter (captures)" })),
+      method: Type.Optional(Type.String({ description: "HTTP method for action:'fetch' (default GET)" })),
+      body: Type.Optional(Type.String({ description: "Request body for action:'fetch'" })),
+      headers: Type.Optional(Type.Record(Type.String(), Type.String(), { description: "Headers for action:'fetch'" })),
+      enter: Type.Optional(Type.Boolean({ description: "Press Enter after fill" })),
+      limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 500 })),
+    }),
+    outputSchema: GenericJsonOutputSchema,
+    async execute(_id, params: any) {
+      const host = resolveHostArg(params);
+      const display = params.display ? String(params.display) : undefined;
+      switch (params.action) {
+        case "dom": {
+          const args = ["ax", "--text"];
+          if (params.selector) args.push("-q", String(params.selector));
+          if (params.limit !== undefined) args.push("--limit", String(params.limit));
+          return okResult(await execWorld(args, { host, display }));
+        }
+        case "eval": {
+          if (!params.expr) throw new Error("world.web action:'eval' requires 'expr'");
+          return okResult(await execWorld(["web", "eval", String(params.expr)], { host, display }));
+        }
+        case "click": {
+          if (!params.selector) throw new Error("world.web action:'click' requires 'selector'");
+          const payload = { steps: [{ op: "web_click", selector: String(params.selector) }], see: false, ax: "diff" };
+          return okResult(await execWorld(["run", "-"], { host, display, stdin: JSON.stringify(payload) }));
+        }
+        case "fill": {
+          if (!params.selector) throw new Error("world.web action:'fill' requires 'selector'");
+          if (params.value === undefined) throw new Error("world.web action:'fill' requires 'value'");
+          const payload = {
+            steps: [{ op: "web_fill", selector: String(params.selector), text: String(params.value), enter: Boolean(params.enter) }],
+            see: false,
+            ax: "diff",
+          };
+          return okResult(await execWorld(["run", "-"], { host, display, stdin: JSON.stringify(payload) }));
+        }
+        case "fetch": {
+          if (!params.url) throw new Error("world.web action:'fetch' requires 'url'");
+          const args = ["browser-fetch", String(params.url)];
+          if (params.method) args.push("-X", String(params.method));
+          if (params.body !== undefined) args.push("-d", String(params.body));
+          if (params.headers && typeof params.headers === "object") {
+            for (const [k, v] of Object.entries(params.headers)) args.push("-H", `${k}: ${v}`);
+          }
+          return okResult(await execWorld(args, { host, display }));
+        }
+        case "captures": {
+          const args = ["captures"];
+          if (params.url) args.push("--host", String(params.url));
+          if (params.limit !== undefined) args.push("--limit", String(params.limit));
+          return okResult(await execWorld(args, { host }));
+        }
+        default:
+          throw new Error(`Unknown world.web action: ${String(params.action)}`);
+      }
     },
   });
 

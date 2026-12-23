@@ -4,6 +4,7 @@
 //! tailscaled LocalAPI / Tailscale Serve / userspace `world-<device>` node), and models drive
 //! any macOS or Linux desktop with clean subcommands and single-round-trip batches.
 mod apps;
+mod cli;
 mod cli_parse;
 mod cli_v05;
 mod client;
@@ -44,14 +45,14 @@ use types::*;
     styles = ui::clap_styles(),
     about = "The native computer-use, mod, and tailnet daemon for macOS & Linux.",
     after_help = r#"Examples:
-  world server tailscale on               Join your tailnet as world-<device> (HTTPS + direct)
-  world hosts discover                    List your Tailscale devices & live World servers
-  world hosts add mbp world-mbp --default Save a remote device as default target
-  world -S mbp status                     Inspect device screen, permissions, and tailnet URL
-  world -S mbp see --ax                   Capture screenshot + interactive accessibility tree
-  world -S mbp mod list                   Inspect browser, event, and HUD mods on a device
-  world -S mbp run --see --coord-space image -s "click 300 180" -s "paste_enter hello" -s "settle"
-  world mcp                               Start stdio MCP server for agents"#
+  world display new --name qa             Create an isolated virtual display (Xvfb + WM + Chrome CDP)
+  world -D disp-a1b2 open https://play2048.co
+  world -D disp-a1b2 see --ax             Screenshot + interactive AX/DOM handles (@e1, @e2, ...)
+  world -D disp-a1b2 do "click @e4" "wait text 'Score' 5s" --then ax
+  world -D disp-a1b2 web dom --text       Inspect live browser DOM & page text via CDP
+  world event wait -k clipboard_changed --where 'text~code' --timeout 30s
+  world widget schema                     Print full JSON Schema + small/medium/large size limits
+  world notify "Done" "Build green"       Send desktop + mobile push with closed-loop delivery report"#
 )]
 struct Cli {
     /// Target host label, Tailscale MagicDNS name, 100.x IP, or unix:// socket (-S / -H / --host / --server)
@@ -86,7 +87,7 @@ struct Cli {
     no_autostart: bool,
 
     #[command(subcommand)]
-    cmd: Command,
+    cmd: Box<Command>,
 }
 
 #[derive(Subcommand)]
@@ -122,7 +123,44 @@ enum Command {
         ax_limit: Option<usize>,
     },
 
+    /// Execute one or more GUI/browser steps ("click @e12", "fill @e3 'hi'", "wait text 'Done' 5s")
+    Do {
+        /// One or more step DSL strings (or JSON step objects)
+        steps: Vec<String>,
+        /// What to return after steps finish: ax | diff | see | none
+        #[arg(long, default_value = "none")]
+        then: String,
+        /// Coordinate space for raw x y clicks: screen (default) or image
+        #[arg(long, default_value = "screen")]
+        coord_space: String,
+        /// Parse and print steps as JSON without executing them
+        #[arg(long)]
+        dry_run: bool,
+        /// Max image width when --then includes a screenshot
+        #[arg(long, default_value_t = 1024)]
+        max_width: u32,
+        /// Max AX controls when --then ax|diff
+        #[arg(long)]
+        ax_limit: Option<usize>,
+        /// Optional output path for screenshot
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Unified file operations (read, write, push, pull)
+    Fs {
+        #[command(subcommand)]
+        cmd: Box<cli::fs_cmd::FsCmd>,
+    },
+
+    /// Browser DOM/CDP & authenticated extension commands (dom, eval, click, fill, fetch, captures)
+    Web {
+        #[command(subcommand)]
+        cmd: Box<cli::web_cmd::WebCmd>,
+    },
+
     /// List visible windows and the active window
+    #[command(hide = true)]
     Windows,
 
     /// Run a shell command on the target machine (fast, deterministic; use for files, scripts, git, apps)
@@ -139,6 +177,7 @@ enum Command {
     },
 
     /// Copy a local file to the target machine
+    #[command(hide = true)]
     Push {
         /// Local source file path
         local: PathBuf,
@@ -147,6 +186,7 @@ enum Command {
     },
 
     /// Copy a file from the target machine to this machine
+    #[command(hide = true)]
     Pull {
         /// Source path on the target machine (supports ~/...)
         remote: String,
@@ -155,6 +195,7 @@ enum Command {
     },
 
     /// Write UTF-8 text (from --content or stdin) directly to a file on the target machine (zero bash escaping)
+    #[command(hide = true)]
     Write {
         /// Destination path on the target machine (supports ~/...)
         remote: String,
@@ -167,12 +208,14 @@ enum Command {
     },
 
     /// Read a UTF-8 text file directly from the target machine to stdout
+    #[command(hide = true)]
     Read {
         /// Source path on the target machine (supports ~/...)
         remote: String,
     },
 
-    /// Set the default target host (shortcut for `world hosts default <LABEL>`; use `local` to clear)
+    /// Set the default target host (shortcut for `world host default <LABEL>`; use `local` to clear)
+    #[command(hide = true)]
     Use {
         /// Host label from `world hosts list` (or `local`)
         label: String,
@@ -209,6 +252,7 @@ enum Command {
     },
 
     /// Focus a window by ID or title/app substring
+    #[command(hide = true)]
     Focus {
         /// Window ID (decimal) or title/app substring
         target: String,
@@ -227,6 +271,7 @@ enum Command {
     },
 
     /// Click at logical screen coordinates (x, y)
+    #[command(hide = true)]
     Click {
         x: i32,
         y: i32,
@@ -269,6 +314,7 @@ enum Command {
     },
 
     /// Move the cursor smoothly to (x, y)
+    #[command(hide = true)]
     Move {
         x: i32,
         y: i32,
@@ -281,6 +327,7 @@ enum Command {
     },
 
     /// Drag from (x1, y1) to (x2, y2) with smooth easing
+    #[command(hide = true)]
     Drag {
         x1: i32,
         y1: i32,
@@ -319,6 +366,7 @@ enum Command {
     },
 
     /// Scroll at (x, y) — positive dy scrolls down, negative dy scrolls up
+    #[command(hide = true)]
     Scroll {
         x: i32,
         y: i32,
@@ -343,6 +391,7 @@ enum Command {
     },
 
     /// Press a key or chord (e.g. cmd+l, cmd+shift+p, enter, escape, ctrl+c)
+    #[command(hide = true)]
     Key {
         combo: String,
         /// Repeat count
@@ -357,12 +406,14 @@ enum Command {
     },
 
     /// Hold a single key down for ms milliseconds
+    #[command(hide = true)]
     KeyHold {
         key: String,
         ms: u64,
     },
 
     /// Type text directly as keystrokes
+    #[command(hide = true)]
     Type {
         text: String,
         /// Press Enter after typing
@@ -377,6 +428,7 @@ enum Command {
     },
 
     /// Paste text via native clipboard (saves & restores full macOS pasteboard!)
+    #[command(hide = true)]
     Paste {
         text: String,
         /// Press Enter after pasting
@@ -391,6 +443,7 @@ enum Command {
     },
 
     /// Read or write the target machine's system clipboard (UTF-8 text)
+    #[command(hide = true)]
     Clipboard {
         /// Text to set into clipboard (omit to read current clipboard; pass '-' to read stdin)
         #[arg(long)]
@@ -398,6 +451,7 @@ enum Command {
     },
 
     /// Inspect focused (or --window ID) Accessibility controls, hit-test a point (--at x,y), or press by ID
+    #[command(hide = true)]
     Ax {
         /// Filter controls by substring on name, role, or id
         #[arg(short, long)]
@@ -422,7 +476,8 @@ enum Command {
         text: bool,
     },
 
-    /// Run a batch of steps in ONE round-trip (from JSON stdin/file, --steps JSON, or repeatable -s/--step DSL)
+    /// Run a batch of steps in ONE round-trip (alias for `world do`)
+    #[command(hide = true)]
     Run {
         /// Path to JSON array/RunRequest file, or '-' for stdin (ignored when --step or --steps is given)
         #[arg(default_value = "-")]
@@ -521,13 +576,15 @@ enum Command {
         cmd: ServerCmd,
     },
 
-    /// Manage remote hosts over Tailscale (like `rex hosts`)
+    /// Manage remote hosts over Tailscale (discover, add, default, ls)
+    #[command(name = "host", alias = "hosts")]
     Hosts {
         #[command(subcommand)]
         cmd: Option<HostsCmd>,
     },
 
-    /// Stream or emit reactive OS events (window focus, title, clipboard, app lifecycle, mods, HUD)
+    /// Stream, inspect, emit, or wait on reactive OS events (kinds, tail, wait, watch, emit)
+    #[command(name = "event", alias = "events")]
     Events {
         #[command(subcommand)]
         cmd: Option<EventsCmd>,
@@ -539,7 +596,8 @@ enum Command {
         cmd: Option<ModCmd>,
     },
 
-    /// Open the unopinionated World Surface Host window (macOS World.app or Linux chromeless app window)
+    /// Open the World desktop window
+    #[command(hide = true)]
     App {
         /// Print the Surface Host URL instead of launching a window
         #[arg(long)]
@@ -547,12 +605,14 @@ enum Command {
     },
 
     /// Manage live, forkable Spaces (apps) in ~/.world/apps/
+    #[command(hide = true)]
     Apps {
         #[command(subcommand)]
         cmd: Option<AppsCmd>,
     },
 
     /// Manage agent webhooks (receive POSTs on /ask and OS events)
+    #[command(hide = true)]
     Webhook {
         #[command(subcommand)]
         cmd: Option<WebhookCmd>,
@@ -576,7 +636,8 @@ enum Command {
         no_wait: bool,
     },
 
-    /// List Browser API Captures recorded automatically by the World Chrome extension
+    /// List Browser API Captures (alias for `world web captures`)
+    #[command(hide = true)]
     Captures {
         /// Maximum number of captures to show
         #[arg(long, default_value_t = 20)]
@@ -589,7 +650,8 @@ enum Command {
         host: Option<String>,
     },
 
-    /// Execute an authenticated fetch inside the user's Chrome tab context via the World extension
+    /// Execute an authenticated fetch inside Chrome (alias for `world web fetch`)
+    #[command(hide = true)]
     BrowserFetch {
         /// Target URL to fetch (with browser cookies & session)
         url: String,
@@ -616,24 +678,26 @@ enum Command {
         cmd: Option<ConfigCmd>,
     },
 
-    /// Isolated Displays (isolated offscreen displays + 1-click human PiP takeover)
+    /// Manage isolated virtual displays (ls, new, rm, takeover, handback) — target with -D <id>
+    #[command(name = "display", alias = "displays")]
     Displays {
         #[command(subcommand)]
         cmd: DisplaysCmd,
     },
 
-    /// Manage declarative widgets for paired iOS devices & desktop cards (~/.world/widgets/)
+    /// Manage declarative iOS/desktop widgets (ls, set, get, rm, schema, action)
+    #[command(name = "widget", alias = "widgets")]
     Widgets {
         #[command(subcommand)]
         cmd: WidgetsCmd,
     },
 
-    /// Send a non-critical notification to paired World mobile apps
+    /// Send a desktop + mobile push notification with closed-loop delivery report (or `notify devices`)
     Notify {
-        /// Notification title
+        /// Notification title (or "devices" to list registered mobile push devices)
         title: String,
-        /// Notification body text
-        body: String,
+        /// Notification body text (optional when title is "devices")
+        body: Option<String>,
         /// Optional widget ID this notification relates to
         #[arg(long)]
         widget: Option<String>,
@@ -643,6 +707,9 @@ enum Command {
         /// Deliver silently without sound
         #[arg(long)]
         silent: bool,
+        /// Optional deduplication / APNs collapse key (updates existing notification in place)
+        #[arg(long)]
+        dedupe_key: Option<String>,
     },
 
     /// Print a direct pairing URL & QR code to connect World on iOS to this server
@@ -662,17 +729,28 @@ enum Command {
 #[derive(Subcommand)]
 pub(crate) enum WidgetsCmd {
     /// List all widgets on the server
+    #[command(name = "ls", alias = "list")]
     List,
-    /// Create or update a widget from --json or stdin
+    /// Print the full widget JSON Schema, item kinds, size budgets, and copy-paste examples
+    Schema,
+    /// Create or update a widget from inline JSON, @file.json, or stdin (optional --preview)
     Set {
         /// Widget slug ID (letters, digits, '-' or '_')
         id: String,
-        /// Widget JSON payload (if omitted, reads JSON from stdin)
-        #[arg(long = "json", value_name = "JSON")]
+        /// Inline JSON, @path/to/widget.json, or '-' for stdin
+        spec: Option<String>,
+        /// Legacy: widget JSON payload via --json (prefer positional spec, @file, or stdin)
+        #[arg(long = "json", value_name = "JSON", hide = true)]
         widget_json: Option<String>,
         /// Output machine-readable JSON
         #[arg(id = "json", long = "json-output")]
         json_output: bool,
+        /// Render an ASCII preview box with size-budget warnings (without saving if --dry-run)
+        #[arg(long)]
+        preview: bool,
+        /// Validate & preview only without saving to the server
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Fetch a single widget spec by ID
     Get {
@@ -694,8 +772,10 @@ pub(crate) enum WidgetsCmd {
 #[derive(Subcommand)]
 pub(crate) enum DisplaysCmd {
     /// List active virtual agent displays
+    #[command(name = "ls", alias = "list")]
     List,
-    /// Create a new virtual agent display (Xvfb on Linux, CGVirtualDisplay on macOS)
+    /// Create a new virtual agent display (Xvfb + WM + Chrome CDP on Linux, CGVirtualDisplay on macOS)
+    #[command(name = "new", alias = "create")]
     Create {
         /// Display name
         #[arg(long)]
@@ -707,12 +787,14 @@ pub(crate) enum DisplaysCmd {
         #[arg(long, default_value_t = 800)]
         height: u32,
     },
-    /// Open a URL or command inside a virtual display
+    /// Open a URL or command inside a virtual display (prefer `world -D <id> open <target>`)
+    #[command(hide = true)]
     Open {
         id: String,
         target: String,
     },
-    /// Capture a JPEG frame from a virtual display
+    /// Capture a JPEG frame from a virtual display (prefer `world -D <id> see`)
+    #[command(hide = true)]
     See {
         id: String,
         #[arg(long, default_value_t = 1280)]
@@ -720,7 +802,8 @@ pub(crate) enum DisplaysCmd {
         #[arg(short, long)]
         out: Option<PathBuf>,
     },
-    /// Send input (click, type, key, scroll) to a virtual display
+    /// Send input to a virtual display (prefer `world -D <id> do ...`)
+    #[command(hide = true)]
     Input {
         id: String,
         /// Operation: click | double_click | right_click | move | type | key | scroll
@@ -739,11 +822,12 @@ pub(crate) enum DisplaysCmd {
         #[arg(long)]
         human: bool,
     },
-    /// Human takes over a virtual display (pauses agent input)
+    /// Human takes over a virtual display (pauses agent input with HTTP 423)
     Takeover { id: String },
     /// Hand control of a virtual display back to the agent
     Handback { id: String },
     /// Destroy a virtual display and stop its Xvfb/virtual screen
+    #[command(name = "rm", alias = "destroy")]
     Destroy { id: String },
 }
 
@@ -817,11 +901,28 @@ pub(crate) enum WebhookCmd {
 
 #[derive(Subcommand)]
 pub(crate) enum EventsCmd {
+    /// List all known event kinds, aliases, and example payloads
+    Kinds,
+    /// Print recent events from the ring buffer (optionally filtered by -k / --where)
+    Tail {
+        /// Filter by event kinds (repeatable)
+        #[arg(short = 'k', long = "kind")]
+        kinds: Vec<String>,
+        /// Structured payload filter(s): key=val or key~substr (repeatable)
+        #[arg(long = "where")]
+        where_filters: Vec<String>,
+        /// Maximum number of recent events to print (default 20)
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
+    },
     /// Stream live OS events as NDJSON (Ctrl+C to stop, or pass --once / --max N)
     Watch {
         /// Filter by event kinds (repeatable, e.g. -k window_focused -k clipboard_changed)
         #[arg(short = 'k', long = "kind")]
         kinds: Vec<String>,
+        /// Structured payload filter(s): key=val or key~substr (repeatable)
+        #[arg(long = "where")]
+        where_filters: Vec<String>,
         /// Replay events strictly newer than this sequence number
         #[arg(long)]
         since: Option<u64>,
@@ -848,12 +949,15 @@ pub(crate) enum EventsCmd {
         /// Filter by event kinds (repeatable, e.g. -k clipboard_changed)
         #[arg(short = 'k', long = "kind")]
         kinds: Vec<String>,
-        /// Substring or simple regex-like match against serialized event JSON (case-insensitive)
+        /// Structured payload filter(s): key=val or key~substr (repeatable)
+        #[arg(long = "where")]
+        where_filters: Vec<String>,
+        /// Substring match against serialized event JSON (case-insensitive)
         #[arg(short = 'm', long = "match")]
         contains: Option<String>,
-        /// Timeout in seconds (exits with error if reached)
-        #[arg(long, default_value_t = 120)]
-        timeout_secs: u64,
+        /// Timeout duration (e.g. 30s, 500ms, 2m; default 120s)
+        #[arg(long = "wait-timeout", alias = "timeout-secs", default_value = "120s")]
+        wait_timeout: String,
     },
 }
 
@@ -1101,7 +1205,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
     // Ultra-fast (< 0.2 ms) cached version notice for interactive CLI commands.
     // Skipped for MCP, foreground server, JSON mode, non-TTY, or WORLD_AUTO_UPDATE=0.
     let skip_update_notice = matches!(
-        &cli.cmd,
+        cli.cmd.as_ref(),
         Command::Mcp { .. }
             | Command::Update { .. }
             | Command::Skill { .. }
@@ -1111,7 +1215,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         update::maybe_notify_update(cli.json);
     }
 
-    match cli.cmd {
+    match *cli.cmd {
         Command::Update { check, version, force, no_app, app_only, check_background } => {
             if check_background {
                 update::run_background_check();
@@ -1123,9 +1227,31 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         Command::Mcp { with_fs } => mcp::run_stdio(cli.server, timeout, autostart, with_fs).await,
         Command::Server { cmd } => handle_server(cmd, cli.server.as_deref(), timeout, cli.json).await,
         Command::Hosts { cmd } => handle_hosts(cmd.unwrap_or(HostsCmd::List), cli.json).await,
+        Command::Do { steps, then, coord_space, dry_run, max_width, ax_limit, out } => {
+            cli::do_cmd::handle_do(
+                cli::do_cmd::DoArgs { steps, then, coord_space, dry_run, max_width, ax_limit, out },
+                cli.server.as_deref(),
+                timeout,
+                autostart,
+                cli.json,
+            )
+            .await
+        }
+        Command::Fs { cmd } => {
+            cli::fs_cmd::handle_fs(*cmd, cli.server.as_deref(), timeout, autostart, cli.json).await
+        }
+        Command::Web { cmd } => {
+            cli::web_cmd::handle_web(*cmd, cli.server.as_deref(), timeout, autostart, cli.json).await
+        }
         Command::Events { cmd } => {
             handle_events(
-                cmd.unwrap_or(EventsCmd::Watch { kinds: vec![], since: None, max: None, once: false }),
+                cmd.unwrap_or(EventsCmd::Watch {
+                    kinds: vec![],
+                    where_filters: vec![],
+                    since: None,
+                    max: None,
+                    once: false,
+                }),
                 cli.server.as_deref(),
                 timeout,
                 autostart,
@@ -1157,21 +1283,33 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         Command::Config { cmd } => handle_config(cmd, cli.json),
         Command::Displays { cmd } => handle_displays(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
         Command::Widgets { cmd } => handle_widgets(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
-        Command::Notify { title, body, widget, target, silent } => {
-            let rec = crate::widgets::push_notification(crate::widgets::CreateNotificationRequest {
-                title,
-                body,
-                source: Some("cli".into()),
-                widget_id: widget,
-                target,
-                silent,
-            })?;
-            if cli.json {
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "notification": rec }))?);
+        Command::Notify { title, body, widget, target, silent, dedupe_key } => {
+            if title == "devices" && body.is_none() {
+                cli::notify_cmd::handle_notify_devices(
+                    cli.server.as_deref(),
+                    timeout,
+                    autostart,
+                    cli.json,
+                )
+                .await
             } else {
-                ui::kv("notify", &format!("{} ({})", ui::bold(&rec.title), ui::dim(&rec.id)));
+                let body = body.unwrap_or_default();
+                cli::notify_cmd::handle_notify(
+                    cli::notify_cmd::NotifyArgs {
+                        title,
+                        body,
+                        widget,
+                        target,
+                        silent,
+                        dedupe_key,
+                    },
+                    cli.server.as_deref(),
+                    timeout,
+                    autostart,
+                    cli.json,
+                )
+                .await
             }
-            Ok(())
         }
         Command::Pair { url, name, no_qr } => {
             handle_pair(url, name, no_qr, cli.server.as_deref(), timeout, autostart, cli.json).await
@@ -2302,7 +2440,7 @@ mod tests {
         ] {
             let cli = Cli::try_parse_from(std::iter::once("world").chain(options)).unwrap();
             assert_eq!(cli.json, output);
-            let Command::Widgets { cmd: WidgetsCmd::Set { widget_json, json_output, .. } } = cli.cmd else {
+            let Command::Widgets { cmd: WidgetsCmd::Set { widget_json, json_output, .. } } = *cli.cmd else {
                 panic!("expected widgets set");
             };
             assert_eq!(widget_json.as_deref(), input);

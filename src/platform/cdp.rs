@@ -652,6 +652,43 @@ fn ws_read_text_frame(r: &mut impl Read) -> Result<String> {
     }
 }
 
+/// Poll `http://127.0.0.1:<port>/json/version` until CDP responds with HTTP 2xx or `timeout` elapses.
+#[allow(dead_code)]
+pub fn wait_for_port(port: u16, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        if let Ok((status, _)) = http_request(port, "GET", "/json/version") {
+            if (200..300).contains(&status) {
+                return true;
+            }
+        }
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
+}
+
+/// List interactive DOM/ARIA controls on a specific CDP port, optionally filtered by `query`
+/// and capped at `limit` (0 means no extra cap beyond CDP's default).
+#[allow(dead_code)]
+pub fn list_ax_on_port(port: u16, query: Option<&str>, limit: usize) -> Result<Vec<ControlInfo>> {
+    let (mut controls, _) = list_controls(port, None, query)?;
+    if limit > 0 && controls.len() > limit {
+        controls.truncate(limit);
+    }
+    Ok(controls)
+}
+
+/// Evaluate a JavaScript expression on the active page target of a specific CDP port
+/// and return the JSON value.
+#[allow(dead_code)]
+pub fn eval_on_port(port: u16, expr: &str) -> Result<Value> {
+    let ws_path = pick_page_ws_path(port, None)?;
+    ws_eval_json(port, &ws_path, expr, false)
+}
+
 /// Extract interactive DOM/ARIA controls from the active Chrome tab via CDP,
 /// mapping viewport CSS coordinates to screen coordinates using the browser window bounds.
 pub fn list_controls(
@@ -949,9 +986,13 @@ impl CdpWebSession {
             bail!("active window is not Chromium");
         }
         let port = port_for_pid(win.pid).context("active browser needs a CDP port")?;
-        let path = pick_page_ws_path_inner(port, Some(&win.title), true)?;
+        Self::connect_on_port(port, Some(&win.title), win.id)
+    }
+
+    pub fn connect_on_port(port: u16, title: Option<&str>, window_id: u32) -> Result<Self> {
+        let path = pick_page_ws_path_inner(port, title, true)?;
         let ws = CdpWs::connect(port, &path)?;
-        Ok(Self { window_id: win.id, ws })
+        Ok(Self { window_id, ws })
     }
 
     pub fn matches_window(&self, win: &WindowInfo) -> bool {
@@ -1462,5 +1503,61 @@ mod tests {
         assert!(!is_chromium_app("Knowledge"));
         assert!(!is_chromium_app("Ledger Live"));
         assert!(!is_chromium_app("LibreOffice Calc"));
+    }
+
+    #[test]
+    fn eval_on_port_and_wait_for_port_work_against_mock_cdp() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut s, _)) = listener.accept() else { break };
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut req_line = String::new();
+                if reader.read_line(&mut req_line).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut h = String::new();
+                    if reader.read_line(&mut h).unwrap_or(0) == 0 || h == "\r\n" || h == "\n" {
+                        break;
+                    }
+                }
+                if req_line.starts_with("GET /json/version") {
+                    let body = r#"{"Browser":"Chrome/120"}"#;
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+                } else if req_line.starts_with("GET /json/list") {
+                    let body = format!(
+                        r#"[{{"id":"tab1","type":"page","title":"Demo","url":"https://example.com","webSocketDebuggerUrl":"ws://127.0.0.1:{port}/devtools/page/tab1"}}]"#
+                    );
+                    let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+                } else if req_line.starts_with("GET /devtools/page/tab1") {
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+                    );
+                    let _ = s.flush();
+                    if let Ok(frame_txt) = ws_read_text_frame(&mut reader) {
+                        let req: Value = serde_json::from_str(&frame_txt).unwrap();
+                        let id = req.get("id").and_then(Value::as_u64).unwrap();
+                        let reply = serde_json::json!({
+                            "id": id,
+                            "result": { "result": { "type": "number", "value": 42 } }
+                        }).to_string();
+                        let bytes = reply.as_bytes();
+                        let mut frame = vec![0x81u8];
+                        frame.push(bytes.len() as u8);
+                        frame.extend_from_slice(bytes);
+                        let _ = s.write_all(&frame);
+                        let _ = s.flush();
+                    }
+                }
+            }
+        });
+
+        assert!(wait_for_port(port, Duration::from_secs(1)));
+        let val = eval_on_port(port, "21 * 2").unwrap();
+        assert_eq!(val, serde_json::json!(42));
+        let _ = handle.join();
     }
 }

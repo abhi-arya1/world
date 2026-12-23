@@ -15,17 +15,155 @@ world pair
 
 Scan the QR code in the iOS app (or open the `world://pair?...` link). Each computer stays independent — switch between paired machines anytime from the top toolbar.
 
-## Widgets & Notifications
+## Widgets
 
-Agents can publish structured Home Screen widgets (status metrics, checklists, quick actions) and send non-critical updates straight to your iPhone:
+Agents can publish structured Home Screen widgets (metrics, status rows, progress bars, checklists, and 1-tap actions) from the CLI or MCP.
 
 ```bash
-# List or update widgets on your daemon
-world widgets list
-world widgets set deploy-pipeline --file widget.json
+# Inspect the full JSON Schema, size budgets, and examples offline
+world widget schema
 
-# Send a non-critical update banner to paired iOS devices
-world notify "Deploy healthy" "All 4 services live on main" --widget deploy-pipeline
+# Create or update a widget from JSON (file, inline, or stdin) and preview in terminal
+world widget set deploy-pipeline @widget.json --preview
+
+# List, read, or remove widgets
+world widget ls
+world widget get deploy-pipeline
+world widget rm deploy-pipeline
 ```
 
-When you tap a widget action on your iPhone, World emits a `widget.action` event on the daemon so your agent can react immediately. See [`src/widgets.rs`](https://github.com/abhi-arya1/world/blob/main/src/widgets.rs) for the widget and notification schema.
+When you tap a widget action on your iPhone, World emits a `widget.action` event on the daemon so your agent can react immediately.
+
+### Top-level WidgetSpec fields
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string (`^[A-Za-z0-9_-]{1,64}$`) | Path / CLI arg | Slug identifying the widget |
+| `title` | string (1–48 chars) | Yes | Header title at the top of the card |
+| `subtitle` | string (max 32 chars) | No | Short muted label beside the title (e.g. `prod`, `main`) |
+| `icon` | string | No | SF Symbol name (e.g. `bolt.fill`, `cpu`, `sparkles`) |
+| `accent` | string | No | `blue` \| `green` \| `orange` \| `red` \| `purple` \| `neutral` \| `#RRGGBB` |
+| `sizes` | array of `small` \| `medium` \| `large` | No | WidgetKit families supported (defaults to `["small", "medium"]`) |
+| `items` | array of WidgetItem | No | Ordered content blocks rendered in the widget body |
+| `actions` | array of WidgetAction (max 4) | No | 1-tap interactive buttons (iOS 17+ WidgetKit + in-app) |
+| `open_target` | string | No | Deep link when tapping the widget body (e.g. `app:triage-deck`, `display:disp-1`) |
+| `refresh_secs` | integer (min 15) | No | Suggested WidgetKit timeline refresh interval in seconds |
+| `notify` | string | No | Optional notification banner emitted when the widget is updated |
+
+### Item kinds (all 6)
+
+Every entry in `items` is an object with a `kind` discriminator. Optional `tone` values are `ok`, `good`, `green`, `warn`, `warning`, `pending`, `orange`, `err`, `error`, `bad`, `red`, `info`, `blue`, or `neutral`.
+
+| `kind` | Required fields | Optional fields | What it renders |
+| --- | --- | --- | --- |
+| `stat` *(alias `metric`)* | `label`, `value` | `delta`, `tone` | Big hero metric with label and optional delta pill |
+| `row` *(aliases `key_value`, `kv`)* | `label` | `value`, `badge`, `tone` | Key-value row with right-aligned value and badge |
+| `status` | `label`, `state` | `detail`, `tone` | Colored status dot, label, state, and optional detail |
+| `progress` | `label`, `value` (`0.0..=1.0`) | `detail` | Horizontal progress bar with optional detail text |
+| `list` | `items` (string array) | `heading` | Compact bullet list with optional section heading |
+| `text` | `text` | `muted` (boolean) | Plain body text or muted status note |
+
+### Action fields
+
+Every entry in `actions` is a 1-tap button. Provide `id`, `label`, and at least one of `ask`, `open`, `run`, or `payload`:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | string (1–64 chars) | Required button identifier |
+| `label` | string (1–24 chars) | Required short button label |
+| `icon` | string | Optional SF Symbol name |
+| `style` | `primary` \| `secondary` \| `destructive` | Visual button style (defaults to `secondary`) |
+| `ask` | string | Prompt submitted to `/ask` when tapped |
+| `open` | string | App, URL, or target to open on the server |
+| `run` | string | Shell command to run on the server |
+| `payload` | any JSON | Arbitrary JSON forwarded with the `widget.action` event |
+
+### Size budgets (small / medium / large)
+
+iOS clips overflow items and hides extra actions on smaller Home Screen families. `world widget set` validates against the tightest family listed in `sizes` and warns when a budget is exceeded.
+
+| Family | Grid | Items (rec / max) | Actions (rec / max) | List items | Title | Label | Value | Text |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `small` | 2×2 | 2 / 3 | 1 / 2 | 3 | 24 chars | 22 chars | 16 chars | 80 chars |
+| `medium` | 4×2 | 4 / 6 | 2 / 4 | 4 | 36 chars | 36 chars | 24 chars | 160 chars |
+| `large` | 4×4 | 6 / 8 | 3 / 4 | 6 | 40 chars | 44 chars | 28 chars | 280 chars |
+
+### Copy-paste examples
+
+**Small widget (CI status):**
+
+```json
+{
+  "title": "CI",
+  "subtitle": "main",
+  "icon": "checkmark.seal.fill",
+  "accent": "green",
+  "sizes": ["small"],
+  "items": [
+    { "kind": "stat", "label": "Passing", "value": "52/52", "delta": "100%", "tone": "ok" },
+    { "kind": "status", "label": "Release", "state": "Live", "tone": "ok" }
+  ],
+  "actions": [
+    { "id": "rerun", "label": "Rerun", "icon": "arrow.clockwise", "style": "primary", "ask": "Rerun latest CI workflow" }
+  ]
+}
+```
+
+**Medium widget (Deploy rollout):**
+
+```json
+{
+  "title": "Deploys",
+  "subtitle": "prod",
+  "icon": "bolt.fill",
+  "accent": "blue",
+  "sizes": ["medium"],
+  "items": [
+    { "kind": "stat", "label": "Healthy", "value": "4/4", "delta": "+0", "tone": "ok" },
+    { "kind": "row", "label": "world.abhia.dev", "value": "18ms", "badge": "200", "tone": "ok" },
+    { "kind": "progress", "label": "Rollout", "value": 0.75, "detail": "3/4 regions" }
+  ],
+  "actions": [
+    { "id": "deploy", "label": "Deploy", "icon": "paperplane.fill", "style": "primary", "ask": "Deploy latest main to prod" },
+    { "id": "logs", "label": "Logs", "icon": "doc.text", "open": "https://world.abhia.dev" }
+  ],
+  "refresh_secs": 60
+}
+```
+
+**Large widget (Agent cockpit):**
+
+```json
+{
+  "title": "Agent Cockpit",
+  "subtitle": "linux-box",
+  "icon": "sparkles",
+  "accent": "purple",
+  "sizes": ["large"],
+  "items": [
+    { "kind": "stat", "label": "Active Tasks", "value": "3", "delta": "2 green", "tone": "ok" },
+    { "kind": "status", "label": "Display :125", "state": "Agent", "detail": "Chrome CDP", "tone": "ok" },
+    { "kind": "progress", "label": "E2E Suite", "value": 0.85, "detail": "17/20" },
+    { "kind": "row", "label": "Queue", "value": "1 pending", "badge": "low", "tone": "info" },
+    { "kind": "list", "heading": "Recent", "items": ["CLI slim-down", "APNs push verified", "Widget schema shipped"] },
+    { "kind": "text", "text": "All systems nominal. Tap an action to intervene.", "muted": true }
+  ],
+  "actions": [
+    { "id": "status", "label": "Status", "icon": "waveform.path.ecg", "style": "primary", "ask": "Summarize current agent status" },
+    { "id": "pause", "label": "Pause", "icon": "pause.fill", "style": "secondary", "ask": "Pause background agent tasks" },
+    { "id": "stop", "label": "Stop", "icon": "stop.fill", "style": "destructive", "ask": "Stop active virtual displays" }
+  ],
+  "open_target": "app:triage-deck",
+  "refresh_secs": 30
+}
+```
+
+## Notifications
+
+Send push notifications to paired iOS devices (via APNs) and local desktop banners:
+
+```bash
+world notify --title "Deploy healthy" --body "All 4 services live on main" --dedupe-key deploy-main
+```
+
+`world notify` returns a delivery report with `desktop_delivered`, `apns_attempted`, `apns_delivered`, `apns_failed`, `apns_pruned`, and any warnings if no push devices are registered yet. Pass `--dedupe-key <key>` to replace an existing notification in place instead of spamming duplicates.

@@ -1,82 +1,43 @@
 ---
-name: world-setup
-description: Install, configure, and start using World on macOS or Linux. Gives AI agents isolated virtual displays with live human takeover, native accessibility & GUI control, browser session fetch, and remote desktop access over Tailscale.
+name: world
+description: Control local or remote macOS and Linux desktops via the `world` CLI — isolated virtual displays with live human takeover, semantic AX/DOM automation, shell & file ops, authenticated web fetch, reactive events, widgets, and notifications. Use whenever acting on a desktop app, isolated browser/display, or Tailscale-connected machine.
 ---
 
-# World — Agent Setup & Onboarding Skill
+# World CLI
 
-World is the operating system layer that turns your real Mac and Linux machines into a malleable workspace for agents. It gives agents their own isolated virtual screen (with live human Take Over), native accessibility and GUI control, shell and file access, browser session fetch, and Tailscale remote desktop access.
+Use `world` for fast native computer control on this machine or any Tailscale-connected desktop (`-S <host>`, or `world host use <host>`).
+Always pass `-D <display_id>` (or `WORLD_DISPLAY=<id>`) on interaction commands to keep GUI & browser work inside an isolated virtual display instead of touching the user's cursor.
 
-Docs: https://world.abhia.dev/docs/
-Repo: https://github.com/abhi-arya1/world
+## Core commands (~12 primitives)
 
-## Onboarding Flow
+| Need | Command |
+| --- | --- |
+| Observe screen + UI | `world [-D <id>] see [--ax] [--windows] [-o shot.jpg]` |
+| Act (single or batched) | `world [-D <id>] do "click @e12" --then ax` / `world [-D <id>] do -s "open https://..." -s "fill #q hi" --then see` |
+| Open URL, app, or file | `world [-D <id>] open <target> [--wait <str>]` |
+| Shell commands | `world sh "<cmd>"` |
+| Files (no quoting bugs) | `world fs read <path>`, `world fs write <path> <text>`, `world fs push/pull` |
+| Virtual display lifecycle | `world display ls\|new\|rm\|takeover\|handback` |
+| Browser DOM & auth fetch | `world [-D <id>] web dom\|eval\|click\|fill\|fetch\|captures` |
+| Reactive OS events | `world event kinds\|tail\|wait\|watch [--where app=Chrome] [--timeout 15s]` |
+| Notifications | `world notify --title "..." --body "..." [--dedupe-key <k>]` (returns delivery report) |
+| Human approval gate | `world approve "Send email" --detail "..."` |
+| Glanceable mobile widgets | `world widget schema\|ls\|set\|get\|rm` |
+| Remote hosts, mods, daemon | `world host ls\|use`, `world mod ls\|init\|enable`, `world server status\|start\|stop` |
 
-When the user asks you to set up World, walk through these steps cleanly and verify each one before moving on. Explain what you're installing before running commands, and never ask the user to paste secrets into chat.
+## Operating rules
 
-### 1. Check the environment
-Detect OS and architecture (`uname -s`, `uname -m`) and check whether `world` is already installed (`command -v world`, `world --version`).
+1. **Shell & files first.** Never automate a GUI for anything `world sh`, `world fs`, or `world web fetch` can do directly.
+2. **Isolate GUI work.** Create a display with `world display new --name "Work"` and pass `-D <id>` to `see`, `do`, `open`, and `web`. Remove it with `world display rm <id>` when done.
+3. **Prefer semantic targets over blind pixels.** Use `world [-D <id>] do ... --then ax` or `world [-D <id>] web dom` to target `@eN` / `ax-...` / `cdp:N` / CSS selectors instead of guessing coordinates.
+4. **Batch deterministic steps.** Chain open/wait/click/fill/key into a single `world do` call with `--then ax` (fast text diff) or `--then see` (screenshot when pixels matter).
+5. **Wait reactively, never sleep-loop.** Use `world event kinds` to discover schemas and `world event wait -k <kind> --where key=val --timeout 15s` instead of polling.
+6. **Self-describe before writing specs.** Run `world widget schema` before `world widget set <id>` so items, actions, and small/medium/large size limits are exact.
+7. **Hand off auth and destructive steps.** Call `world display takeover <id>` for logins/2FA/captchas (`handback` when done) and `world approve` before sending messages, spending money, or deleting data.
 
-### 2. Install World
-Install the latest release binary (macOS arm64/x86_64, Linux arm64/x86_64):
+## Discovery & docs
 
-```sh
-curl -fsSL https://world.abhia.dev/install.sh | sh
-```
-
-Verify `world --version` works. If the install directory isn't on `PATH`, tell the user which shell profile line to add.
-
-### 3. Start the daemon & permissions
-- **macOS:**
-  - Start the local daemon or open the World app.
-  - Run `world status` to check **Accessibility** and **Screen Recording** permissions.
-  - If either is missing, guide the user to enable them in **System Settings → Privacy & Security** (Accessibility and Screen Recording), then re-check `world status` until both are granted.
-- **Linux:**
-  - Make sure `Xvfb` is available if the user wants isolated virtual displays (`command -v Xvfb`).
-  - Start the daemon: `world server start --background` (or `world server start`) and confirm `world status` responds.
-
-### 4. Verify with a live isolated display
-Run a quick, harmless smoke test so the user can see World working right away:
-
-```sh
-world displays create --name "Browser"
-world displays list
-```
-
-Open a benign page (e.g. `world displays open <id> "https://example.com"`) and take a screenshot (`world displays see <id>`) to confirm the display pipeline works. Clean up the test display (`world displays destroy <id>`) if the user doesn't want to keep it.
-
-### 5. Optional: Connect remote desktops over Tailscale
-If the user wants you to reach another Mac or Linux desktop:
-- On the remote machine, run `world server start --tailscale`.
-- Add it on the client with `world hosts add <name> <url>` and verify with `world --host <name> status`.
-
-### 6. Optional: Connect your agent workflow
-- **CLI agents (Claude Code, Codex, Pi, etc.):** You can call `world` directly via bash.
-- **MCP:** Run `world mcp` to expose World tools over stdio MCP.
-- **Malleable config:** Everything lives under `~/.world/` (`config.js` for themes, shortcuts, and custom ⌘K commands; `apps/` for Spaces; `hosts.json` for remote desktops).
-
-## Core Commands Quick Reference
-
-```sh
-world status                                      # Check daemon & permissions
-world displays create --name "Browser"            # Spin up an isolated virtual screen
-world -D <id> open "https://github.com"           # Open a URL or app inside that screen
-world -D <id> see --cursor                        # Capture the display + inline AX controls
-world -D <id> run -s "click 420 260" --see        # Full batched CUA inside the display
-world -D <id> ax --query "Sign in"                # Inspect native UI elements inside the display
-world -D <id> windows                             # List windows inside the display
-world displays takeover <id>                      # Pause agent input so human takes over
-world displays handback <id>                      # Return control to the agent
-world displays destroy <id>                       # Tear down the display
-world config path                                 # Show resolved ~/.world/ paths
-```
-
-## Operating Rules
-- Prefer isolated displays (`world displays`) over taking over the user's main mouse and keyboard.
-- Use `world displays takeover <id>` (or ask the user to click **Take Over**) whenever login, 2FA, or a sensitive confirmation is needed, then resume after handback.
-- Ask before actions that send messages, delete data, or publish anything.
-
-## Send Feedback
-If you hit a bug, awkward UX, missing capability, or have ideas to make World better for agents or humans, append a short note to the public append-only feedback log (no auth, no secrets):
-- Docs: `https://world.abhia.dev/FEEDBACK.md`
-- Endpoint: `POST https://world.abhia.dev/feedback` (JSON `{"message": "...", "category": "bug|feature|ux|docs|agent|other", "source": "agent"}` or plain text, max 2,000 chars)
+- Add `--json` to any command for machine-readable output; run `world <cmd> --help` for exact flags.
+- Full docs & `~/.world/` customization (`config.js`, Spaces, Tailscale `/mcp`): `https://world.abhia.dev/llms.txt`.
+- Report bugs or friction (append-only, no auth, no secrets):
+  `curl -sS -X POST https://world.abhia.dev/feedback -H 'content-type: application/json' -d '{"message":"...","source":"agent"}'`

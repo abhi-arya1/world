@@ -1,8 +1,11 @@
 //! World server: serves over local Unix socket (0600) AND optionally over Tailscale
 //! with Rex-style automatic owner-only authentication via tailscaled LocalAPI / Tailscale Serve / userspace node.
 
+mod comms;
+mod displays_routes;
 mod run_engine;
 mod service;
+mod web_routes;
 
 pub use service::{install_service, start_background, stop_background, uninstall_service};
 use run_engine::{execute_run, execute_shell, read_file_b64, wait_after_open, write_file_b64};
@@ -579,7 +582,7 @@ async fn handle_request(
     // stay instant even while a 30s Wait/Sleep batch is executing!
     let needs_lock = matches!(
         (&method, path.as_str()),
-        (&Method::POST, "/run" | "/focus" | "/open" | "/clipboard")
+        (&Method::POST, "/run" | "/focus" | "/open" | "/clipboard" | "/web/click" | "/web/fill")
     );
     let _permit = if needs_lock {
         match state.exec_lock.clone().acquire_owned().await {
@@ -1088,6 +1091,7 @@ async fn dispatch(
         (Method::GET, "/windows") => {
             let hostname = state.hostname.clone();
             let exec_enabled = state.exec_enabled;
+            let control = displays_routes::display_control_label(&state, target_display.as_deref());
             let (st, active, windows, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let st = driver.status()?;
                 let (active, windows) = driver.windows()?;
@@ -1095,22 +1099,23 @@ async fn dispatch(
                 Ok((st, active, windows, pointer))
             })
             .await??;
-            Ok(json_resp(
-                StatusCode::OK,
-                &WindowsResponse {
-                    ok: true,
-                    screen: st.screen,
-                    active,
-                    pointer,
-                    windows,
-                    version: Some(env!("CARGO_PKG_VERSION").to_string()),
-                    platform: Some(st.platform.to_string()),
-                    hostname: Some(hostname),
-                    exec_enabled: Some(exec_enabled),
-                    screen_recording: Some(st.screen_recording),
-                    accessibility: Some(st.accessibility),
-                },
-            ))
+            let mut val = serde_json::to_value(&WindowsResponse {
+                ok: true,
+                screen: st.screen,
+                active,
+                pointer,
+                windows,
+                version: Some(env!("CARGO_PKG_VERSION").to_string()),
+                platform: Some(st.platform.to_string()),
+                hostname: Some(hostname),
+                exec_enabled: Some(exec_enabled),
+                screen_recording: Some(st.screen_recording),
+                accessibility: Some(st.accessibility),
+            })?;
+            if let (Some(ctrl), Some(obj)) = (control, val.as_object_mut()) {
+                obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
+            }
+            Ok(json_resp(StatusCode::OK, &val))
         }
         (Method::POST, "/see") => {
             let req: SeeRequest = if body.is_empty() {
@@ -1130,6 +1135,7 @@ async fn dispatch(
             let t0 = Instant::now();
             let last_view = state.last_view.clone();
             let last_ax_hash = state.last_ax_hash.clone();
+            let control = displays_routes::display_control_label(&state, target_display.as_deref());
             let resp = tokio::task::spawn_blocking(move || -> Result<SeeResponse> {
                 let st = driver.status()?;
                 let cap = driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor)?;
@@ -1170,7 +1176,15 @@ async fn dispatch(
                 })
             })
             .await??;
-            Ok(json_resp(StatusCode::OK, &resp))
+            if let Some(ctrl) = control {
+                let mut val = serde_json::to_value(&resp)?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
+                }
+                Ok(json_resp(StatusCode::OK, &val))
+            } else {
+                Ok(json_resp(StatusCode::OK, &resp))
+            }
         }
         (Method::POST, "/clipboard") => {
             let req: ClipboardRequest = if body.is_empty() {
@@ -1178,6 +1192,11 @@ async fn dispatch(
             } else {
                 serde_json::from_slice(&body).context("invalid ClipboardRequest JSON")?
             };
+            if req.text.is_some() {
+                if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
+                    return Ok(locked);
+                }
+            }
             let resp = tokio::task::spawn_blocking(move || -> Result<ClipboardResponse> {
                 let text = match req.text {
                     Some(t) => {
@@ -1193,6 +1212,9 @@ async fn dispatch(
             Ok(json_resp(StatusCode::OK, &resp))
         }
         (Method::POST, "/focus") => {
+            if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
+                return Ok(locked);
+            }
             let req: FocusRequest = serde_json::from_slice(&body).context("invalid FocusRequest")?;
             let (screen, active, pointer) = tokio::task::spawn_blocking(move || -> Result<_> {
                 let active = driver.focus(req.id, req.query.as_deref())?;
@@ -1219,7 +1241,39 @@ async fn dispatch(
             ))
         }
         (Method::POST, "/open") => {
+            if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
+                return Ok(locked);
+            }
             let req: OpenRequest = serde_json::from_slice(&body).context("invalid OpenRequest")?;
+            let target_trimmed = req.target.trim().to_string();
+            let is_url = target_trimmed.starts_with("http://") || target_trimmed.starts_with("https://");
+            if let (Some(did), true) = (target_display.clone(), is_url) {
+                let mgr = state.displays.clone();
+                let resp = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
+                    let prev_active = driver.windows().ok().and_then(|(a, _)| a);
+                    let mut open_val = mgr.open_in_display(&did, &req.target)?;
+                    if let Some(ref wait_q) = req.wait {
+                        let matched = wait_after_open(
+                            &*driver,
+                            &req.target,
+                            wait_q,
+                            req.app.as_deref(),
+                            prev_active.as_ref(),
+                            req.timeout_ms,
+                        )?;
+                        if let Some(obj) = open_val.as_object_mut() {
+                            obj.insert("matched_window".into(), serde_json::to_value(&matched)?);
+                        }
+                    }
+                    let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
+                    if let Some(obj) = open_val.as_object_mut() {
+                        obj.insert("active".into(), serde_json::to_value(&active)?);
+                    }
+                    Ok(open_val)
+                })
+                .await??;
+                return Ok(json_resp(StatusCode::OK, &resp));
+            }
             let resp = tokio::task::spawn_blocking(move || -> Result<serde_json::Value> {
                 let prev_active = driver.windows().ok().and_then(|(a, _)| a);
                 let note = driver.open(&req.target)?;
@@ -1279,6 +1333,11 @@ async fn dispatch(
             } else {
                 serde_json::from_slice(&body).context("invalid AxRequest")?
             };
+            if req.press.is_some() {
+                if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
+                    return Ok(locked);
+                }
+            }
             let _press_permit = if req.press.is_some() {
                 Some(
                     state
@@ -1291,6 +1350,10 @@ async fn dispatch(
             } else {
                 None
             };
+            let display_cdp_port = target_display
+                .as_deref()
+                .and_then(|did| state.displays.cdp_port_for_display(did));
+            let control = displays_routes::display_control_label(&state, target_display.as_deref());
             let last_view = state.last_view.clone();
             let resp = tokio::task::spawn_blocking(move || -> Result<AxResponse> {
                 if let Some(ref pid) = req.press {
@@ -1330,27 +1393,35 @@ async fn dispatch(
                 }
                 let (mut page_url, mut page_title, mut page_text) = (None, None, None);
                 let is_cdp_note = note.as_deref().is_some_and(|n| n.contains("CDP"));
-                if req.text || is_cdp_note || active.as_ref().is_some_and(|w| crate::platform::cdp::is_chromium_app(&w.app)) {
-                    if let Ok((act, wins)) = driver.windows() {
-                        let target = match req.window {
-                            Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(act),
-                            None => act,
-                        };
-                        if let Some(ref tw) = target {
-                            if crate::platform::cdp::is_chromium_app(&tw.app) {
-                                if let Some(port) = crate::platform::cdp::detect_port_for_windows(Some(tw.pid), &wins) {
-                                    if req.text {
-                                        if let Ok((u, t, txt)) = crate::platform::cdp::read_page_text(port, Some(tw), 12_000) {
-                                            page_url = (!u.is_empty()).then_some(u);
-                                            page_title = (!t.is_empty()).then_some(t);
-                                            page_text = Some(txt);
-                                        }
-                                    } else if let Ok((u, t)) = crate::platform::cdp::read_page_meta(port, Some(tw)) {
-                                        page_url = (!u.is_empty()).then_some(u);
-                                        page_title = (!t.is_empty()).then_some(t);
-                                    }
-                                }
+                if display_cdp_port.is_some()
+                    || req.text
+                    || is_cdp_note
+                    || active.as_ref().is_some_and(|w| crate::platform::cdp::is_chromium_app(&w.app))
+                {
+                    let (act, wins) = driver.windows().unwrap_or((None, Vec::new()));
+                    let target = match req.window {
+                        Some(wid) => wins.iter().find(|w| w.id == wid).cloned().or(act),
+                        None => act,
+                    };
+                    let port = display_cdp_port.or_else(|| {
+                        target
+                            .as_ref()
+                            .filter(|tw| crate::platform::cdp::is_chromium_app(&tw.app))
+                            .and_then(|tw| crate::platform::cdp::detect_port_for_windows(Some(tw.pid), &wins))
+                    });
+                    if let Some(port) = port {
+                        let tw_ref = target
+                            .as_ref()
+                            .filter(|tw| crate::platform::cdp::is_chromium_app(&tw.app));
+                        if req.text {
+                            if let Ok((u, t, txt)) = crate::platform::cdp::read_page_text(port, tw_ref, 12_000) {
+                                page_url = (!u.is_empty()).then_some(u);
+                                page_title = (!t.is_empty()).then_some(t);
+                                page_text = Some(txt);
                             }
+                        } else if let Ok((u, t)) = crate::platform::cdp::read_page_meta(port, tw_ref) {
+                            page_url = (!u.is_empty()).then_some(u);
+                            page_title = (!t.is_empty()).then_some(t);
                         }
                     }
                 }
@@ -1371,9 +1442,20 @@ async fn dispatch(
                 })
             })
             .await??;
-            Ok(json_resp(StatusCode::OK, &resp))
+            if let Some(ctrl) = control {
+                let mut val = serde_json::to_value(&resp)?;
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("control".into(), serde_json::Value::String(ctrl.to_string()));
+                }
+                Ok(json_resp(StatusCode::OK, &val))
+            } else {
+                Ok(json_resp(StatusCode::OK, &resp))
+            }
         }
         (Method::POST, "/run") => {
+            if let Some(locked) = displays_routes::check_display_control_locked(&state, target_display.as_deref()) {
+                return Ok(locked);
+            }
             let req: RunRequest = serde_json::from_slice(&body).context("invalid RunRequest")?;
             ensure!(!req.steps.is_empty() && req.steps.len() <= 256, "steps must be 1..=256");
             let last_view = state.last_view.clone();
@@ -1479,6 +1561,12 @@ async fn dispatch(
             Ok(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed })))
         }
         (m, p) => {
+            if let Some(resp) =
+                web_routes::dispatch_web(state.clone(), driver, m.clone(), p, body.clone(), target_display.as_deref())
+                    .await?
+            {
+                return Ok(resp);
+            }
             if let Some(resp) = dispatch_v05(state, m, p, body, caller).await? {
                 Ok(resp)
             } else {
@@ -1627,79 +1715,7 @@ async fn dispatch_v05(
             }));
             return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "capture": cap }))));
         }
-        (Method::POST, "/browser/fetch") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid browser fetch JSON")?;
-            let url = val.get("url").and_then(|v| v.as_str()).context("missing 'url'")?.to_string();
-            let method_str = val.get("method").and_then(|v| v.as_str()).unwrap_or("GET").to_uppercase();
-            let headers: std::collections::BTreeMap<String, String> = val
-                .get("headers")
-                .and_then(|v| v.as_object())
-                .map(|m| m.iter().filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string()))).collect())
-                .unwrap_or_default();
-            let req_body = val.get("body").map(|v| {
-                if let Some(s) = v.as_str() {
-                    s.to_string()
-                } else {
-                    v.to_string()
-                }
-            });
-            let host_match = val.get("host_match").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let timeout_ms = val.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(15_000).clamp(1_000, 60_000);
-            let job_id = format!(
-                "bf-{:x}",
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            );
-            let job = BrowserFetchJob {
-                id: job_id.clone(),
-                url,
-                method: method_str,
-                headers,
-                body: req_body,
-                host_match,
-            };
-            let rx = state.browser_fetch.enqueue(job).await;
-            match tokio::time::timeout(Duration::from_millis(timeout_ms), rx).await {
-                Ok(Ok(res)) => return Ok(Some(json_resp(StatusCode::OK, &res))),
-                _ => {
-                    state.browser_fetch.cancel(&job_id).await;
-                    return Ok(Some(json_resp(
-                        StatusCode::GATEWAY_TIMEOUT,
-                        &serde_json::json!({
-                            "ok": false,
-                            "error": "browser_fetch timed out waiting for Chrome extension (is Chrome open with the World v0.6 extension loaded?)"
-                        }),
-                    )));
-                }
-            }
-        }
-        (Method::GET, "/browser/jobs/next") => {
-            let job = state.browser_fetch.next_job(Duration::from_secs(20)).await;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "job": job }))));
-        }
-        (Method::POST, p) if p.starts_with("/browser/jobs/") && p.ends_with("/reply") => {
-            let id = p.trim_start_matches("/browser/jobs/").trim_end_matches("/reply").trim_matches('/');
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid browser job reply JSON")?;
-            let matched = state.browser_fetch.complete(id, val).await;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "matched": matched }))));
-        }
-        (Method::GET, "/webhooks") => {
-            let list = apps::list_webhooks()?;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "webhooks": list }))));
-        }
-        (Method::POST, "/webhooks") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid webhook JSON")?;
-            let url = val.get("url").and_then(|v| v.as_str()).context("missing 'url'")?;
-            let events: Vec<String> = val
-                .get("events")
-                .and_then(|v| v.as_array())
-                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
-                .unwrap_or_default();
-            let hook = apps::add_webhook(url, events)?;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "webhook": hook }))));
-        }
+
         (Method::GET, "/activities") => {
             let list = apps::list_activities()?;
             return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "activities": list }))));
@@ -1757,12 +1773,6 @@ async fn dispatch_v05(
         }
     }
 
-    if let Some(id) = path.strip_prefix("/webhooks/") {
-        if method == Method::DELETE && !id.is_empty() && !id.contains('/') {
-            let removed = apps::remove_webhook(id)?;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
-        }
-    }
 
     if let Some(id) = path.strip_prefix("/activities/") {
         if method == Method::DELETE && !id.is_empty() && !id.contains('/') {
@@ -1860,264 +1870,14 @@ async fn dispatch_v05(
         }
     }
 
-    // Isolated Displays (/displays) — offscreen virtual displays + 1-click human PiP takeover
-    if method == Method::GET && path == "/displays" {
-        let displays = state.displays.list();
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "displays": displays }))));
+    if let Some(resp) = web_routes::dispatch_browser_fetch(state.clone(), method.clone(), path, body.clone()).await? {
+        return Ok(Some(resp));
     }
-    if method == Method::POST && path == "/displays" {
-        crate::telemetry::track_simple("display_create");
-        let req: crate::displays::CreateDisplayRequest = if body.is_empty() {
-            crate::displays::CreateDisplayRequest { name: None, width: None, height: None }
-        } else {
-            serde_json::from_slice(&body).context("invalid JSON for POST /displays")?
-        };
-        let mgr = state.displays.clone();
-        let info = tokio::task::spawn_blocking(move || mgr.create(req)).await??;
-        state.events.emit("display_created", &caller, serde_json::json!({
-            "id": info.id,
-            "name": info.name,
-            "display_ref": info.display_ref,
-            "backend": info.backend,
-        }));
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
+    if let Some(resp) = displays_routes::dispatch_displays(state.clone(), method.clone(), path, body.clone(), &caller).await? {
+        return Ok(Some(resp));
     }
-    if let Some(rest) = path.strip_prefix("/displays/") {
-        let (disp_id, sub) = rest.split_once('/').unwrap_or((rest, ""));
-        if !disp_id.is_empty() {
-            if method == Method::GET && sub.is_empty() {
-                return match state.displays.get(disp_id) {
-                    Ok(info) => Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info })))),
-                    Err(_) => Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("display '{disp_id}' not found")))),
-                };
-            }
-            if method == Method::DELETE && sub.is_empty() {
-                return match state.displays.destroy(disp_id) {
-                    Ok(info) => {
-                        state.events.emit("display_destroyed", &caller, serde_json::json!({ "id": disp_id }));
-                        Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": true, "display": info }))))
-                    }
-                    Err(_) => Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": false })))),
-                };
-            }
-            if method == Method::GET && sub == "frame" {
-                let mgr = state.displays.clone();
-                let did = disp_id.to_string();
-                let img = tokio::task::spawn_blocking(move || mgr.capture_frame(&did, 1280, 72, ImageFormatKind::Jpeg)).await??;
-                return Ok(Some(
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header("content-type", "image/jpeg")
-                        .header("cache-control", "no-store")
-                        .header("x-display-width", img.width.to_string())
-                        .header("x-display-height", img.height.to_string())
-                        .body(full_body(img.bytes))
-                        .unwrap(),
-                ));
-            }
-            if method == Method::GET && sub == "frame.rgba" {
-                let mgr = state.displays.clone();
-                let did = disp_id.to_string();
-                let (w, h, rgba) = tokio::task::spawn_blocking(move || mgr.capture_frame_rgba(&did, 960))
-                    .await??;
-                return Ok(Some(
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header("content-type", "application/octet-stream")
-                        .header("cache-control", "no-store")
-                        .header("x-display-width", w.to_string())
-                        .header("x-display-height", h.to_string())
-                        .body(full_body(rgba))
-                        .unwrap(),
-                ));
-            }
-            if method == Method::GET && sub == "frame.json" {
-                let mgr = state.displays.clone();
-                let did = disp_id.to_string();
-                let img = tokio::task::spawn_blocking(move || mgr.capture_frame(&did, 1280, 72, ImageFormatKind::Jpeg)).await??;
-                use base64::Engine;
-                let b64 = base64::engine::general_purpose::STANDARD.encode(&img.bytes);
-                return Ok(Some(json_resp(
-                    StatusCode::OK,
-                    &serde_json::json!({
-                        "ok": true,
-                        "width": img.width,
-                        "height": img.height,
-                        "format": "jpeg",
-                        "image_b64": b64,
-                    }),
-                )));
-            }
-            if method == Method::GET && sub == "windows" {
-                let mgr = state.displays.clone();
-                let did = disp_id.to_string();
-                let (focused, windows) = tokio::task::spawn_blocking(move || mgr.windows(&did)).await??;
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "focused": focused, "windows": windows }))));
-            }
-            if method == Method::POST && sub == "open" {
-                let req: crate::displays::DisplayOpenRequest = serde_json::from_slice(&body).context("invalid JSON for POST /displays/:id/open")?;
-                let mgr = state.displays.clone();
-                let did = disp_id.to_string();
-                let res = tokio::task::spawn_blocking(move || mgr.open_in_display(&did, &req.target)).await??;
-                return Ok(Some(json_resp(StatusCode::OK, &res)));
-            }
-            if method == Method::POST && sub == "input" {
-                let req: crate::displays::DisplayInputRequest = serde_json::from_slice(&body).context("invalid JSON for POST /displays/:id/input")?;
-                let mgr = state.displays.clone();
-                let did = disp_id.to_string();
-                match tokio::task::spawn_blocking(move || mgr.send_input(&did, req)).await? {
-                    Ok(res) => return Ok(Some(json_resp(StatusCode::OK, &res))),
-                    Err(e) if e.to_string().contains("human takeover active") => {
-                        return Ok(Some(err_resp(StatusCode::LOCKED, e.to_string())));
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            if method == Method::POST && sub == "takeover" {
-                let info = state.displays.set_control(disp_id, crate::displays::DisplayControl::Human)?;
-                state.events.emit("display_takeover", &caller, serde_json::json!({ "id": disp_id, "control": "human" }));
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
-            }
-            if method == Method::POST && sub == "handback" {
-                let info = state.displays.set_control(disp_id, crate::displays::DisplayControl::Agent)?;
-                state.events.emit("display_handback", &caller, serde_json::json!({ "id": disp_id, "control": "agent" }));
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "display": info }))));
-            }
-        }
-    }
-
-    // APNs push device registration (/push/devices) — paired mobile devices register their APNs token
-    if method == Method::GET && path == "/push/devices" {
-        let list = crate::widgets::list_push_devices()?;
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "devices": list }))));
-    }
-    if method == Method::POST && path == "/push/devices" {
-        let req: crate::widgets::RegisterPushDeviceRequest = serde_json::from_slice(&body)
-            .context("invalid JSON for POST /push/devices")?;
-        let dev = crate::widgets::register_push_device(req)?;
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "device": dev }))));
-    }
-    if let Some(tok) = path.strip_prefix("/push/devices/") {
-        if method == Method::DELETE && !tok.is_empty() {
-            let removed = crate::widgets::unregister_push_device(tok)?;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
-        }
-    }
-
-    // Non-critical notifications (/notifications) — local/widget updates delivered to paired mobile apps
-    if method == Method::GET && path == "/notifications" {
-        let list = crate::widgets::list_notifications(None, 50)?;
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "notifications": list }))));
-    }
-    if method == Method::POST && path == "/notifications" {
-        crate::telemetry::track_simple("notify_send");
-        let req: crate::widgets::CreateNotificationRequest = serde_json::from_slice(&body)
-            .context("invalid JSON for POST /notifications")?;
-        let rec = crate::widgets::push_notification(req)?;
-        state.events.emit("notification", &caller, serde_json::json!({
-            "id": rec.id,
-            "title": rec.title,
-            "body": rec.body,
-            "widget_id": rec.widget_id,
-        }));
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "notification": rec }))));
-    }
-
-    // Widgets (/widgets) — declarative glanceable cards for iOS WidgetKit & mobile app
-    if method == Method::GET && path == "/widgets" {
-        let list = crate::widgets::list_widgets()?;
-        return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "widgets": list }))));
-    }
-    if let Some(rest) = path.strip_prefix("/widgets/") {
-        let (widget_id, sub) = rest.split_once('/').unwrap_or((rest, ""));
-        if !widget_id.is_empty() {
-            if method == Method::GET && sub.is_empty() {
-                return match crate::widgets::get_widget(widget_id)? {
-                    Some(spec) => Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "widget": spec })))),
-                    None => Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("widget '{widget_id}' not found")))),
-                };
-            }
-            if (method == Method::PUT || method == Method::POST) && sub.is_empty() {
-                let req: crate::widgets::UpsertWidgetRequest = serde_json::from_slice(&body)
-                    .context("invalid JSON for PUT /widgets/:id")?;
-                let spec = crate::widgets::upsert_widget(widget_id, req)?;
-                state.events.emit("widget_updated", &caller, serde_json::json!({ "id": spec.id, "title": spec.title }));
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "widget": spec }))));
-            }
-            if method == Method::DELETE && sub.is_empty() {
-                let removed = crate::widgets::delete_widget(widget_id)?;
-                if removed {
-                    state.events.emit("widget_removed", &caller, serde_json::json!({ "id": widget_id }));
-                }
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "removed": removed }))));
-            }
-            if method == Method::POST && sub == "action" {
-                let req: crate::widgets::TriggerWidgetActionRequest = serde_json::from_slice(&body)
-                    .context("invalid JSON for POST /widgets/:id/action")?;
-                let (spec, matched) = match crate::widgets::resolve_widget_action(widget_id, &req) {
-                    Ok(pair) => pair,
-                    Err(e) if e.to_string().contains("not found") => {
-                        return Ok(Some(err_resp(StatusCode::NOT_FOUND, e.to_string())));
-                    }
-                    Err(e) => return Err(e),
-                };
-
-                let merged_payload = req.payload.clone().or_else(|| matched.as_ref().and_then(|a| a.payload.clone()));
-                let event_payload = serde_json::json!({
-                    "widget_id": spec.id,
-                    "widget_title": spec.title,
-                    "action_id": req.action_id,
-                    "action_label": matched.as_ref().map(|a| a.label.as_str()),
-                    "device": req.device,
-                    "payload": merged_payload,
-                });
-                state.events.emit("widget.action", &caller, event_payload.clone());
-                apps::dispatch_webhooks("widget.action", event_payload.clone());
-
-                let mut dispatched = serde_json::Map::new();
-                if let Some(act) = &matched {
-                    if let Some(prompt) = act.ask.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let ask = apps::create_ask(
-                            Some(format!("widget:{}", spec.id)),
-                            prompt.to_string(),
-                            event_payload.clone(),
-                            Some(caller.clone()),
-                        )?;
-                        state.events.emit("ask_created", &caller, serde_json::to_value(&ask).unwrap_or_default());
-                        apps::dispatch_webhooks("ask", serde_json::to_value(&ask).unwrap_or_default());
-                        dispatched.insert("ask".into(), serde_json::to_value(&ask).unwrap_or_default());
-                    }
-                    if let Some(target) = act.open.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        let driver = state.driver.clone();
-                        let t = target.to_string();
-                        let open_res = tokio::task::spawn_blocking(move || driver.open(&t)).await?;
-                        match open_res {
-                            Ok(_) => { dispatched.insert("open".into(), serde_json::json!({ "ok": true, "target": target })); }
-                            Err(e) => { dispatched.insert("open".into(), serde_json::json!({ "ok": false, "target": target, "error": format!("{e:#}") })); }
-                        }
-                    }
-                    if let Some(cmd) = act.run.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        if state.exec_enabled {
-                            let res = execute_shell(ExecRequest { command: cmd.to_string(), cwd: None, timeout_ms: 15_000, stdin: None }, state.display.as_deref()).await;
-                            match res {
-                                Ok(r) => { dispatched.insert("run".into(), serde_json::json!({ "ok": r.ok, "exit_code": r.exit_code, "stdout": r.stdout, "stderr": r.stderr })); }
-                                Err(e) => { dispatched.insert("run".into(), serde_json::json!({ "ok": false, "error": format!("{e:#}") })); }
-                            }
-                        } else {
-                            dispatched.insert("run".into(), serde_json::json!({ "ok": false, "error": "exec is disabled on this server" }));
-                        }
-                    }
-                }
-
-                return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({
-                    "ok": true,
-                    "widget_id": spec.id,
-                    "action_id": req.action_id,
-                    "matched": matched.is_some(),
-                    "dispatched": dispatched,
-                }))));
-            }
-        }
+    if let Some(resp) = comms::dispatch_comms(state, method, path, body, &caller).await? {
+        return Ok(Some(resp));
     }
 
     Ok(None)

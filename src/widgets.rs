@@ -203,10 +203,12 @@ pub struct NotificationRecord {
     pub target: Option<String>,
     #[serde(default)]
     pub silent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dedupe_key: Option<String>,
     pub created_at_ms: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CreateNotificationRequest {
     pub title: String,
     pub body: String,
@@ -220,16 +222,140 @@ pub struct CreateNotificationRequest {
     pub silent: bool,
 }
 
+/// Extended notification request supporting optional in-place deduplication (dedupe_key / apns-collapse-id).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NotifyRequest {
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub widget_id: Option<String>,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub silent: bool,
+    #[serde(default)]
+    pub dedupe_key: Option<String>,
+}
+
+impl From<CreateNotificationRequest> for NotifyRequest {
+    fn from(r: CreateNotificationRequest) -> Self {
+        Self {
+            title: r.title,
+            body: r.body,
+            source: r.source,
+            widget_id: r.widget_id,
+            target: r.target,
+            silent: r.silent,
+            dedupe_key: None,
+        }
+    }
+}
+
+/// Closed-loop delivery truth returned when pushing a notification.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct NotifyDeliveryReport {
+    /// Whether the native desktop notification command (osascript / notify-send) exited 0.
+    pub desktop_delivered: bool,
+    /// Number of iOS push devices attempted via the APNs relay.
+    pub apns_attempted: usize,
+    /// Number of iOS push devices that returned HTTP 200 from the APNs relay.
+    pub apns_delivered: usize,
+    /// Number of iOS push devices whose delivery failed (non-200 or network error).
+    pub apns_failed: usize,
+    /// Number of stale iOS push device tokens pruned after HTTP 410 from APNs.
+    pub apns_pruned: usize,
+    /// Labels (device_name or truncated token) of registered push devices targeted.
+    pub devices: Vec<String>,
+    /// Actionable warning when delivery could not reach any mobile device or partially failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// Combined notification record and closed-loop delivery report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushNotificationOutcome {
+    pub notification: NotificationRecord,
+    pub delivery: NotifyDeliveryReport,
+    /// True if an existing notification with the same dedupe_key was updated in place.
+    #[serde(default)]
+    pub replaced: bool,
+}
+
+/// Outcome of APNs relay delivery across registered push devices.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ApnsDeliveryOutcome {
+    pub attempted: usize,
+    pub delivered: usize,
+    pub failed: usize,
+    pub pruned: usize,
+    pub devices: Vec<String>,
+}
+
 pub fn notifications_path() -> PathBuf {
     config::world_dir().join("notifications.jsonl")
 }
 
-pub fn push_notification(req: CreateNotificationRequest) -> Result<NotificationRecord> {
+fn persist_notification_record(rec: &NotificationRecord) -> Result<bool> {
+    let path = notifications_path();
+    if let Some(ref key) = rec.dedupe_key {
+        if path.is_file() {
+            let raw = std::fs::read_to_string(&path)
+                .with_context(|| format!("read {}", path.display()))?;
+            let mut records: Vec<NotificationRecord> = raw
+                .lines()
+                .filter_map(|l| serde_json::from_str::<NotificationRecord>(l).ok())
+                .collect();
+            let mut replaced = false;
+            for existing in &mut records {
+                if existing.dedupe_key.as_deref() == Some(key.as_str()) {
+                    *existing = rec.clone();
+                    replaced = true;
+                }
+            }
+            if replaced {
+                let mut seen_key = false;
+                let mut deduped = Vec::with_capacity(records.len());
+                for item in records.into_iter().rev() {
+                    if item.dedupe_key.as_deref() == Some(key.as_str()) {
+                        if seen_key {
+                            continue;
+                        }
+                        seen_key = true;
+                    }
+                    deduped.push(item);
+                }
+                deduped.reverse();
+                let tmp = config::world_dir().join(".notifications.jsonl.tmp");
+                let mut buf = String::new();
+                for item in &deduped {
+                    buf.push_str(&serde_json::to_string(item)?);
+                    buf.push('\n');
+                }
+                std::fs::write(&tmp, buf)
+                    .with_context(|| format!("write temp {}", tmp.display()))?;
+                std::fs::rename(&tmp, &path)
+                    .with_context(|| format!("commit {}", path.display()))?;
+                return Ok(true);
+            }
+        }
+    }
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    writeln!(f, "{}", serde_json::to_string(rec)?)?;
+    Ok(false)
+}
+
+fn build_notification_record(req: NotifyRequest) -> Result<NotificationRecord> {
     ensure!(!req.title.trim().is_empty(), "notification title must not be empty");
     ensure!(!req.body.trim().is_empty(), "notification body must not be empty");
-    config::ensure_private_dir(&config::world_dir())?;
     let now = now_ms();
-    let rec = NotificationRecord {
+    Ok(NotificationRecord {
         id: format!("ntf-{now:x}-{}", std::process::id()),
         title: req.title.trim().to_string(),
         body: req.body.trim().to_string(),
@@ -237,26 +363,102 @@ pub fn push_notification(req: CreateNotificationRequest) -> Result<NotificationR
         widget_id: req.widget_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         target: req.target.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         silent: req.silent,
+        dedupe_key: req.dedupe_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         created_at_ms: now,
-    };
-    let path = notifications_path();
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .with_context(|| format!("open {}", path.display()))?;
-    writeln!(f, "{}", serde_json::to_string(&rec)?)?;
-    if !cfg!(test) {
+    })
+}
+
+/// Push a notification, persist it (honoring optional dedupe_key), synchronously deliver to
+/// desktop and APNs relay (with short timeouts), and return a closed-loop delivery report.
+pub fn push_notification_with_report(
+    req: impl Into<NotifyRequest>,
+) -> Result<(NotificationRecord, NotifyDeliveryReport)> {
+    let outcome = push_notification_outcome(req)?;
+    Ok((outcome.notification, outcome.delivery))
+}
+
+/// Push a notification and return the full structured outcome (record, delivery report, replaced flag).
+pub fn push_notification_outcome(req: impl Into<NotifyRequest>) -> Result<PushNotificationOutcome> {
+    let rec = build_notification_record(req.into())?;
+    config::ensure_private_dir(&config::world_dir())?;
+    let replaced = persist_notification_record(&rec)?;
+
+    let (desktop_delivered, apns) = if cfg!(test) {
+        let devices: Vec<String> = list_push_devices()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|d| d.platform == "ios")
+            .map(format_push_device_label)
+            .collect();
+        (
+            false,
+            ApnsDeliveryOutcome {
+                attempted: 0,
+                delivered: 0,
+                failed: 0,
+                pruned: 0,
+                devices,
+            },
+        )
+    } else {
         let rec_for_desktop = rec.clone();
-        std::thread::spawn(move || {
-            deliver_desktop_notification(&rec_for_desktop);
-        });
-        let rec_for_push = rec.clone();
-        std::thread::spawn(move || {
-            deliver_apns_push(&rec_for_push);
-        });
+        let desktop_handle = std::thread::spawn(move || deliver_desktop_notification(&rec_for_desktop));
+        let apns = deliver_apns_push(&rec);
+        let desktop_delivered = desktop_handle.join().unwrap_or(false);
+        (desktop_delivered, apns)
+    };
+
+    let warning = build_delivery_warning(&apns);
+    let delivery = NotifyDeliveryReport {
+        desktop_delivered,
+        apns_attempted: apns.attempted,
+        apns_delivered: apns.delivered,
+        apns_failed: apns.failed,
+        apns_pruned: apns.pruned,
+        devices: apns.devices,
+        warning,
+    };
+
+    Ok(PushNotificationOutcome {
+        notification: rec,
+        delivery,
+        replaced,
+    })
+}
+
+fn build_delivery_warning(apns: &ApnsDeliveryOutcome) -> Option<String> {
+    if apns.devices.is_empty() && apns.attempted == 0 {
+        return Some(
+            "no paired mobile devices registered for push — open World on iOS and grant notifications, then pull to refresh"
+                .to_string(),
+        );
     }
+    if apns.attempted > 0 && apns.delivered == 0 {
+        return Some(format!(
+            "APNs push failed for all {} registered device(s) ({} failed, {} pruned)",
+            apns.attempted, apns.failed, apns.pruned
+        ));
+    }
+    if apns.failed > 0 {
+        return Some(format!(
+            "APNs push partially failed: {}/{} delivered ({} failed, {} pruned)",
+            apns.delivered, apns.attempted, apns.failed, apns.pruned
+        ));
+    }
+    None
+}
+
+fn format_push_device_label(dev: PushDevice) -> String {
+    let short_tok: String = dev.token.chars().take(8).collect();
+    match dev.device_name {
+        Some(name) if !name.is_empty() => format!("{name} ({short_tok}…)"),
+        _ => format!("{} ({short_tok}…)", dev.platform),
+    }
+}
+
+/// Backwards-compatible wrapper that pushes a notification and returns only the persisted record.
+pub fn push_notification(req: CreateNotificationRequest) -> Result<NotificationRecord> {
+    let (rec, _report) = push_notification_with_report(req)?;
     Ok(rec)
 }
 
@@ -372,11 +574,13 @@ fn current_host_label() -> String {
         .unwrap_or_else(|| "World".to_string())
 }
 
-/// Fire-and-forget APNs push delivery for every paired mobile device via the stateless relay.
-pub fn deliver_apns_push(rec: &NotificationRecord) {
+/// Deliver APNs push notifications to every paired mobile device via the stateless relay.
+/// Uses a short 5s timeout per device and returns actual delivery/failure/pruning counts.
+pub fn deliver_apns_push(rec: &NotificationRecord) -> ApnsDeliveryOutcome {
+    let mut outcome = ApnsDeliveryOutcome::default();
     let devices = match list_push_devices() {
         Ok(d) if !d.is_empty() => d,
-        _ => return,
+        _ => return outcome,
     };
     let relay = push_relay_url();
     let server_name = current_host_label();
@@ -385,9 +589,14 @@ pub fn deliver_apns_push(rec: &NotificationRecord) {
         if dev.platform != "ios" {
             continue;
         }
-        let payload = serde_json::json!({
-            "token": dev.token,
-            "sandbox": dev.sandbox,
+        let token = dev.token.clone();
+        let sandbox = dev.sandbox;
+        outcome.devices.push(format_push_device_label(dev));
+        outcome.attempted += 1;
+
+        let mut payload = serde_json::json!({
+            "token": token,
+            "sandbox": sandbox,
             "id": rec.id,
             "title": rec.title,
             "body": rec.body,
@@ -397,50 +606,72 @@ pub fn deliver_apns_push(rec: &NotificationRecord) {
             "silent": rec.silent,
             "server_name": server_name,
         });
+        if let Some(ref collapse) = rec.dedupe_key {
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert("collapse_id".to_string(), serde_json::json!(collapse));
+                obj.insert("apns_collapse_id".to_string(), serde_json::json!(collapse));
+            }
+        }
         let Ok(body_str) = serde_json::to_string(&payload) else {
+            outcome.failed += 1;
             continue;
         };
-        let out = std::process::Command::new("curl")
-            .args([
-                "-sS",
-                "--max-time",
-                "8",
-                "-o",
-                "/dev/null",
-                "-w",
-                "%{http_code}",
-                "-X",
-                "POST",
-                "-H",
-                "Content-Type: application/json",
-                "--data-binary",
-                &body_str,
-                &relay,
-            ])
-            .output();
-        if let Ok(o) = out {
-            let code = String::from_utf8_lossy(&o.stdout).trim().to_string();
-            if code == "410" {
-                to_prune.push(dev.token);
+        let mut cmd = std::process::Command::new("curl");
+        cmd.args([
+            "-sS",
+            "--max-time",
+            "5",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{http_code}",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+        ]);
+        if let Some(ref collapse) = rec.dedupe_key {
+            cmd.args(["-H", &format!("apns-collapse-id: {collapse}")]);
+        }
+        cmd.args(["--data-binary", &body_str, &relay]);
+
+        match cmd.output() {
+            Ok(o) => {
+                let code = String::from_utf8_lossy(&o.stdout).trim().to_string();
+                if o.status.success() && code == "200" {
+                    outcome.delivered += 1;
+                } else {
+                    outcome.failed += 1;
+                    if code == "410" {
+                        to_prune.push(token);
+                    }
+                }
+            }
+            Err(_) => {
+                outcome.failed += 1;
             }
         }
     }
     for stale in to_prune {
-        let _ = unregister_push_device(&stale);
+        if unregister_push_device(&stale).unwrap_or(false) {
+            outcome.pruned += 1;
+        }
     }
+    outcome
 }
 
-/// Best-effort native desktop notification on macOS (osascript) or Linux (notify-send).
-/// Skipped when WORLD_NO_DESKTOP_NOTIFY=1 or when the notification is silent.
-pub fn deliver_desktop_notification(rec: &NotificationRecord) {
+/// Native desktop notification on macOS (osascript) or Linux (notify-send).
+/// Returns true iff the notification command exited with status 0.
+/// Skipped (returns false) when WORLD_NO_DESKTOP_NOTIFY=1 or when the notification is silent.
+pub fn deliver_desktop_notification(rec: &NotificationRecord) -> bool {
     if rec.silent {
-        return;
+        return false;
     }
     if std::env::var("WORLD_NO_DESKTOP_NOTIFY")
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false)
     {
-        return;
+        return false;
     }
     #[cfg(target_os = "macos")]
     {
@@ -455,19 +686,27 @@ pub fn deliver_desktop_notification(rec: &NotificationRecord) {
         } else {
             format!(r#"display notification "{body}" with title "{title}" sound name "default""#)
         };
-        let _ = std::process::Command::new("/usr/bin/osascript")
+        return std::process::Command::new("/usr/bin/osascript")
             .args(["-e", &script])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status();
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("notify-send")
+        return std::process::Command::new("notify-send")
             .args(["-a", "World", &rec.title, &rec.body])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
-            .status();
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        false
     }
 }
 
@@ -666,6 +905,753 @@ pub fn render_terminal_qr(payload: &str) -> Result<String> {
     Ok(out)
 }
 
+/// Canonical JSON Schema, size budgets, and working examples for World widgets.
+///
+/// Designed to be printed directly by world widget schema / world widgets schema so agents
+/// and humans can author valid, well-proportioned widgets without reading source code.
+pub fn widget_schema_json() -> serde_json::Value {
+    serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://world.abhia.dev/schemas/widget-spec.v1.json",
+        "title": "World WidgetSpec",
+        "description": "Declarative, glanceable card rendered natively by World iOS WidgetKit and in-app views.",
+        "size_budgets": {
+            "small": {
+                "grid_units": "2U (2x2)",
+                "recommended_max_items": 2,
+                "hard_max_items": 3,
+                "recommended_max_actions": 1,
+                "hard_max_actions": 2,
+                "max_list_items": 3,
+                "max_title_chars": 24,
+                "max_label_chars": 22,
+                "max_value_chars": 16,
+                "max_text_chars": 80,
+                "notes": "Small widgets are square and compact; prefer 1 hero stat + 1 status/row or a short 2-3 item list."
+            },
+            "medium": {
+                "grid_units": "4U (4x2)",
+                "recommended_max_items": 4,
+                "hard_max_items": 6,
+                "recommended_max_actions": 2,
+                "hard_max_actions": 4,
+                "max_list_items": 4,
+                "max_title_chars": 36,
+                "max_label_chars": 36,
+                "max_value_chars": 24,
+                "max_text_chars": 160,
+                "notes": "Medium widgets are wide; great for a stat + 2-3 status/rows + 1-2 quick action buttons."
+            },
+            "large": {
+                "grid_units": "6U (4x4)",
+                "recommended_max_items": 6,
+                "hard_max_items": 8,
+                "recommended_max_actions": 3,
+                "hard_max_actions": 4,
+                "max_list_items": 6,
+                "max_title_chars": 40,
+                "max_label_chars": 44,
+                "max_value_chars": 28,
+                "max_text_chars": 280,
+                "notes": "Large widgets are full dashboards; combine stats, progress bars, rows, checklists, and up to 4 actions."
+            }
+        },
+        "type": "object",
+        "required": ["title"],
+        "additionalProperties": false,
+        "properties": {
+            "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "description": "Filename-safe slug (supplied via URL path or CLI arg on upsert)."
+            },
+            "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 48,
+                "description": "Header title shown at the top of the widget."
+            },
+            "subtitle": {
+                "type": "string",
+                "maxLength": 32,
+                "description": "Optional short muted subtitle beside the title (e.g. 'prod', 'main')."
+            },
+            "icon": {
+                "type": "string",
+                "description": "Optional SF Symbol name rendered in the header (e.g. 'bolt.fill', 'cpu', 'tray.fill', 'sparkles')."
+            },
+            "accent": {
+                "type": "string",
+                "description": "Accent color token: 'blue' | 'green' | 'orange' | 'red' | 'purple' | 'neutral' | '#RRGGBB'."
+            },
+            "sizes": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["small", "medium", "large"] },
+                "default": ["small", "medium"],
+                "description": "WidgetKit size families this widget is designed for."
+            },
+            "items": {
+                "type": "array",
+                "description": "Ordered content blocks rendered inside the widget body.",
+                "items": { "$ref": "#/$defs/WidgetItem" }
+            },
+            "actions": {
+                "type": "array",
+                "maxItems": 4,
+                "description": "Optional 1-tap interactive buttons (iOS 17+ WidgetKit + in-app).",
+                "items": { "$ref": "#/$defs/WidgetAction" }
+            },
+            "open_target": {
+                "type": "string",
+                "description": "Optional deep link when tapping the widget body (e.g. 'app:triage-deck', 'display:disp-1')."
+            },
+            "refresh_secs": {
+                "type": "integer",
+                "minimum": 15,
+                "description": "Suggested WidgetKit timeline refresh interval in seconds."
+            },
+            "notify": {
+                "type": "string",
+                "description": "Optional non-critical notification banner emitted when this widget is upserted."
+            },
+            "updated_at_ms": {
+                "type": "integer",
+                "readOnly": true,
+                "description": "Server-assigned Unix timestamp in milliseconds."
+            }
+        },
+        "$defs": {
+            "Tone": {
+                "type": "string",
+                "enum": ["ok", "good", "green", "warn", "warning", "pending", "orange", "err", "error", "bad", "red", "info", "blue", "neutral"],
+                "description": "Semantic color tone for deltas, badges, and status dots."
+            },
+            "WidgetItem": {
+                "oneOf": [
+                    {
+                        "title": "stat",
+                        "description": "Big hero metric with label and optional delta (alias: 'metric').",
+                        "type": "object",
+                        "required": ["kind", "label", "value"],
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["stat", "metric"] },
+                            "label": { "type": "string" },
+                            "value": { "type": "string" },
+                            "delta": { "type": "string" },
+                            "tone": { "$ref": "#/$defs/Tone" }
+                        }
+                    },
+                    {
+                        "title": "row",
+                        "description": "Key-value row with optional right-aligned value and badge (aliases: 'key_value', 'kv').",
+                        "type": "object",
+                        "required": ["kind", "label"],
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["row", "key_value", "kv"] },
+                            "label": { "type": "string" },
+                            "value": { "type": "string" },
+                            "badge": { "type": "string" },
+                            "tone": { "$ref": "#/$defs/Tone" }
+                        }
+                    },
+                    {
+                        "title": "list",
+                        "description": "Compact bullet list with optional section heading.",
+                        "type": "object",
+                        "required": ["kind", "items"],
+                        "properties": {
+                            "kind": { "type": "string", "const": "list" },
+                            "heading": { "type": "string" },
+                            "items": { "type": "array", "items": { "type": "string" } }
+                        }
+                    },
+                    {
+                        "title": "status",
+                        "description": "Status dot + label + state + optional detail.",
+                        "type": "object",
+                        "required": ["kind", "label", "state"],
+                        "properties": {
+                            "kind": { "type": "string", "const": "status" },
+                            "label": { "type": "string" },
+                            "state": { "type": "string" },
+                            "detail": { "type": "string" },
+                            "tone": { "$ref": "#/$defs/Tone" }
+                        }
+                    },
+                    {
+                        "title": "progress",
+                        "description": "Horizontal progress bar with value in 0.0..=1.0 and optional detail label.",
+                        "type": "object",
+                        "required": ["kind", "label", "value"],
+                        "properties": {
+                            "kind": { "type": "string", "const": "progress" },
+                            "label": { "type": "string" },
+                            "value": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+                            "detail": { "type": "string" }
+                        }
+                    },
+                    {
+                        "title": "text",
+                        "description": "Plain body text or muted status note.",
+                        "type": "object",
+                        "required": ["kind", "text"],
+                        "properties": {
+                            "kind": { "type": "string", "const": "text" },
+                            "text": { "type": "string" },
+                            "muted": { "type": "boolean" }
+                        }
+                    }
+                ]
+            },
+            "WidgetAction": {
+                "type": "object",
+                "required": ["id", "label"],
+                "description": "Interactive 1-tap button; provide at least one of 'ask', 'open', 'run', or 'payload'.",
+                "properties": {
+                    "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "label": { "type": "string", "minLength": 1, "maxLength": 24 },
+                    "icon": { "type": "string", "description": "Optional SF Symbol name." },
+                    "style": { "type": "string", "enum": ["primary", "secondary", "destructive"], "default": "secondary" },
+                    "ask": { "type": "string", "description": "Prompt submitted to /ask when tapped." },
+                    "open": { "type": "string", "description": "App, URL, or target to open on the server." },
+                    "run": { "type": "string", "description": "Shell command to run on the server." },
+                    "payload": { "description": "Arbitrary JSON payload forwarded with widget.action." }
+                }
+            }
+        },
+        "examples": {
+            "small": {
+                "title": "CI",
+                "subtitle": "main",
+                "icon": "checkmark.seal.fill",
+                "accent": "green",
+                "sizes": ["small"],
+                "items": [
+                    { "kind": "stat", "label": "Passing", "value": "52/52", "delta": "100%", "tone": "ok" },
+                    { "kind": "status", "label": "Release", "state": "Live", "tone": "ok" }
+                ],
+                "actions": [
+                    { "id": "rerun", "label": "Rerun", "icon": "arrow.clockwise", "style": "primary", "ask": "Rerun latest CI workflow" }
+                ]
+            },
+            "medium": {
+                "title": "Deploys",
+                "subtitle": "prod",
+                "icon": "bolt.fill",
+                "accent": "blue",
+                "sizes": ["medium"],
+                "items": [
+                    { "kind": "stat", "label": "Healthy", "value": "4/4", "delta": "+0", "tone": "ok" },
+                    { "kind": "row", "label": "world.abhia.dev", "value": "18ms", "badge": "200", "tone": "ok" },
+                    { "kind": "progress", "label": "Rollout", "value": 0.75, "detail": "3/4 regions" }
+                ],
+                "actions": [
+                    { "id": "deploy", "label": "Deploy", "icon": "paperplane.fill", "style": "primary", "ask": "Deploy latest main to prod" },
+                    { "id": "logs", "label": "Logs", "icon": "doc.text", "open": "https://world.abhia.dev" }
+                ],
+                "refresh_secs": 60
+            },
+            "large": {
+                "title": "Agent Cockpit",
+                "subtitle": "linux-box",
+                "icon": "sparkles",
+                "accent": "purple",
+                "sizes": ["large"],
+                "items": [
+                    { "kind": "stat", "label": "Active Tasks", "value": "3", "delta": "2 green", "tone": "ok" },
+                    { "kind": "status", "label": "Display :125", "state": "Agent", "detail": "Chrome CDP", "tone": "ok" },
+                    { "kind": "progress", "label": "E2E Suite", "value": 0.85, "detail": "17/20" },
+                    { "kind": "row", "label": "Queue", "value": "1 pending", "badge": "low", "tone": "info" },
+                    { "kind": "list", "heading": "Recent", "items": ["v0.4.2 CLI slim-down", "APNs push verified", "Widget schema shipped"] },
+                    { "kind": "text", "text": "All systems nominal. Tap an action to intervene.", "muted": true }
+                ],
+                "actions": [
+                    { "id": "status", "label": "Status", "icon": "waveform.path.ecg", "style": "primary", "ask": "Summarize current agent status" },
+                    { "id": "pause", "label": "Pause", "icon": "pause.fill", "style": "secondary", "ask": "Pause background agent tasks" },
+                    { "id": "stop", "label": "Stop", "icon": "stop.fill", "style": "destructive", "ask": "Stop active virtual displays" }
+                ],
+                "open_target": "app:triage-deck",
+                "refresh_secs": 30
+            }
+        }
+    })
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SizeBudget {
+    name: &'static str,
+    max_items: usize,
+    max_actions: usize,
+    max_list_items: usize,
+    max_title: usize,
+    max_label: usize,
+    max_value: usize,
+    max_text: usize,
+}
+
+fn budget_for_size(size: WidgetSize) -> SizeBudget {
+    match size {
+        WidgetSize::Small => SizeBudget {
+            name: "small",
+            max_items: 3,
+            max_actions: 2,
+            max_list_items: 3,
+            max_title: 24,
+            max_label: 22,
+            max_value: 16,
+            max_text: 80,
+        },
+        WidgetSize::Medium => SizeBudget {
+            name: "medium",
+            max_items: 6,
+            max_actions: 4,
+            max_list_items: 4,
+            max_title: 36,
+            max_label: 36,
+            max_value: 24,
+            max_text: 160,
+        },
+        WidgetSize::Large => SizeBudget {
+            name: "large",
+            max_items: 8,
+            max_actions: 4,
+            max_list_items: 6,
+            max_title: 40,
+            max_label: 44,
+            max_value: 28,
+            max_text: 280,
+        },
+    }
+}
+
+fn is_valid_accent(accent: &str) -> bool {
+    let a = accent.trim();
+    if matches!(
+        a.to_ascii_lowercase().as_str(),
+        "blue" | "green" | "orange" | "red" | "purple" | "neutral"
+    ) {
+        return true;
+    }
+    a.len() == 7 && a.starts_with('#') && a[1..].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Validate a WidgetSpec against WidgetKit layout budgets and structural constraints.
+/// Returns human- and agent-readable warnings (empty Vec means clean).
+pub fn validate_widget_spec(spec: &WidgetSpec) -> Vec<String> {
+    let mut warnings = Vec::new();
+
+    if let Err(e) = validate_widget_id(&spec.id) {
+        warnings.push(format!("invalid widget id: {e}"));
+    }
+    if spec.title.trim().is_empty() {
+        warnings.push("title must not be empty".to_string());
+    }
+    if spec.sizes.is_empty() {
+        warnings.push("sizes is empty; iOS defaults to [small, medium]".to_string());
+    }
+    if let Some(ref accent) = spec.accent {
+        if !is_valid_accent(accent) {
+            warnings.push(format!(
+                "accent '{accent}' is not a standard token (blue|green|orange|red|purple|neutral|#RRGGBB)"
+            ));
+        }
+    }
+    if let Some(secs) = spec.refresh_secs {
+        if secs < 15 {
+            warnings.push(format!(
+                "refresh_secs={secs} is below 15s; iOS WidgetKit throttles rapid reloads"
+            ));
+        }
+    }
+    if spec.items.is_empty() && spec.actions.is_empty() {
+        warnings.push("widget has no items and no actions; card will render empty".to_string());
+    }
+
+    let sizes = if spec.sizes.is_empty() {
+        default_sizes()
+    } else {
+        spec.sizes.clone()
+    };
+    let tightest = if sizes.contains(&WidgetSize::Small) {
+        WidgetSize::Small
+    } else if sizes.contains(&WidgetSize::Medium) {
+        WidgetSize::Medium
+    } else {
+        WidgetSize::Large
+    };
+    let budget = budget_for_size(tightest);
+
+    let title_len = spec.title.chars().count();
+    if title_len > budget.max_title {
+        warnings.push(format!(
+            "title is {title_len} chars (recommended <= {} for {} widgets; will truncate)",
+            budget.max_title, budget.name
+        ));
+    }
+    if spec.items.len() > budget.max_items {
+        warnings.push(format!(
+            "widget has {} items, exceeding {} budget of {} (extra items will be clipped on iOS)",
+            spec.items.len(),
+            budget.name,
+            budget.max_items
+        ));
+    }
+    if spec.actions.len() > budget.max_actions {
+        warnings.push(format!(
+            "widget has {} actions, exceeding {} budget of {} (extra actions will be hidden on iOS)",
+            spec.actions.len(),
+            budget.name,
+            budget.max_actions
+        ));
+    }
+
+    for (idx, item) in spec.items.iter().enumerate() {
+        match item {
+            WidgetItem::Stat { label, value, .. } => {
+                if label.trim().is_empty() {
+                    warnings.push(format!("items[{idx}] (stat): label is empty"));
+                } else if label.chars().count() > budget.max_label {
+                    warnings.push(format!(
+                        "items[{idx}] (stat): label '{}' is {} chars (recommended <= {} for {})",
+                        truncate_str(label, 20),
+                        label.chars().count(),
+                        budget.max_label,
+                        budget.name
+                    ));
+                }
+                if value.trim().is_empty() {
+                    warnings.push(format!("items[{idx}] (stat): value is empty"));
+                } else if value.chars().count() > budget.max_value {
+                    warnings.push(format!(
+                        "items[{idx}] (stat): value '{}' is {} chars (recommended <= {} for {})",
+                        truncate_str(value, 16),
+                        value.chars().count(),
+                        budget.max_value,
+                        budget.name
+                    ));
+                }
+            }
+            WidgetItem::Row { label, value, .. } => {
+                if label.trim().is_empty() {
+                    warnings.push(format!("items[{idx}] (row): label is empty"));
+                } else if label.chars().count() > budget.max_label {
+                    warnings.push(format!(
+                        "items[{idx}] (row): label '{}' is {} chars (recommended <= {} for {})",
+                        truncate_str(label, 20),
+                        label.chars().count(),
+                        budget.max_label,
+                        budget.name
+                    ));
+                }
+                if let Some(v) = value {
+                    if v.chars().count() > budget.max_value {
+                        warnings.push(format!(
+                            "items[{idx}] (row): value '{}' is {} chars (recommended <= {} for {})",
+                            truncate_str(v, 16),
+                            v.chars().count(),
+                            budget.max_value,
+                            budget.name
+                        ));
+                    }
+                }
+            }
+            WidgetItem::List { items, .. } => {
+                if items.is_empty() {
+                    warnings.push(format!("items[{idx}] (list): items array is empty"));
+                } else if items.len() > budget.max_list_items {
+                    warnings.push(format!(
+                        "items[{idx}] (list): has {} entries, exceeding {} limit of {} (rest clipped)",
+                        items.len(),
+                        budget.name,
+                        budget.max_list_items
+                    ));
+                }
+            }
+            WidgetItem::Status { label, state, .. } => {
+                if label.trim().is_empty() {
+                    warnings.push(format!("items[{idx}] (status): label is empty"));
+                } else if label.chars().count() > budget.max_label {
+                    warnings.push(format!(
+                        "items[{idx}] (status): label '{}' is {} chars (recommended <= {} for {})",
+                        truncate_str(label, 20),
+                        label.chars().count(),
+                        budget.max_label,
+                        budget.name
+                    ));
+                }
+                if state.trim().is_empty() {
+                    warnings.push(format!("items[{idx}] (status): state is empty"));
+                }
+            }
+            WidgetItem::Progress { label, value, .. } => {
+                if label.trim().is_empty() {
+                    warnings.push(format!("items[{idx}] (progress): label is empty"));
+                }
+                if !value.is_finite() || *value < 0.0 || *value > 1.0 {
+                    warnings.push(format!(
+                        "items[{idx}] (progress): value {value} is outside 0.0..=1.0 (will be clamped)"
+                    ));
+                }
+            }
+            WidgetItem::Text { text, .. } => {
+                if text.trim().is_empty() {
+                    warnings.push(format!("items[{idx}] (text): text is empty"));
+                } else if text.chars().count() > budget.max_text {
+                    warnings.push(format!(
+                        "items[{idx}] (text): text is {} chars (recommended <= {} for {})",
+                        text.chars().count(),
+                        budget.max_text,
+                        budget.name
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut seen_action_ids = std::collections::HashSet::new();
+    for (idx, act) in spec.actions.iter().enumerate() {
+        let aid = act.id.trim();
+        if aid.is_empty() {
+            warnings.push(format!("actions[{idx}]: id must not be empty"));
+        } else if !seen_action_ids.insert(aid.to_string()) {
+            warnings.push(format!("actions[{idx}]: duplicate action id '{aid}'"));
+        }
+        if act.label.trim().is_empty() {
+            warnings.push(format!("actions[{idx}] ('{aid}'): label must not be empty"));
+        } else if act.label.chars().count() > 24 {
+            warnings.push(format!(
+                "actions[{idx}] ('{aid}'): label is {} chars (recommended <= 24)",
+                act.label.chars().count()
+            ));
+        }
+        if let Some(ref style) = act.style {
+            if !matches!(
+                style.trim().to_ascii_lowercase().as_str(),
+                "primary" | "secondary" | "destructive"
+            ) {
+                warnings.push(format!(
+                    "actions[{idx}] ('{aid}'): unknown style '{style}' (expected primary|secondary|destructive)"
+                ));
+            }
+        }
+        if act.ask.is_none() && act.open.is_none() && act.run.is_none() && act.payload.is_none() {
+            warnings.push(format!(
+                "actions[{idx}] ('{aid}'): has no ask/open/run/payload handler"
+            ));
+        }
+    }
+
+    warnings
+}
+
+fn truncate_str(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    if max_chars <= 1 {
+        return "…".to_string();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
+}
+
+fn pad_box_line(content: &str, inner_width: usize) -> String {
+    let clipped = truncate_str(content, inner_width);
+    let len = clipped.chars().count();
+    let pad = inner_width.saturating_sub(len);
+    format!("│ {clipped}{} │", " ".repeat(pad))
+}
+
+fn render_progress_bar(value: f32, width: usize) -> String {
+    let clamped = if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let filled = ((clamped * width as f32).round() as usize).min(width);
+    let empty = width.saturating_sub(filled);
+    format!("{}{}", "█".repeat(filled), "░".repeat(empty))
+}
+
+/// Render a crisp ASCII box preview of how a widget will appear on iOS (small/medium/large),
+/// including any budget/validation warnings below the card.
+pub fn render_widget_ascii_preview(spec: &WidgetSpec) -> String {
+    let preview_size = spec
+        .sizes
+        .first()
+        .copied()
+        .unwrap_or(WidgetSize::Medium);
+    let budget = budget_for_size(preview_size);
+    let inner_width: usize = match preview_size {
+        WidgetSize::Small => 26,
+        WidgetSize::Medium => 46,
+        WidgetSize::Large => 46,
+    };
+
+    let mut lines: Vec<String> = Vec::new();
+    let size_badge = match preview_size {
+        WidgetSize::Small => "SMALL 2U",
+        WidgetSize::Medium => "MEDIUM 4U",
+        WidgetSize::Large => "LARGE 6U",
+    };
+
+    let top_label = format!(" {} ({}) ", spec.id, size_badge);
+    let top_label_len = top_label.chars().count();
+    let border_total = inner_width + 2;
+    let top_line = if top_label_len < border_total {
+        let rem = border_total - top_label_len;
+        format!("╭{}{}╮", top_label, "─".repeat(rem))
+    } else {
+        format!("╭{}╮", "─".repeat(border_total))
+    };
+    lines.push(top_line);
+
+    let mut header = String::new();
+    if let Some(ref icon) = spec.icon {
+        header.push_str(&format!("[{}] ", truncate_str(icon, 8)));
+    }
+    header.push_str(&spec.title);
+    if let Some(ref sub) = spec.subtitle {
+        header.push_str(&format!(" · {sub}"));
+    }
+    lines.push(pad_box_line(&header, inner_width));
+    lines.push(format!("├{}┤", "─".repeat(border_total)));
+
+    if spec.items.is_empty() {
+        lines.push(pad_box_line("(no items)", inner_width));
+    } else {
+        for item in spec.items.iter().take(budget.max_items) {
+            match item {
+                WidgetItem::Stat {
+                    label,
+                    value,
+                    delta,
+                    ..
+                } => {
+                    let mut s = format!("{value}  {label}");
+                    if let Some(d) = delta {
+                        s.push_str(&format!(" ({d})"));
+                    }
+                    lines.push(pad_box_line(&s, inner_width));
+                }
+                WidgetItem::Row {
+                    label,
+                    value,
+                    badge,
+                    ..
+                } => {
+                    let mut right = String::new();
+                    if let Some(v) = value {
+                        right.push_str(v);
+                    }
+                    if let Some(b) = badge {
+                        if !right.is_empty() {
+                            right.push(' ');
+                        }
+                        right.push_str(&format!("[{b}]"));
+                    }
+                    let line = if right.is_empty() {
+                        label.clone()
+                    } else {
+                        let avail_label = inner_width.saturating_sub(right.chars().count() + 1);
+                        let l = truncate_str(label, avail_label);
+                        let gap = inner_width
+                            .saturating_sub(l.chars().count() + right.chars().count())
+                            .max(1);
+                        format!("{l}{}{right}", " ".repeat(gap))
+                    };
+                    lines.push(pad_box_line(&line, inner_width));
+                }
+                WidgetItem::List { heading, items } => {
+                    if let Some(h) = heading {
+                        lines.push(pad_box_line(&h.to_ascii_uppercase(), inner_width));
+                    }
+                    for entry in items.iter().take(budget.max_list_items) {
+                        lines.push(pad_box_line(&format!("• {entry}"), inner_width));
+                    }
+                    if items.len() > budget.max_list_items {
+                        lines.push(pad_box_line(
+                            &format!("… +{} more clipped", items.len() - budget.max_list_items),
+                            inner_width,
+                        ));
+                    }
+                }
+                WidgetItem::Status {
+                    label,
+                    state,
+                    detail,
+                    ..
+                } => {
+                    let mut right = state.clone();
+                    if let Some(d) = detail {
+                        if preview_size != WidgetSize::Small {
+                            right.push_str(&format!(" · {d}"));
+                        }
+                    }
+                    let left = format!("● {label}");
+                    let avail_left = inner_width.saturating_sub(right.chars().count() + 1);
+                    let l = truncate_str(&left, avail_left);
+                    let gap = inner_width
+                        .saturating_sub(l.chars().count() + right.chars().count())
+                        .max(1);
+                    lines.push(pad_box_line(&format!("{l}{}{right}", " ".repeat(gap)), inner_width));
+                }
+                WidgetItem::Progress {
+                    label,
+                    value,
+                    detail,
+                } => {
+                    let pct = detail
+                        .clone()
+                        .unwrap_or_else(|| format!("{}%", (value.clamp(0.0, 1.0) * 100.0).round() as u32));
+                    let avail_l = inner_width.saturating_sub(pct.chars().count() + 1);
+                    let l = truncate_str(label, avail_l);
+                    let gap = inner_width
+                        .saturating_sub(l.chars().count() + pct.chars().count())
+                        .max(1);
+                    lines.push(pad_box_line(&format!("{l}{}{pct}", " ".repeat(gap)), inner_width));
+                    lines.push(pad_box_line(&render_progress_bar(*value, inner_width), inner_width));
+                }
+                WidgetItem::Text { text, .. } => {
+                    lines.push(pad_box_line(text, inner_width));
+                }
+            }
+        }
+        if spec.items.len() > budget.max_items {
+            lines.push(pad_box_line(
+                &format!("… +{} clipped ({})", spec.items.len() - budget.max_items, budget.name),
+                inner_width,
+            ));
+        }
+    }
+
+    if !spec.actions.is_empty() {
+        lines.push(format!("├{}┤", "─".repeat(border_total)));
+        let bar: String = spec
+            .actions
+            .iter()
+            .take(budget.max_actions)
+            .map(|a| format!("[ {} ]", a.label))
+            .collect::<Vec<_>>()
+            .join(" ");
+        lines.push(pad_box_line(&bar, inner_width));
+    }
+
+    lines.push(format!("╰{}╯", "─".repeat(border_total)));
+
+    let warnings = validate_widget_spec(spec);
+    if !warnings.is_empty() {
+        lines.push(format!("Warnings ({}):", warnings.len()));
+        for w in warnings {
+            lines.push(format!("  ! {w}"));
+        }
+    }
+
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -779,5 +1765,262 @@ mod tests {
         let qr = render_terminal_qr(&pair).unwrap();
         assert!(qr.lines().count() >= 10);
         assert!(qr.contains('█') || qr.contains('▀') || qr.contains('▄'));
+    }
+
+    #[test]
+    fn widget_schema_is_complete_and_examples_validate() {
+        let schema = widget_schema_json();
+        assert_eq!(schema["title"], "World WidgetSpec");
+
+        for size in ["small", "medium", "large"] {
+            assert!(
+                schema["size_budgets"][size].is_object(),
+                "missing size budget for {size}"
+            );
+            let ex = &schema["examples"][size];
+            assert!(ex.is_object(), "missing example for {size}");
+
+            let req: UpsertWidgetRequest =
+                serde_json::from_value(ex.clone()).expect("example should deserialize");
+            let spec = WidgetSpec {
+                id: format!("example-{size}"),
+                title: req.title,
+                subtitle: req.subtitle,
+                icon: req.icon,
+                accent: req.accent,
+                sizes: req.sizes.unwrap_or_else(default_sizes),
+                items: req.items,
+                actions: req.actions,
+                open_target: req.open_target,
+                refresh_secs: req.refresh_secs,
+                notify: req.notify,
+                updated_at_ms: 0,
+            };
+            let warnings = validate_widget_spec(&spec);
+            assert!(
+                warnings.is_empty(),
+                "example '{size}' should have 0 warnings, got: {warnings:?}"
+            );
+        }
+
+        let kinds: Vec<&str> = schema["$defs"]["WidgetItem"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["title"].as_str())
+            .collect();
+        assert_eq!(kinds, vec!["stat", "row", "list", "status", "progress", "text"]);
+    }
+
+    #[test]
+    fn validate_widget_spec_catches_budget_and_field_errors() {
+        let bad = WidgetSpec {
+            id: "bad-widget".into(),
+            title: "This title is way too long for a small iOS widget card".into(),
+            subtitle: None,
+            icon: None,
+            accent: Some("neon-pink".into()),
+            sizes: vec![WidgetSize::Small],
+            items: vec![
+                WidgetItem::Stat {
+                    label: "A".into(),
+                    value: "1".into(),
+                    delta: None,
+                    tone: None,
+                },
+                WidgetItem::Progress {
+                    label: "Build".into(),
+                    value: 1.5,
+                    detail: None,
+                },
+                WidgetItem::List {
+                    heading: None,
+                    items: vec!["1".into(), "2".into(), "3".into(), "4".into()],
+                },
+                WidgetItem::Text {
+                    text: "overflow fourth item".into(),
+                    muted: None,
+                },
+            ],
+            actions: vec![
+                WidgetAction {
+                    id: "".into(),
+                    label: "Empty ID".into(),
+                    icon: None,
+                    style: Some("weird".into()),
+                    ask: None,
+                    open: None,
+                    run: None,
+                    payload: None,
+                },
+                WidgetAction {
+                    id: "dup".into(),
+                    label: "One".into(),
+                    icon: None,
+                    style: None,
+                    ask: Some("hi".into()),
+                    open: None,
+                    run: None,
+                    payload: None,
+                },
+                WidgetAction {
+                    id: "dup".into(),
+                    label: "Two".into(),
+                    icon: None,
+                    style: None,
+                    ask: Some("hi".into()),
+                    open: None,
+                    run: None,
+                    payload: None,
+                },
+            ],
+            open_target: None,
+            refresh_secs: Some(5),
+            notify: None,
+            updated_at_ms: 0,
+        };
+
+        let warnings = validate_widget_spec(&bad);
+        assert!(warnings.iter().any(|w| w.contains("accent")));
+        assert!(warnings.iter().any(|w| w.contains("refresh_secs")));
+        assert!(warnings.iter().any(|w| w.contains("title is")));
+        assert!(warnings.iter().any(|w| w.contains("exceeding small budget of 3")));
+        assert!(warnings.iter().any(|w| w.contains("exceeding small budget of 2")));
+        assert!(warnings.iter().any(|w| w.contains("outside 0.0..=1.0")));
+        assert!(warnings.iter().any(|w| w.contains("exceeding small limit of 3")));
+        assert!(warnings.iter().any(|w| w.contains("id must not be empty")));
+        assert!(warnings.iter().any(|w| w.contains("duplicate action id 'dup'")));
+        assert!(warnings.iter().any(|w| w.contains("unknown style")));
+        assert!(warnings.iter().any(|w| w.contains("no ask/open/run/payload")));
+    }
+
+    #[test]
+    fn render_widget_ascii_preview_renders_box_and_warnings() {
+        let spec = WidgetSpec {
+            id: "deploy-box".into(),
+            title: "Deploys".into(),
+            subtitle: Some("prod".into()),
+            icon: Some("bolt.fill".into()),
+            accent: Some("green".into()),
+            sizes: vec![WidgetSize::Medium],
+            items: vec![
+                WidgetItem::Stat {
+                    label: "Healthy".into(),
+                    value: "4/4".into(),
+                    delta: Some("100%".into()),
+                    tone: Some("ok".into()),
+                },
+                WidgetItem::Progress {
+                    label: "Rollout".into(),
+                    value: 0.5,
+                    detail: Some("2/4".into()),
+                },
+                WidgetItem::Status {
+                    label: "Worker".into(),
+                    state: "Live".into(),
+                    detail: Some("us-west".into()),
+                    tone: Some("ok".into()),
+                },
+            ],
+            actions: vec![WidgetAction {
+                id: "redeploy".into(),
+                label: "Redeploy".into(),
+                icon: None,
+                style: Some("primary".into()),
+                ask: Some("Redeploy prod".into()),
+                open: None,
+                run: None,
+                payload: None,
+            }],
+            open_target: None,
+            refresh_secs: Some(60),
+            notify: None,
+            updated_at_ms: 0,
+        };
+
+        let preview = render_widget_ascii_preview(&spec);
+        assert!(preview.contains("deploy-box (MEDIUM 4U)"));
+        assert!(preview.contains("Deploys · prod"));
+        assert!(preview.contains("4/4  Healthy (100%)"));
+        assert!(preview.contains("█"));
+        assert!(preview.contains("[ Redeploy ]"));
+        assert!(!preview.contains("Warnings"));
+
+        let mut overflow = spec.clone();
+        overflow.sizes = vec![WidgetSize::Small];
+        overflow.items.push(WidgetItem::Text {
+            text: "extra".into(),
+            muted: None,
+        });
+        let preview_warn = render_widget_ascii_preview(&overflow);
+        assert!(preview_warn.contains("SMALL 2U"));
+        assert!(preview_warn.contains("Warnings ("));
+        assert!(preview_warn.contains("+1 clipped (small)"));
+    }
+
+    #[test]
+    fn notification_dedupe_key_replaces_in_place_and_reports_warning() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let tmp = std::env::temp_dir().join(format!(
+            "world-notify-dedupe-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        unsafe {
+            std::env::set_var("WORLD_HOME", &tmp);
+        }
+
+        let out1 = push_notification_outcome(NotifyRequest {
+            title: "Build".into(),
+            body: "Step 1/3".into(),
+            source: Some("ci".into()),
+            widget_id: None,
+            target: None,
+            silent: false,
+            dedupe_key: Some("ci-run-42".into()),
+        })
+        .unwrap();
+        assert!(!out1.replaced);
+        assert_eq!(out1.notification.dedupe_key.as_deref(), Some("ci-run-42"));
+        assert_eq!(out1.delivery.apns_attempted, 0);
+        assert!(
+            out1.delivery
+                .warning
+                .as_deref()
+                .unwrap_or("")
+                .contains("no paired mobile devices registered for push")
+        );
+
+        let _other = push_notification_outcome(CreateNotificationRequest {
+            title: "Other".into(),
+            body: "Unrelated".into(),
+            ..Default::default()
+        })
+        .unwrap();
+
+        let out2 = push_notification_outcome(NotifyRequest {
+            title: "Build".into(),
+            body: "Step 3/3 passed".into(),
+            source: Some("ci".into()),
+            widget_id: None,
+            target: None,
+            silent: false,
+            dedupe_key: Some("ci-run-42".into()),
+        })
+        .unwrap();
+        assert!(out2.replaced);
+
+        let all = list_notifications(None, 50).unwrap();
+        assert_eq!(all.len(), 2, "expected 2 notifications after dedupe, got {all:?}");
+        let ci_rec = all
+            .iter()
+            .find(|r| r.dedupe_key.as_deref() == Some("ci-run-42"))
+            .expect("deduped record should exist");
+        assert_eq!(ci_rec.body, "Step 3/3 passed");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+        unsafe {
+            std::env::remove_var("WORLD_HOME");
+        }
     }
 }

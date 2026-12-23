@@ -538,7 +538,9 @@ mod tests {
         let rendered = rendered_skill_md();
         assert!(rendered.starts_with("---\nname: world\n"));
         assert!(is_managed_by_world(&rendered));
-        assert!(rendered.contains("world displays create"));
+        assert!(rendered.contains("world display new"));
+        assert!(rendered.contains("world do"));
+        assert!(rendered.contains("world widget schema"));
     }
 
     #[test]

@@ -246,11 +246,181 @@ impl EventBus {
     }
 }
 
+/// Self-documenting metadata for a single event kind emitted by World.
+#[derive(Debug, Clone, Copy, serde::Serialize)]
+pub struct EventKindSpec {
+    pub kind: &'static str,
+    pub description: &'static str,
+    pub payload_example: &'static str,
+}
+
+static EVENT_KIND_SPECS: &[EventKindSpec] = &[
+    EventKindSpec {
+        kind: "window_focused",
+        description: "Active desktop window id or app changed",
+        payload_example: r#"{"window":{"id":42,"app":"Chrome","title":"World"},"previous":{"id":41,"app":"Terminal","title":"zsh"}}"#,
+    },
+    EventKindSpec {
+        kind: "title_changed",
+        description: "Active window title changed without changing window id (e.g. tab switch)",
+        payload_example: r#"{"window":{"id":42,"app":"Chrome","title":"Docs"},"previous_title":"World"}"#,
+    },
+    EventKindSpec {
+        kind: "app_launched",
+        description: "A new application appeared in the visible window list",
+        payload_example: r#"{"app":"Slack"}"#,
+    },
+    EventKindSpec {
+        kind: "app_closed",
+        description: "An application disappeared from the visible window list",
+        payload_example: r#"{"app":"Slack"}"#,
+    },
+    EventKindSpec {
+        kind: "clipboard_changed",
+        description: "UTF-8 clipboard text hash changed",
+        payload_example: r#"{"len":11,"hash":"0123456789abcdef","preview":"hello world","text":"hello world"}"#,
+    },
+    EventKindSpec {
+        kind: "idle_changed",
+        description: "User crossed the HID idle threshold (60s)",
+        payload_example: r#"{"idle":true,"idle_ms":60120}"#,
+    },
+    EventKindSpec {
+        kind: "display_created",
+        description: "An isolated virtual display was created",
+        payload_example: r#"{"id":"disp-1a2b3c","name":"QA","display_ref":":125","backend":"xvfb"}"#,
+    },
+    EventKindSpec {
+        kind: "display_destroyed",
+        description: "An isolated virtual display was destroyed",
+        payload_example: r#"{"id":"disp-1a2b3c"}"#,
+    },
+    EventKindSpec {
+        kind: "display_takeover",
+        description: "Human took interactive control of a virtual display (agent inputs paused)",
+        payload_example: r#"{"id":"disp-1a2b3c","control":"human"}"#,
+    },
+    EventKindSpec {
+        kind: "display_handback",
+        description: "Human handed control of a virtual display back to the agent",
+        payload_example: r#"{"id":"disp-1a2b3c","control":"agent"}"#,
+    },
+    EventKindSpec {
+        kind: "widget_action",
+        description: "User triggered an action button on a World widget (alias: widget.action)",
+        payload_example: r#"{"widget_id":"pi-control-deck","action_id":"restart","label":"Restart"}"#,
+    },
+    EventKindSpec {
+        kind: "widget_updated",
+        description: "A widget spec was created or updated",
+        payload_example: r#"{"id":"pi-control-deck","title":"Pi Control"}"#,
+    },
+    EventKindSpec {
+        kind: "widget_removed",
+        description: "A widget spec was deleted",
+        payload_example: r#"{"id":"pi-control-deck"}"#,
+    },
+    EventKindSpec {
+        kind: "notification",
+        description: "A notification was sent via /notifications or world notify",
+        payload_example: r#"{"id":"ntf-1","title":"Build passed","body":"All 52 tests green","widget_id":null}"#,
+    },
+    EventKindSpec {
+        kind: "approval_requested",
+        description: "An agent requested human approval for a sensitive action",
+        payload_example: r#"{"id":"apr-1","title":"Deploy to prod","status":"pending"}"#,
+    },
+    EventKindSpec {
+        kind: "approval_decided",
+        description: "A human approved or denied a pending approval request",
+        payload_example: r#"{"id":"apr-1","status":"approved","note":"ship it"}"#,
+    },
+    EventKindSpec {
+        kind: "mod_triggered",
+        description: "A local event-driven mod executed",
+        payload_example: r#"{"mod":"clip-clean","event_kind":"clipboard_changed","ok":true,"exit_code":0,"stdout":""}"#,
+    },
+    EventKindSpec {
+        kind: "browser_action",
+        description: "An action or custom event emitted from the World browser extension",
+        payload_example: r#"{"mod":"gh-focus","url":"https://github.com/abhi-arya1/world","title":"world"}"#,
+    },
+    EventKindSpec {
+        kind: "api_captured",
+        description: "Browser extension captured HTTP endpoints for a host",
+        payload_example: r#"{"id":"cap-1","host":"api.example.com","count":4}"#,
+    },
+    EventKindSpec {
+        kind: "ask_created",
+        description: "An agent or widget created an interactive ask prompt",
+        payload_example: r#"{"id":"ask-1","prompt":"Pick environment","status":"open"}"#,
+    },
+    EventKindSpec {
+        kind: "ask_replied",
+        description: "A human replied to an interactive ask prompt",
+        payload_example: r#"{"id":"ask-1","reply":"staging","status":"replied"}"#,
+    },
+    EventKindSpec {
+        kind: "app_reloaded",
+        description: "A World app was created, forked, reloaded, undone, or removed",
+        payload_example: r#"{"app":"triage-deck"}"#,
+    },
+    EventKindSpec {
+        kind: "app_removed",
+        description: "A World app directory was removed from disk",
+        payload_example: r#"{"app":"triage-deck"}"#,
+    },
+    EventKindSpec {
+        kind: "apps_changed",
+        description: "The set of installed World apps changed on disk",
+        payload_example: r#"{}"#,
+    },
+    EventKindSpec {
+        kind: "state_changed",
+        description: "A World app persisted JSON state was replaced or patched",
+        payload_example: r#"{"app":"triage-deck","state":{"unread":3}}"#,
+    },
+    EventKindSpec {
+        kind: "activity_updated",
+        description: "A live activity record was created, updated, or removed",
+        payload_example: r#"{"id":"act-1","title":"Building release","status":"running"}"#,
+    },
+    EventKindSpec {
+        kind: "theme_changed",
+        description: "World desktop theme configuration changed on disk",
+        payload_example: r#"{}"#,
+    },
+    EventKindSpec {
+        kind: "shell_changed",
+        description: "World desktop shell configuration changed on disk",
+        payload_example: r#"{}"#,
+    },
+];
+
+/// Return the registry of all event kinds emitted anywhere in World.
+pub fn event_kind_specs() -> &'static [EventKindSpec] {
+    EVENT_KIND_SPECS
+}
+
+/// Normalize dot/hyphen/underscore event kind aliases into canonical snake_case
+/// (e.g. `display.handback` -> `display_handback`, `widget.action` -> `widget_action`).
+pub fn canonical_event_kind(raw: &str) -> String {
+    raw.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c == '.' || c == '-' { '_' } else { c })
+        .collect()
+}
+
 pub fn event_matches_filter(ev: &WorldEvent, kinds: &[String]) -> bool {
     if kinds.is_empty() {
         return true;
     }
-    kinds.iter().any(|k| k == "*" || k.eq_ignore_ascii_case(&ev.kind))
+    let ev_canon = canonical_event_kind(&ev.kind);
+    kinds.iter().any(|k| {
+        let trimmed = k.trim();
+        trimmed == "*" || canonical_event_kind(trimmed) == ev_canon
+    })
 }
 
 #[cfg(test)]
@@ -279,5 +449,69 @@ mod tests {
         assert!(event_matches_filter(&e1, &["window_focused".to_string()]));
         assert!(!event_matches_filter(&e1, &["clipboard_changed".to_string()]));
         assert!(event_matches_filter(&e1, &["*".to_string()]));
+    }
+
+    #[test]
+    fn canonical_event_kind_normalizes_dots_and_hyphens() {
+        assert_eq!(canonical_event_kind("display.handback"), "display_handback");
+        assert_eq!(canonical_event_kind("display_handback"), "display_handback");
+        assert_eq!(canonical_event_kind("widget.action"), "widget_action");
+        assert_eq!(canonical_event_kind("WIDGET-ACTION"), "widget_action");
+        assert_eq!(canonical_event_kind("  Approval.Decided  "), "approval_decided");
+    }
+
+    #[test]
+    fn event_filter_matches_dot_and_underscore_aliases() {
+        let bus = EventBus::new();
+        let e_dot = bus.emit("widget.action", "ios", serde_json::json!({"widget_id": "w1"}));
+        let e_under = bus.emit("display_handback", "ui", serde_json::json!({"id": "disp-1"}));
+
+        assert!(event_matches_filter(&e_dot, &["widget_action".to_string()]));
+        assert!(event_matches_filter(&e_dot, &["widget.action".to_string()]));
+        assert!(event_matches_filter(&e_under, &["display.handback".to_string()]));
+        assert!(event_matches_filter(&e_under, &["display_handback".to_string()]));
+        assert!(!event_matches_filter(&e_under, &["display.takeover".to_string()]));
+    }
+
+    #[test]
+    fn event_kind_specs_are_complete_unique_and_valid_json() {
+        let specs = event_kind_specs();
+        let mut seen = BTreeSet::new();
+        for spec in specs {
+            assert!(!spec.kind.is_empty());
+            assert!(!spec.description.is_empty());
+            assert!(
+                seen.insert(spec.kind),
+                "duplicate event kind spec: {}",
+                spec.kind
+            );
+            let parsed: serde_json::Value = serde_json::from_str(spec.payload_example)
+                .unwrap_or_else(|e| panic!("invalid JSON example for {}: {e}", spec.kind));
+            assert!(parsed.is_object(), "example for {} should be a JSON object", spec.kind);
+        }
+
+        for required in [
+            "window_focused",
+            "title_changed",
+            "app_launched",
+            "app_closed",
+            "clipboard_changed",
+            "idle_changed",
+            "display_created",
+            "display_destroyed",
+            "display_takeover",
+            "display_handback",
+            "widget_action",
+            "notification",
+            "approval_requested",
+            "approval_decided",
+            "mod_triggered",
+            "browser_action",
+            "api_captured",
+            "ask_created",
+            "ask_replied",
+        ] {
+            assert!(seen.contains(required), "missing required event kind spec: {required}");
+        }
     }
 }
