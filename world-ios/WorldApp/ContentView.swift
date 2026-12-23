@@ -55,31 +55,17 @@ struct ServerPickerToolbarButton: View {
                     ServerStatusDot(isOnline: state.serverIsOnline[server.id])
                 }
                 Text(server?.name ?? "Pair Computer")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(p.ink)
                     .lineLimit(1)
-                    .frame(maxWidth: 140)
+                    .frame(maxWidth: 150)
                 Image(systemName: "chevron.down")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(p.inkTertiary)
+                    .foregroundStyle(p.inkSecondary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(p.surface, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [p.rimTop, p.rimBottom],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-            }
+            .padding(.horizontal, 2)
             .fixedSize(horizontal: true, vertical: false)
         }
-        .buttonStyle(.plain)
     }
 }
 
