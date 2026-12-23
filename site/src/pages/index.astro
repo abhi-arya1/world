@@ -1,6 +1,5 @@
 ---
 import { Code } from 'astro:components';
-import WorldDemo from '../components/WorldDemo.astro';
 import { ArrowRight, Check, Copy, Monitor, Moon, Star, Sun } from '@lucide/astro';
 
 const repo = 'abhi-arya1/world';
@@ -806,7 +805,31 @@ World gives you your own isolated screen and native access to my apps on macOS o
           </button>
         </div>
 
-        <WorldDemo />
+        <div class="shot-wrap">
+          <div class="shot-tabs" role="tablist" aria-label="World app views">
+            <button class="shot-tab" role="tab" aria-selected="true" data-shot="displays" type="button">Live Display</button>
+            <button class="shot-tab" role="tab" aria-selected="false" data-shot="takeover" type="button">Take Over</button>
+            <button class="shot-tab" role="tab" aria-selected="false" data-shot="settings" type="button">Settings</button>
+          </div>
+
+          <div class="shot-frame" data-panel="displays">
+            <img class="img-dark" src={`${base}/images/app-displays-dark.png`} alt="World app showing an isolated agent display with the agent pointer in control" />
+            <img class="img-light" src={`${base}/images/app-displays-light.png`} alt="World app in light mode showing an isolated agent display" />
+          </div>
+
+          <div class="shot-frame hidden" data-panel="takeover">
+            <img src={`${base}/images/app-takeover-dark.png`} alt="World app in human takeover mode with agent input paused" />
+          </div>
+
+          <div class="shot-frame hidden" data-panel="settings">
+            <img class="img-dark" src={`${base}/images/app-settings-dark.png`} alt="World app settings with themes, Tailscale, and server status" />
+            <img class="img-light" src={`${base}/images/app-settings-light.png`} alt="World app settings in light mode" />
+          </div>
+
+          <p class="shot-caption" id="shot-caption">
+            Each agent works on its own virtual screen with a live pointer. You keep using your computer normally.
+          </p>
+        </div>
       </div>
 
       <section>
