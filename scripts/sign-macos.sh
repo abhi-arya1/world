@@ -76,6 +76,9 @@ if [[ "$IDENTITY" == Developer\ ID\ Application:* ]] && [ "${WORLD_NOTARIZE:-0}"
   ditto -c -k --keepParent "$TARGET" "$TMP_ZIP"
   if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
     xcrun notarytool submit "$TMP_ZIP" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+  elif [ -n "${ASC_KEY_PATH:-}" ] && [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ]; then
+    xcrun notarytool submit "$TMP_ZIP" \
+      --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
   elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
     xcrun notarytool submit "$TMP_ZIP" \
       --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait
