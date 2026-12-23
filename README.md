@@ -1,8 +1,8 @@
 # World
 
-**Give your AI agents a real computer — and stay in control.**
+**Give your agent your computer.**
 
-World is a fast, local desktop app and CLI for macOS and Linux. It lets AI agents see the screen, click, type, run commands, and work inside their own private virtual displays while you keep using yours — locally or across your own machines over [Tailscale](https://tailscale.com).
+Cloud sandboxes don't have your apps, your logins, or your workflow. World is the operating system layer that turns your real Mac and Linux machines into a malleable workspace for agents, using your actual apps and never needing you unless you want them to.
 
 [**Website**](https://world.abhia.dev) · [**Docs**](https://world.abhia.dev/docs/) · [**Benchmarks**](https://world.abhia.dev/docs/benchmarks/) · [**Releases**](https://github.com/abhi-arya1/world/releases)
 
