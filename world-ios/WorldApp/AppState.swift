@@ -15,6 +15,7 @@ final class AppState: ObservableObject {
     @Published var lastError: String?
     @Published var isLoading: Bool = false
     @Published var statusBanner: String?
+    @Published private(set) var serverIsOnline: [WorldServer.ID: Bool] = [:]
 
     init() {
         self.servers = SharedStore.shared.loadServers()
@@ -38,6 +39,14 @@ final class AppState: ObservableObject {
     var activeClient: WorldAPIClient? {
         guard let server = activeServer else { return nil }
         return WorldAPIClient(baseURL: server.baseURL)
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch appearance {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
     }
 
     func setAppearance(_ mode: AppearanceMode) {
@@ -83,6 +92,7 @@ final class AppState: ObservableObject {
 
     func removeServer(_ server: WorldServer) {
         servers.removeAll { $0.id == server.id }
+        serverIsOnline.removeValue(forKey: server.id)
         if !servers.contains(where: { $0.isHome }), let firstIdx = servers.indices.first {
             servers[firstIdx].isHome = true
         }
@@ -115,6 +125,22 @@ final class AppState: ObservableObject {
         widgets = snap.widgets
     }
 
+    func refreshServerStatus(_ server: WorldServer) async {
+        _ = try? await loadDisplays(for: server, using: WorldAPIClient(baseURL: server.baseURL))
+    }
+
+    private func loadDisplays(for server: WorldServer, using client: WorldAPIClient) async throws -> [DisplayInfo] {
+        var isOnline = false
+        defer {
+            if !Task.isCancelled, servers.contains(where: { $0.id == server.id }) {
+                serverIsOnline[server.id] = isOnline
+            }
+        }
+        let displays = try await client.listDisplays()
+        isOnline = true
+        return displays
+    }
+
     func refreshAll() async {
         guard let server = activeServer, let client = activeClient else {
             displays = []
@@ -128,7 +154,7 @@ final class AppState: ObservableObject {
         defer { isLoading = false }
 
         do {
-            async let d = client.listDisplays()
+            async let d = loadDisplays(for: server, using: client)
             async let s = client.listSpaces()
             async let w = client.listWidgets()
             let (newDisplays, newSpaces, newWidgets) = try await (d, s, w)

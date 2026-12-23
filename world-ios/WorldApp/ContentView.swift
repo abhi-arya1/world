@@ -45,13 +45,15 @@ struct ServerPickerToolbarButton: View {
         Button {
             showServersSheet = true
         } label: {
+            let server = state.activeServer
             HStack(spacing: 6) {
-                Circle()
-                    .fill(state.isOffline ? Color.orange : Color.green)
-                    .frame(width: 7, height: 7)
-                Text(state.activeServer?.name ?? "Pair Server")
+                if let server {
+                    ServerStatusDot(isOnline: state.serverIsOnline[server.id])
+                }
+                Text(server?.name ?? "Pair Server")
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
+                    .frame(maxWidth: 128)
                 Image(systemName: "chevron.down")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
@@ -59,7 +61,24 @@ struct ServerPickerToolbarButton: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(Color.secondary.opacity(0.12), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
         }
         .buttonStyle(.plain)
+    }
+}
+
+struct ServerStatusDot: View {
+    let isOnline: Bool?
+
+    var body: some View {
+        let (color, label): (Color, LocalizedStringKey) = switch isOnline {
+        case true?: (.green, "Online")
+        case false?: (.orange, "Offline")
+        case nil: (.secondary, "Status unknown")
+        }
+        Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .accessibilityLabel(Text(label))
     }
 }

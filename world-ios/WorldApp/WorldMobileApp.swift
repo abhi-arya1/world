@@ -8,18 +8,10 @@ struct WorldMobileApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(state)
-                .preferredColorScheme(preferredScheme)
+                .preferredColorScheme(state.preferredColorScheme)
                 .onOpenURL { url in
                     state.handleIncomingURL(url)
                 }
-        }
-    }
-
-    private var preferredScheme: ColorScheme? {
-        switch state.appearance {
-        case .system: return nil
-        case .light: return .light
-        case .dark: return .dark
         }
     }
 }

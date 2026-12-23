@@ -79,6 +79,7 @@ struct ServersSheet: View {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 2) {
                                             HStack(spacing: 6) {
+                                                ServerStatusDot(isOnline: state.serverIsOnline[server.id])
                                                 Text(server.name)
                                                     .font(.body.weight(.medium))
                                                     .foregroundStyle(.primary)
@@ -105,6 +106,9 @@ struct ServersSheet: View {
                                     }
                                 }
                                 .buttonStyle(.plain)
+                            }
+                            .task {
+                                await state.refreshServerStatus(server)
                             }
                             .swipeActions(edge: .trailing) {
                                 Button(role: .destructive) {
@@ -198,6 +202,7 @@ struct ServersSheet: View {
                 }
             }
         }
+        .preferredColorScheme(state.preferredColorScheme)
     }
 }
 
