@@ -632,6 +632,7 @@ fn detect_installed_desktop() -> Option<PathBuf> {
             }
         }
         if let Some(h) = home {
+            candidates.push(h.join(".world/bin/world-desktop"));
             candidates.push(h.join(".local/bin/world-desktop"));
         }
         candidates.push(PathBuf::from("/usr/local/bin/world-desktop"));
@@ -723,7 +724,7 @@ fn update_desktop_app(
     } else if os_slug == "linux" {
         let dest = existing
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(&home).join(".local/bin/world-desktop"));
+            .unwrap_or_else(|| PathBuf::from(&home).join(".world/bin/world-desktop"));
         let parent = dest.parent().context("world-desktop has no parent directory")?;
         std::fs::create_dir_all(parent)?;
 

@@ -292,7 +292,7 @@ pub(super) async fn execute_shell(req: ExecRequest, display: Option<&str>) -> Re
     // Use -c (and login-friendly PATH augmentation) so brew/local tools work out of the box on macOS & Linux
     let existing_path = std::env::var("PATH").unwrap_or_default();
     let home = std::env::var("HOME").unwrap_or_default();
-    let extra = format!("{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
+    let extra = format!("{home}/.world/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin");
     let merged_path = if existing_path.is_empty() {
         extra
     } else {

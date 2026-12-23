@@ -33,8 +33,8 @@ Usage:
 
 Options:
   --version <tag>   Install a specific GitHub release tag (e.g. v0.4.0). Default: latest
-  --bin-dir <dir>   Destination directory for the world binary.
-                    Default: first writable PATH dir (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin)
+  --bin-dir <dir>   Destination directory for world binaries (world, world-tsnet, world-desktop).
+                    Default: ~/.world/bin
   --app-dir <dir>   Destination directory for the desktop app.
                     Default: /Applications (macOS) or --bin-dir (Linux)
   --no-app          Skip installing the desktop app (CLI only)
@@ -132,12 +132,7 @@ case "$ARCH" in
     ;;
 esac
 
-# Choose a default install directory already on PATH that we can write without sudo.
-# Priority:
-#   1. Existing 'world' binary directory (in-place upgrade if writable)
-#   2. /opt/homebrew/bin (Apple Silicon macOS — on PATH, user-writable)
-#   3. /usr/local/bin (Intel macOS, root/Docker/cloud VMs, or user-writable Linux)
-#   4. ~/.local/bin (XDG user bin — if already on PATH, or final fallback)
+# Default install directory: ~/.world/bin (keeps all World binaries alongside ~/.world state).
 in_path() {
   case ":${PATH:-}:" in
     *":$1:"*) return 0 ;;
@@ -150,44 +145,36 @@ can_write_dir() {
 }
 
 pick_default_bin_dir() {
-  existing="$(command -v world 2>/dev/null || true)"
-  if [ -n "$existing" ]; then
-    existing_dir="$(dirname "$existing")"
-    if can_write_dir "$existing_dir"; then
-      printf '%s' "$existing_dir"
-      return 0
-    fi
-  fi
+  printf '%s' "$HOME/.world/bin"
+}
 
-  for candidate in /opt/homebrew/bin /usr/local/bin "$HOME/.local/bin" "$HOME/bin"; do
-    if in_path "$candidate" && can_write_dir "$candidate"; then
-      printf '%s' "$candidate"
-      return 0
-    fi
-  done
-
-  # Scan remaining PATH entries for any existing user-writable directory (e.g. ~/.cargo/bin, custom PATH)
-  old_ifs="$IFS"
-  IFS=:
-  for dir in ${PATH:-}; do
-    case "$dir" in
-      ""|"."|".."|/bin|/sbin|/usr/bin|/usr/sbin|/System/*) continue ;;
-    esac
-    if can_write_dir "$dir"; then
-      IFS="$old_ifs"
-      printf '%s' "$dir"
-      return 0
+ensure_bin_dir_in_shell_rc() {
+  dir="$1"
+  export_line="export PATH="$dir:\$PATH""
+  added=""
+  for rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
+    if [ -f "$rc" ]; then
+      if ! grep -Fq "$dir" "$rc" 2>/dev/null; then
+        printf '\n# Added by World installer\n%s\n' "$export_line" >> "$rc"
+        added="$added $rc"
+      fi
     fi
   done
-  IFS="$old_ifs"
-
-  # If /usr/local/bin is in PATH and we are root, we can create it if missing
-  if [ "$(id -u)" -eq 0 ] && in_path /usr/local/bin; then
-    printf '%s' "/usr/local/bin"
-    return 0
+  # If none of the standard rc files existed yet, create ~/.zshrc on macOS or ~/.bashrc on Linux
+  if [ -z "$added" ] && ! in_path "$dir"; then
+    if [ "$OS_SLUG" = "darwin" ]; then
+      default_rc="$HOME/.zshrc"
+    else
+      default_rc="$HOME/.bashrc"
+    fi
+    if [ ! -f "$default_rc" ] || ! grep -Fq "$dir" "$default_rc" 2>/dev/null; then
+      printf '\n# Added by World installer\n%s\n' "$export_line" >> "$default_rc"
+      added="$added $default_rc"
+    fi
   fi
-
-  printf '%s' "$HOME/.local/bin"
+  if [ -n "$added" ]; then
+    echo "Added $dir to PATH in:$added"
+  fi
 }
 
 if [ -z "$BIN_DIR" ]; then
@@ -545,13 +532,8 @@ check_linux_display_deps
 case ":${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *)
-    echo ""
-    echo "Add ${BIN_DIR} to your PATH:"
-    if [ "$OS_SLUG" = "darwin" ]; then
-      printf "  echo 'export PATH=\"%s:\$PATH\"' >> ~/.zshrc && source ~/.zshrc\n" "$BIN_DIR"
-    else
-      printf "  echo 'export PATH=\"%s:\$PATH\"' >> ~/.bashrc && source ~/.bashrc\n" "$BIN_DIR"
-    fi
+    ensure_bin_dir_in_shell_rc "$BIN_DIR"
+    echo "Open a new terminal or run:  export PATH=\"${BIN_DIR}:\$PATH\""
     ;;
 esac
 

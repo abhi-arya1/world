@@ -217,7 +217,7 @@ pub fn install_service(
             args.push("        <string>--no-prompt</string>".to_string());
         }
         let launch_path = format!(
-            "{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/Tailscale.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin"
+            "{home}/.world/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/Tailscale.app/Contents/MacOS:/usr/bin:/bin:/usr/sbin:/sbin"
         );
         let plist = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\

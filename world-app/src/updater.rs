@@ -235,9 +235,11 @@ pub fn check_for_update(force_network: bool) -> UpdatePhase {
 
 fn find_world_cli() -> Option<PathBuf> {
     if let Ok(home) = std::env::var("HOME") {
-        let local = PathBuf::from(&home).join(".local/bin/world");
-        if local.is_file() {
-            return Some(local);
+        for rel in [".world/bin/world", ".local/bin/world"] {
+            let p = PathBuf::from(&home).join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
         }
     }
     for candidate in ["/opt/homebrew/bin/world", "/usr/local/bin/world"] {

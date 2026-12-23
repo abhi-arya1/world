@@ -190,7 +190,7 @@ pub fn find_tailscale_bin() -> &'static str {
     "tailscale"
 }
 
-/// Locate the bundled `world-tsnet` helper binary (sibling of `world`, or on PATH / Homebrew / ~/.local/bin).
+/// Locate the bundled `world-tsnet` helper binary (sibling of `world`, ~/.world/bin, or on PATH / Homebrew / ~/.local/bin).
 pub fn find_tsnet_helper_bin() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -201,9 +201,11 @@ pub fn find_tsnet_helper_bin() -> Option<PathBuf> {
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        let local_bin = PathBuf::from(&home).join(".local/bin/world-tsnet");
-        if local_bin.is_file() {
-            return Some(local_bin);
+        for rel in [".world/bin/world-tsnet", ".local/bin/world-tsnet"] {
+            let p = PathBuf::from(&home).join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
         }
     }
     for path in [
