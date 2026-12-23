@@ -2801,7 +2801,7 @@ pub(crate) fn open_background_on_rect(target: &str, x: i32, y: i32, w: u32, h: u
                     .and_then(|s| s.trim().parse::<u32>().ok())
                 {
                     found_pid = Some(pid);
-                    let _ = key_to_pid(pid, "cmd+n");
+                    let _ = key_to_pid(pid, "cmd+n", 1);
                 }
             }
         }
