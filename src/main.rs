@@ -18,6 +18,7 @@ mod tailscale;
 mod types;
 mod ui;
 mod update;
+mod vad;
 mod web_ui;
 
 use cli_parse::*;
@@ -598,6 +599,68 @@ enum Command {
         #[command(subcommand)]
         cmd: Option<ConfigCmd>,
     },
+
+    /// Virtual Agent Displays (isolated offscreen displays + 1-click human PiP takeover)
+    Vad {
+        #[command(subcommand)]
+        cmd: VadCmd,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum VadCmd {
+    /// List active virtual agent displays
+    List,
+    /// Create a new virtual agent display (Xvfb on Linux, CGVirtualDisplay on macOS)
+    Create {
+        /// Display name
+        #[arg(long)]
+        name: Option<String>,
+        /// Width in pixels (default 1280)
+        #[arg(long, default_value_t = 1280)]
+        width: u32,
+        /// Height in pixels (default 800)
+        #[arg(long, default_value_t = 800)]
+        height: u32,
+    },
+    /// Open a URL or command inside a virtual display
+    Open {
+        id: String,
+        target: String,
+    },
+    /// Capture a JPEG frame from a virtual display
+    See {
+        id: String,
+        #[arg(long, default_value_t = 1280)]
+        max_width: u32,
+        #[arg(short, long)]
+        out: Option<PathBuf>,
+    },
+    /// Send input (click, type, key, scroll) to a virtual display
+    Input {
+        id: String,
+        /// Operation: click | double_click | right_click | move | type | key | scroll
+        op: String,
+        #[arg(long)]
+        x: Option<i32>,
+        #[arg(long)]
+        y: Option<i32>,
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        key: Option<String>,
+        #[arg(long)]
+        dy: Option<i32>,
+        /// Mark input as human takeover input
+        #[arg(long)]
+        human: bool,
+    },
+    /// Human takes over a virtual display (pauses agent input)
+    Takeover { id: String },
+    /// Hand control of a virtual display back to the agent
+    Handback { id: String },
+    /// Destroy a virtual display and stop its Xvfb/virtual screen
+    Destroy { id: String },
 }
 
 #[derive(Subcommand)]
@@ -1004,6 +1067,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             handle_browser_fetch(url, method, body, headers, host_match, timeout_ms, cli.server.as_deref(), timeout, autostart, cli.json).await
         }
         Command::Config { cmd } => handle_config(cmd, cli.json),
+        Command::Vad { cmd } => handle_vad(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
         Command::Status => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let st = c.status().await?;

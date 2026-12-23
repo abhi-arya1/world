@@ -258,6 +258,10 @@ impl Client {
     pub async fn browser_fetch(&self, payload: &serde_json::Value) -> Result<serde_json::Value> {
         self.request(Method::POST, "/browser/fetch", Some(payload)).await
     }
+
+    pub async fn raw_json(&self, method: Method, path: &str, payload: Option<&serde_json::Value>) -> Result<serde_json::Value> {
+        self.request(method, path, payload).await
+    }
 }
 
 async fn send_http1<T>(
