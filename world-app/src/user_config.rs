@@ -63,9 +63,9 @@ const world = require("@world/config");
 // Override any shortcut ("cmd+k", "cmd+\", "cmd+shift+o", "cmd+,", "ctrl+space", etc.)
 world.keybinds({
   "palette.global": "cmd+shift+k",
-  "palette.summon": "cmd+shift+\",
+  "palette.summon": "cmd+shift+\\",
   "palette.local": "cmd+k",
-  "sidebar.toggle": "cmd+\",
+  "sidebar.toggle": "cmd+\\",
   "space.popout": "cmd+shift+o",
   "settings.open": "cmd+,",
 });
@@ -76,6 +76,7 @@ world.keybinds({
 "#;
 
 /// Ensure `~/.world/config.js` exists so users and agents always have an obvious file to edit.
+/// Also auto-repairs the unescaped backslash typo from an earlier starter template.
 pub fn ensure_starter_script() -> PathBuf {
     let path = init_script_path();
     if !path.exists() {
@@ -83,6 +84,15 @@ pub fn ensure_starter_script() -> PathBuf {
             let _ = std::fs::create_dir_all(parent);
         }
         let _ = std::fs::write(&path, STARTER_CONFIG_JS);
+    } else if let Ok(src) = std::fs::read_to_string(&path) {
+        let bad_summon = r#""palette.summon": "cmd+shift+","#;
+        let bad_toggle = r#""sidebar.toggle": "cmd+","#;
+        if src.contains(bad_summon) || src.contains(bad_toggle) {
+            let fixed = src
+                .replace(bad_summon, r#""palette.summon": "cmd+shift+\","#)
+                .replace(bad_toggle, r#""sidebar.toggle": "cmd+\","#);
+            let _ = std::fs::write(&path, fixed);
+        }
     }
     path
 }

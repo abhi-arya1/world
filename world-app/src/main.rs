@@ -829,55 +829,22 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .child(shortcut_badge(p, &[&icons::COMMAND], Some(","))),
     );
 
-    // Quiet footer: OS-wide inspector hint + version identifier
+    // Quiet footer: OS-wide inspector hint aligned with the nav rows above
     rail = rail.child(
         row()
             .w_full()
+            .h(32.0)
             .px(10.0)
-            .py(5.0)
             .center_y()
-            .gap(6.0)
+            .gap(9.0)
             .child(ui_icon(&icons::INSPECT, p.ink_tertiary))
-            .child(text("Inspect").font(ty::LABEL).color(p.ink_tertiary))
+            .child(text("Inspect").font(ty::CONTROL).color(p.ink_tertiary))
             .child(el().grow(1.0))
             .child(shortcut_badge(
                 p,
                 &[&icons::OPTION, &icons::SHIFT],
                 Some("Click"),
             )),
-    );
-
-    let ver_label = format!("v{}", updater::CURRENT_VERSION);
-    rail = rail.child(
-        row()
-            .key("sidebar-version")
-            .role("button")
-            .label("World version")
-            .w_full()
-            .px(10.0)
-            .py(3.0)
-            .center_y()
-            .radius(rad::ROW)
-            .continuous_corners()
-            .hover(p.hover)
-            .on_press(|s: &mut HostState, _tx: &mut Tx| {
-                s.show_settings = true;
-                s.settings_section = SettingsSection::Server;
-            })
-            .child(text(ver_label).font(ty::MONO).color(p.ink_tertiary))
-            .child(el().grow(1.0))
-            .child(
-                text(match &s.update_phase {
-                    updater::UpdatePhase::Available(_) => "Update ready",
-                    updater::UpdatePhase::Checking => "Checking…",
-                    _ => "Changelog",
-                })
-                .font(ty::LABEL)
-                .color(match &s.update_phase {
-                    updater::UpdatePhase::Available(_) => p.accent,
-                    _ => p.ink_tertiary,
-                }),
-            ),
     );
 
     rail
