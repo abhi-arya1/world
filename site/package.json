@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@astrojs/starlight": "^0.34.3",
+    "@lucide/astro": "^1.95.0",
     "astro": "^5.7.13"
   },
   "devDependencies": {
