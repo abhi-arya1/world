@@ -42,6 +42,7 @@ use rune_psychoscript::Script;
 pub(crate) enum DaemonTransition {
     Starting,
     Stopping,
+    Restarting { old_pid: u32 },
     SwitchingTailscale { old_pid: u32, target_enabled: bool },
 }
 
@@ -105,6 +106,7 @@ pub(crate) struct HostState {
     pub(crate) status_note: Option<String>,
     pub(crate) show_whats_new: bool,
     pub(crate) update_phase: updater::UpdatePhase,
+    pub(crate) server_restart_target: Option<String>,
 }
 
 fn main() {
@@ -426,6 +428,12 @@ fn main() {
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_secs(2));
                 let phase = updater::check_for_update(false);
+                if let updater::UpdatePhase::Available(ref ver) = phase {
+                    updater::send_desktop_notification(
+                        "World update available",
+                        &format!("v{ver} is ready. Open World and click Restart to update."),
+                    );
+                }
                 upd_host.update(move |h, _| {
                     if matches!(h.update_phase, updater::UpdatePhase::Idle) {
                         h.update_phase = phase;

@@ -146,6 +146,7 @@ impl HostState {
             status_note: None,
             show_whats_new: updater::consume_first_open_after_update(),
             update_phase: updater::UpdatePhase::Idle,
+            server_restart_target: None,
         };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {

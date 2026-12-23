@@ -99,6 +99,9 @@ pub(crate) fn spawn_snapshot_poller(
         let mut last_approvals: Option<Vec<daemon::ApprovalItem>> = None;
         let mut last_tray_apps: Option<Vec<daemon::WorldAppEntry>> = None;
         let mut last_insp_enabled: Option<bool> = None;
+        let mut notified_server_mismatch: Option<(u32, String)> = None;
+        let mut last_cli_check = std::time::Instant::now() - Duration::from_secs(60);
+        let mut cached_cli_version: Option<String> = None;
         let started_at = std::time::Instant::now();
 
         loop {
@@ -110,12 +113,38 @@ pub(crate) fn spawn_snapshot_poller(
             let insp_enabled = poll_insp.is_enabled();
             let transitioning = transition_active.load(Ordering::Relaxed);
 
+            if last_cli_check.elapsed() >= Duration::from_secs(30) {
+                cached_cli_version = crate::updater::installed_cli_version();
+                last_cli_check = std::time::Instant::now();
+            }
+            let restart_target = if snap.online {
+                crate::updater::server_needs_restart(&snap.version, cached_cli_version.as_deref())
+            } else {
+                None
+            };
+            if let Some(ref target) = restart_target {
+                let key = (snap.pid, target.clone());
+                if notified_server_mismatch.as_ref() != Some(&key) {
+                    notified_server_mismatch = Some(key);
+                    crate::updater::send_desktop_notification(
+                        "World Server restart needed",
+                        &format!(
+                            "Running v{}, but v{} is installed. Click Restart Server in World.",
+                            snap.version, target
+                        ),
+                    );
+                }
+            } else if !snap.online {
+                notified_server_mismatch = None;
+            }
+
             let snap_changed = last_snap.as_ref() != Some(&snap);
             let perms_changed = last_perms.as_ref() != Some(&perms);
 
             if snap_changed || perms_changed || transitioning {
                 let snap_for_host = snap.clone();
                 let trans_flag = transition_active.clone();
+                let restart_for_host = restart_target.clone();
                 poll_host.update(move |h, _| {
                     if let Some((kind, since)) = h.daemon_transition {
                         let elapsed = since.elapsed().as_secs_f32();
@@ -129,6 +158,11 @@ pub(crate) fn spawn_snapshot_poller(
                             }
                             DaemonTransition::Stopping => {
                                 !snap_for_host.online || elapsed > 8.0
+                            }
+                            DaemonTransition::Restarting { old_pid } => {
+                                (snap_for_host.online
+                                    && (old_pid == 0 || snap_for_host.pid != old_pid))
+                                    || elapsed > 15.0
                             }
                             DaemonTransition::SwitchingTailscale {
                                 old_pid,
@@ -157,6 +191,7 @@ pub(crate) fn spawn_snapshot_poller(
                     }
                     h.snap = snap_for_host;
                     h.perms = perms;
+                    h.server_restart_target = restart_for_host;
                     h.sync_stream_target();
                 });
                 last_snap = Some(snap.clone());

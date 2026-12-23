@@ -24,7 +24,7 @@ Always pass `-D <display_id>` (or `WORLD_DISPLAY=<id>`) on interaction commands 
 | Reactive OS events | `world event kinds\|tail\|wait\|watch [--where app=Chrome] [--timeout 15s]` |
 | Notifications | `world notify --title "..." --body "..." [--dedupe-key <k>]` (returns delivery report) |
 | Human approval gate | `world approve "Send email" --detail "..."` |
-| Glanceable mobile widgets | `world widget schema\|ls\|set\|get\|rm` |
+| Glanceable mobile widgets | `world widget schema\|ls\|set [--preview|--dry-run]\|get\|rm` |
 | Remote hosts, mods, daemon | `world host ls\|use`, `world mod ls\|init\|enable`, `world server status\|start\|stop` |
 
 ## Operating rules
@@ -34,7 +34,7 @@ Always pass `-D <display_id>` (or `WORLD_DISPLAY=<id>`) on interaction commands 
 3. **Prefer semantic targets over blind pixels.** Use `world [-D <id>] do ... --then ax` or `world [-D <id>] web dom` to target `@eN` / `ax-...` / `cdp:N` / CSS selectors instead of guessing coordinates.
 4. **Batch deterministic steps.** Chain open/wait/click/fill/key into a single `world do` call with `--then ax` (fast text diff) or `--then see` (screenshot when pixels matter).
 5. **Wait reactively, never sleep-loop.** Use `world event kinds` to discover schemas and `world event wait -k <kind> --where key=val --timeout 15s` instead of polling.
-6. **Self-describe before writing specs.** Run `world widget schema` before `world widget set <id>` so items, actions, and small/medium/large size limits are exact.
+6. **Self-describe before writing specs.** Run `world widget schema` before `world widget set <id>`, and verify layout with `--preview` or `--dry-run` before saving.
 7. **Hand off auth and destructive steps.** Call `world display takeover <id>` for logins/2FA/captchas (`handback` when done) and `world approve` before sending messages, spending money, or deleting data.
 
 ## Discovery & docs

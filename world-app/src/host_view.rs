@@ -448,22 +448,32 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
         }
         updater::UpdatePhase::Installing(_) => {
             rail = rail.child(
-                row()
-                    .key("nav-updating")
-                    .w_full()
-                    .h(32.0)
-                    .px(10.0)
-                    .mb(4.0)
-                    .gap(9.0)
-                    .center_y()
-                    .radius(rad::ROW)
-                    .continuous_corners()
-                    .fill(p.press)
+                row().key("nav-updating").w_full().h(32.0).px(10.0).mb(4.0).gap(9.0).center_y()
+                    .radius(rad::ROW).continuous_corners().fill(p.press)
                     .child(ui_icon(&icons::DOWNLOAD, p.accent))
                     .child(text("Updating…").font(ty::CONTROL).color(p.accent)),
             );
         }
         _ => {}
+    }
+
+    if s.snap.online && s.server_restart_target.is_some() {
+        rail = rail.child(
+            row().key("nav-restart-server").role("button").label("Restart server")
+                .w_full().h(32.0).px(10.0).mb(4.0).gap(9.0).center_y()
+                .radius(rad::ROW).continuous_corners().fill(p.press).hover(p.hover)
+                .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                    if s.daemon_transition.is_some() { return; }
+                    let (ts, old_pid) = (s.settings.tailscale_enabled, s.snap.pid);
+                    if let Some(sup) = s.supervisor.clone() {
+                        s.daemon_transition = Some((crate::DaemonTransition::Restarting { old_pid }, std::time::Instant::now()));
+                        crate::wake_poll(&s.poll_waker);
+                        std::thread::spawn(move || sup.restart(ts));
+                    }
+                })
+                .child(ui_icon(&icons::DOWNLOAD, p.pending))
+                .child(text("Restart server").font(ty::CONTROL).color(p.pending)),
+        );
     }
 
     // Settings nav row

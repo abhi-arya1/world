@@ -282,7 +282,7 @@ fn render_widget_ascii_preview_renders_box_and_warnings() {
     };
 
     let preview = render_widget_ascii_preview(&spec);
-    assert!(preview.contains("deploy-box (MEDIUM 4U)"));
+    assert!(preview.contains("deploy-box (MEDIUM 4×2)"));
     assert!(preview.contains("Deploys · prod"));
     assert!(preview.contains("4/4  Healthy (100%)"));
     assert!(preview.contains("█"));
@@ -296,7 +296,7 @@ fn render_widget_ascii_preview_renders_box_and_warnings() {
         muted: None,
     });
     let preview_warn = render_widget_ascii_preview(&overflow);
-    assert!(preview_warn.contains("SMALL 2U"));
+    assert!(preview_warn.contains("SMALL 2×2"));
     assert!(preview_warn.contains("Warnings ("));
     assert!(preview_warn.contains("+1 clipped (small)"));
 }

@@ -49,9 +49,9 @@ pub fn render_widget_ascii_preview(spec: &WidgetSpec) -> String {
 
     let mut lines: Vec<String> = Vec::new();
     let size_badge = match preview_size {
-        WidgetSize::Small => "SMALL 2U",
-        WidgetSize::Medium => "MEDIUM 4U",
-        WidgetSize::Large => "LARGE 6U",
+        WidgetSize::Small => "SMALL 2×2",
+        WidgetSize::Medium => "MEDIUM 4×2",
+        WidgetSize::Large => "LARGE 4×4",
     };
 
     let top_label = format!(" {} ({}) ", spec.id, size_badge);

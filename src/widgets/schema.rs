@@ -14,7 +14,7 @@ pub fn widget_schema_json() -> serde_json::Value {
         "description": "Declarative, glanceable card rendered natively by World iOS WidgetKit and in-app views.",
         "size_budgets": {
             "small": {
-                "grid_units": "2U (2x2)",
+                "ios_grid": "2x2 (square)",
                 "recommended_max_items": 2,
                 "hard_max_items": 3,
                 "recommended_max_actions": 1,
@@ -24,10 +24,11 @@ pub fn widget_schema_json() -> serde_json::Value {
                 "max_label_chars": 22,
                 "max_value_chars": 16,
                 "max_text_chars": 80,
-                "notes": "Small widgets are square and compact; prefer 1 hero stat + 1 status/row or a short 2-3 item list."
+                "renderer": "iOS renders small in compact mode: hard-caps at 3 items, 2 actions, 3 list bullets, hides status.detail and server name, clamps text to 2 lines.",
+                "notes": "Small widgets are 2x2 squares; prefer 1 hero stat + 1 status/row or a short 2-3 item list."
             },
             "medium": {
-                "grid_units": "4U (4x2)",
+                "ios_grid": "4x2 (wide)",
                 "recommended_max_items": 4,
                 "hard_max_items": 6,
                 "recommended_max_actions": 2,
@@ -37,10 +38,11 @@ pub fn widget_schema_json() -> serde_json::Value {
                 "max_label_chars": 36,
                 "max_value_chars": 24,
                 "max_text_chars": 160,
-                "notes": "Medium widgets are wide; great for a stat + 2-3 status/rows + 1-2 quick action buttons."
+                "renderer": "iOS renders medium in full mode: up to 6 recommended items (hard cap 8), 4 actions, 6 list bullets, shows status.detail and server name, text up to 4 lines.",
+                "notes": "Medium widgets are 4x2 wide rectangles; great for a stat + 2-3 status/rows + 1-2 quick action buttons."
             },
             "large": {
-                "grid_units": "6U (4x4)",
+                "ios_grid": "4x4 (square)",
                 "recommended_max_items": 6,
                 "hard_max_items": 8,
                 "recommended_max_actions": 3,
@@ -50,7 +52,8 @@ pub fn widget_schema_json() -> serde_json::Value {
                 "max_label_chars": 44,
                 "max_value_chars": 28,
                 "max_text_chars": 280,
-                "notes": "Large widgets are full dashboards; combine stats, progress bars, rows, checklists, and up to 4 actions."
+                "renderer": "iOS renders large in full mode: up to 8 items, 4 actions, 6 list bullets, shows status.detail and server name, text up to 4 lines.",
+                "notes": "Large widgets are 4x4 squares (full dashboards); combine stats, progress bars, rows, checklists, and up to 4 actions."
             }
         },
         "type": "object",
@@ -209,9 +212,9 @@ pub fn widget_schema_json() -> serde_json::Value {
                     "label": { "type": "string", "minLength": 1, "maxLength": 24 },
                     "icon": { "type": "string", "description": "Optional SF Symbol name." },
                     "style": { "type": "string", "enum": ["primary", "secondary", "destructive"], "default": "secondary" },
-                    "ask": { "type": "string", "description": "Prompt submitted to /ask when tapped." },
-                    "open": { "type": "string", "description": "App, URL, or target to open on the server." },
-                    "run": { "type": "string", "description": "Shell command to run on the server." },
+                    "ask": { "type": "string", "description": "Prompt submitted to /ask when tapped (async agent turn)." },
+                    "open": { "type": "string", "description": "App, URL, or target to open on the desktop server (not iOS Safari; no-op on headless Linux without a display)." },
+                    "run": { "type": "string", "description": "Shell command to run immediately on the server (best for instant Refresh buttons that re-run 'world widget set')." },
                     "payload": { "description": "Arbitrary JSON payload forwarded with widget.action." }
                 }
             }

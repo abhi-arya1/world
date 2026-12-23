@@ -259,6 +259,82 @@ fn find_world_cli() -> Option<PathBuf> {
     None
 }
 
+/// Return the installed `world` CLI version (e.g. "0.5.0") if a `world` binary is on PATH.
+pub fn installed_cli_version() -> Option<String> {
+    let cli = find_world_cli()?;
+    let out = Command::new(&cli).arg("--version").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let raw = text.split_whitespace().last()?;
+    let v = normalize_version(raw);
+    if v.is_empty() { None } else { Some(v) }
+}
+
+/// Compare the running daemon version against the app and installed CLI versions.
+/// Returns `Some(target_version)` when the running server is older and should be restarted.
+pub fn server_needs_restart(running_version: &str, cli_version: Option<&str>) -> Option<String> {
+    let running = normalize_version(running_version);
+    if running.is_empty() {
+        return None;
+    }
+    let mut target = normalize_version(CURRENT_VERSION);
+    if let Some(cli) = cli_version {
+        let cli_norm = normalize_version(cli);
+        if is_newer(&cli_norm, &target) {
+            target = cli_norm;
+        }
+    }
+    if is_newer(&target, &running) {
+        Some(target)
+    } else {
+        None
+    }
+}
+
+/// Send a native desktop notification on macOS (osascript) or Linux (notify-send).
+/// Safe to call from a background thread; respects `WORLD_NO_DESKTOP_NOTIFY=1`.
+pub fn send_desktop_notification(title: &str, body: &str) -> bool {
+    if std::env::var("WORLD_NO_DESKTOP_NOTIFY")
+        .map(|v| is_truthy(&v))
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', " ");
+        let script = format!(
+            r#"display notification "{}" with title "{}" sound name "default""#,
+            esc(body),
+            esc(title)
+        );
+        return Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        return Command::new("notify-send")
+            .args(["-a", "World", title, body])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (title, body);
+        false
+    }
+}
+
 /// Install the target version (CLI + desktop app) and relaunch World.
 pub fn install_update_and_restart(target_version: &str) -> Result<(), String> {
     let tag = format!("v{}", normalize_version(target_version));
@@ -302,5 +378,19 @@ fn relaunch_desktop_app() {
         if let Ok(exe) = std::env::current_exe() {
             let _ = Command::new(exe).spawn();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::server_needs_restart;
+
+    #[test]
+    fn server_needs_restart_detects_older_running_daemon() {
+        assert_eq!(server_needs_restart("0.4.2", Some("0.5.0")).as_deref(), Some("0.5.0"));
+        assert_eq!(server_needs_restart("0.5.0", Some("0.5.1")).as_deref(), Some("0.5.1"));
+        assert_eq!(server_needs_restart("0.5.0", Some("0.5.0")), None);
+        assert_eq!(server_needs_restart("0.5.1", Some("0.5.0")), None);
+        assert_eq!(server_needs_restart("", Some("0.5.0")), None);
     }
 }

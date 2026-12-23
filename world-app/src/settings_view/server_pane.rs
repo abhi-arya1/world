@@ -44,11 +44,26 @@ pub(super) fn server_pane(s: &HostState, p: Palette) -> El {
         Some(crate::DaemonTransition::Stopping) => {
             (p.pending, "Stopping World Server…".to_string(), "Stopping…")
         }
-        _ if online => (
-            p.live,
-            format!("Running · v{ver} · {}", s.snap.hostname),
-            "Stop",
-        ),
+        Some(crate::DaemonTransition::Restarting { .. }) => {
+            (p.pending, "Restarting World Server…".to_string(), "Restarting…")
+        }
+        _ if online => {
+            if let Some(ref target) = s.server_restart_target {
+                (
+                    p.pending,
+                    format!(
+                        "Running v{ver} · v{target} installed — restart server to apply update"
+                    ),
+                    "Stop",
+                )
+            } else {
+                (
+                    p.live,
+                    format!("Running · v{ver} · {}", s.snap.hostname),
+                    "Stop",
+                )
+            }
+        }
         _ => (p.danger, "Stopped".to_string(), "Start"),
     };
 
@@ -328,10 +343,31 @@ pub(super) fn server_pane(s: &HostState, p: Palette) -> El {
                                 .wrap(),
                         ),
                 )
-                .child(
-                    col()
-                        .center_y()
-                        .child(quiet_button(
+                .child({
+                    let mut btns = row().gap(8.0).center_y();
+                    if online && s.server_restart_target.is_some() {
+                        btns = btns.child(primary_button(
+                            p,
+                            "server-restart-update-btn",
+                            "Restart Server",
+                            |s: &mut HostState, _| {
+                                if s.daemon_transition.is_some() {
+                                    return;
+                                }
+                                let ts = s.settings.tailscale_enabled;
+                                let old_pid = s.snap.pid;
+                                if let Some(sup) = s.supervisor.clone() {
+                                    s.daemon_transition = Some((
+                                        crate::DaemonTransition::Restarting { old_pid },
+                                        std::time::Instant::now(),
+                                    ));
+                                    crate::wake_poll(&s.poll_waker);
+                                    std::thread::spawn(move || sup.restart(ts));
+                                }
+                            },
+                        ));
+                    }
+                    btns.child(quiet_button(
                             p,
                             "server-toggle-btn",
                             server_btn_label,
@@ -357,8 +393,8 @@ pub(super) fn server_pane(s: &HostState, p: Palette) -> El {
                                     }
                                 }
                             },
-                        )),
-                ),
+                        ))
+                }),
         ))
         .child(
             col()
