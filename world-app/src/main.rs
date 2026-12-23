@@ -9,6 +9,7 @@ mod settings_view;
 mod user_config;
 mod overlays;
 mod tray;
+mod updater;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,6 +77,8 @@ pub(crate) struct HostState {
     window_rect: Arc<Mutex<Option<[f32; 4]>>>,
     home_prompt: TextEdit,
     status_note: Option<String>,
+    show_whats_new: bool,
+    update_phase: updater::UpdatePhase,
 }
 
 impl HostState {
@@ -129,6 +132,8 @@ impl HostState {
                 t
             },
             status_note: None,
+            show_whats_new: updater::consume_first_open_after_update(),
+            update_phase: updater::UpdatePhase::Idle,
         };
         let mut args = std::env::args().skip(1);
         while let Some(a) = args.next() {
@@ -709,6 +714,88 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
 
     rail = rail.child(el().grow(1.0));
 
+    // "What's new" — only shown on first open after an update
+    if s.show_whats_new {
+        rail = rail.child(
+            row()
+                .key("nav-whats-new")
+                .role("button")
+                .label("What's new")
+                .w_full()
+                .h(32.0)
+                .px(10.0)
+                .mb(2.0)
+                .gap(9.0)
+                .center_y()
+                .radius(rad::ROW)
+                .continuous_corners()
+                .fill(Color::TRANSPARENT)
+                .hover(p.hover)
+                .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                    s.show_whats_new = false;
+                    open_url_detached(updater::CHANGELOG_URL);
+                })
+                .child(ui_icon(&icons::SPARKLES, p.accent))
+                .child(text("What's new").font(ty::CONTROL).color(p.ink)),
+        );
+    }
+
+    // "Restart to update" — only shown when a newer release is available or installing
+    match &s.update_phase {
+        updater::UpdatePhase::Available(ver) => {
+            let target = ver.clone();
+            rail = rail.child(
+                row()
+                    .key("nav-restart-update")
+                    .role("button")
+                    .label("Restart to update")
+                    .w_full()
+                    .h(32.0)
+                    .px(10.0)
+                    .mb(4.0)
+                    .gap(9.0)
+                    .center_y()
+                    .radius(rad::ROW)
+                    .continuous_corners()
+                    .fill(p.press)
+                    .hover(p.hover)
+                    .on_press(move |s: &mut HostState, _tx: &mut Tx| {
+                        let v = target.clone();
+                        s.update_phase = updater::UpdatePhase::Installing(v.clone());
+                        if let Some(handle) = s.self_handle.clone() {
+                            std::thread::spawn(move || {
+                                if let Err(err) = updater::install_update_and_restart(&v) {
+                                    handle.update(move |h, _| {
+                                        h.update_phase = updater::UpdatePhase::Failed(err);
+                                    });
+                                }
+                            });
+                        }
+                    })
+                    .child(ui_icon(&icons::DOWNLOAD, p.accent))
+                    .child(text("Restart to update").font(ty::CONTROL).color(p.accent)),
+            );
+        }
+        updater::UpdatePhase::Installing(_) => {
+            rail = rail.child(
+                row()
+                    .key("nav-updating")
+                    .w_full()
+                    .h(32.0)
+                    .px(10.0)
+                    .mb(4.0)
+                    .gap(9.0)
+                    .center_y()
+                    .radius(rad::ROW)
+                    .continuous_corners()
+                    .fill(p.press)
+                    .child(ui_icon(&icons::DOWNLOAD, p.accent))
+                    .child(text("Updating…").font(ty::CONTROL).color(p.accent)),
+            );
+        }
+        _ => {}
+    }
+
     // Settings nav row
     let on_settings = s.show_settings;
     rail = rail.child(
@@ -742,12 +829,12 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .child(shortcut_badge(p, &[&icons::COMMAND], Some(","))),
     );
 
-    // Quiet footer hint for OS-wide inspector
+    // Quiet footer: OS-wide inspector hint + version identifier
     rail = rail.child(
         row()
             .w_full()
             .px(10.0)
-            .py(6.0)
+            .py(5.0)
             .center_y()
             .gap(6.0)
             .child(ui_icon(&icons::INSPECT, p.ink_tertiary))
@@ -758,6 +845,39 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
                 &[&icons::OPTION, &icons::SHIFT],
                 Some("Click"),
             )),
+    );
+
+    let ver_label = format!("v{}", updater::CURRENT_VERSION);
+    rail = rail.child(
+        row()
+            .key("sidebar-version")
+            .role("button")
+            .label("World version")
+            .w_full()
+            .px(10.0)
+            .py(3.0)
+            .center_y()
+            .radius(rad::ROW)
+            .continuous_corners()
+            .hover(p.hover)
+            .on_press(|s: &mut HostState, _tx: &mut Tx| {
+                s.show_settings = true;
+                s.settings_section = SettingsSection::Server;
+            })
+            .child(text(ver_label).font(ty::MONO).color(p.ink_tertiary))
+            .child(el().grow(1.0))
+            .child(
+                text(match &s.update_phase {
+                    updater::UpdatePhase::Available(_) => "Update ready",
+                    updater::UpdatePhase::Checking => "Checking…",
+                    _ => "Changelog",
+                })
+                .font(ty::LABEL)
+                .color(match &s.update_phase {
+                    updater::UpdatePhase::Available(_) => p.accent,
+                    _ => p.ink_tertiary,
+                }),
+            ),
     );
 
     rail
@@ -1329,6 +1449,18 @@ fn main() {
                     insp_hud.open();
                 }
             }));
+
+            // Background update check on launch (uses 6h cache, never blocks UI)
+            let upd_host = host_handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(2));
+                let phase = updater::check_for_update(false);
+                upd_host.update(move |h, _| {
+                    if matches!(h.update_phase, updater::UpdatePhase::Idle) {
+                        h.update_phase = phase;
+                    }
+                });
+            });
 
             let poll_host = host_handle.clone();
             let poll_pal = palette_handle.clone();

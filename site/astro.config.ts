@@ -31,7 +31,7 @@ const nimbusConfig = defineNimbusConfig({
       },
       {
         label: "Customize & Reference",
-        items: ["docs/customization", "docs/benchmarks", "docs/cli-reference", "docs/telemetry"],
+        items: ["docs/customization", "docs/benchmarks", "docs/cli-reference", "docs/telemetry", "docs/changelog"],
       },
     ],
   },

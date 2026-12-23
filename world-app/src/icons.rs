@@ -151,6 +151,20 @@ pub static SERVER: Icon = Icon {
     body: r#"<rect x="3.5" y="4.5" width="17" height="6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3.5" y="13.5" width="17" height="6" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="7" cy="7.5" r="0.9" fill="currentColor"/><circle cx="7" cy="16.5" r="0.9" fill="currentColor"/>"#,
 };
 
+/// Sparkles / What's new mark.
+pub static SPARKLES: Icon = Icon {
+    name: "world-sparkles",
+    view: 24.0,
+    body: r#"<path d="M12 3l1.6 4.8L18.5 9.5l-4.9 1.7L12 16l-1.6-4.8L5.5 9.5l4.9-1.7L12 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M19 15l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7.7-2z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>"#,
+};
+
+/// Update / download mark.
+pub static DOWNLOAD: Icon = Icon {
+    name: "world-download",
+    view: 24.0,
+    body: r#"<path d="M12 4.5v10.5M8 11.5l4 4 4-4M5 19.5h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// Pick the best standardized vector icon for a Space by its id.
 pub fn space_icon(app_id: &str) -> &'static Icon {
     if app_id.contains("triage") || app_id.contains("mail") || app_id.contains("inbox") {

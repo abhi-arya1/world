@@ -679,6 +679,112 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                         )),
                 )),
         )
+        .child(updates_card(s, p))
+}
+
+fn updates_card(s: &HostState, p: Palette) -> El {
+    let subtitle = match &s.update_phase {
+        crate::updater::UpdatePhase::Idle => {
+            format!("Version v{} · checks automatically for new releases", crate::updater::CURRENT_VERSION)
+        }
+        crate::updater::UpdatePhase::Checking => "Checking for updates…".to_string(),
+        crate::updater::UpdatePhase::UpToDate => {
+            format!("World v{} is up to date", crate::updater::CURRENT_VERSION)
+        }
+        crate::updater::UpdatePhase::Available(v) => {
+            format!("Version v{v} is ready to install (current: v{})", crate::updater::CURRENT_VERSION)
+        }
+        crate::updater::UpdatePhase::Installing(v) => {
+            format!("Installing v{v} and restarting…")
+        }
+        crate::updater::UpdatePhase::Failed(err) => format!("Update check failed: {err}"),
+    };
+
+    let mut actions = row().gap(8.0).center_y();
+    actions = actions.child(quiet_button(
+        p,
+        "updates-changelog-btn",
+        "Changelog",
+        |_: &mut HostState, _| {
+            crate::bridge::open_url_detached(crate::updater::CHANGELOG_URL);
+        },
+    ));
+
+    match &s.update_phase {
+        crate::updater::UpdatePhase::Available(v) => {
+            let target = v.clone();
+            actions = actions.child(quiet_button(
+                p,
+                "updates-install-btn",
+                "Restart to update",
+                move |s: &mut HostState, _| {
+                    let ver = target.clone();
+                    s.update_phase = crate::updater::UpdatePhase::Installing(ver.clone());
+                    if let Some(handle) = s.self_handle.clone() {
+                        std::thread::spawn(move || {
+                            if let Err(err) = crate::updater::install_update_and_restart(&ver) {
+                                handle.update(move |h, _| {
+                                    h.update_phase = crate::updater::UpdatePhase::Failed(err);
+                                });
+                            }
+                        });
+                    }
+                },
+            ));
+        }
+        crate::updater::UpdatePhase::Checking | crate::updater::UpdatePhase::Installing(_) => {}
+        _ => {
+            actions = actions.child(quiet_button(
+                p,
+                "updates-check-btn",
+                "Check now",
+                |s: &mut HostState, _| {
+                    s.update_phase = crate::updater::UpdatePhase::Checking;
+                    if let Some(handle) = s.self_handle.clone() {
+                        std::thread::spawn(move || {
+                            let phase = crate::updater::check_for_update(true);
+                            handle.update(move |h, _| {
+                                h.update_phase = phase;
+                            });
+                        });
+                    }
+                },
+            ));
+        }
+    }
+
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(text("Updates").font(ty::TITLE).color(p.ink))
+        .child(section_card(
+            p,
+            "updates-card",
+            row()
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(format!("World v{}", crate::updater::CURRENT_VERSION))
+                                .font(ty::CONTROL)
+                                .color(p.ink),
+                        )
+                        .child(
+                            text(subtitle)
+                                .font(ty::LABEL)
+                                .color(p.ink_tertiary)
+                                .wrap(),
+                        ),
+                )
+                .child(actions),
+        ))
 }
 
 fn shortcut_row(

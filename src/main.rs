@@ -498,6 +498,12 @@ enum Command {
         /// Reinstall even if already on the latest version
         #[arg(long)]
         force: bool,
+        /// Skip updating the desktop app (CLI only)
+        #[arg(long)]
+        no_app: bool,
+        /// Only update the desktop app (skip CLI)
+        #[arg(long)]
+        app_only: bool,
         /// Internal hidden flag for non-blocking background cache refresh
         #[arg(long, hide = true)]
         check_background: bool,
@@ -1106,12 +1112,12 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
     }
 
     match cli.cmd {
-        Command::Update { check, version, force, check_background } => {
+        Command::Update { check, version, force, no_app, app_only, check_background } => {
             if check_background {
                 update::run_background_check();
                 return Ok(());
             }
-            update::run_update(check, version, force, cli.json)
+            update::run_update(check, version, force, !no_app, app_only, cli.json)
         }
         Command::Skill { cmd } => skill::handle_skill(cmd, cli.json),
         Command::Mcp { with_fs } => mcp::run_stdio(cli.server, timeout, autostart, with_fs).await,
