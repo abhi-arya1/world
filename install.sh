@@ -5,8 +5,8 @@
 #
 # Usage:
 #   curl -fsSL https://world.abhia.dev/install.sh | sh
-#   curl -fsSL https://world.abhia.dev/install.sh | WORLD_VERSION=v0.4.0-prerelease sh
-#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --version v0.4.0-prerelease
+#   curl -fsSL https://world.abhia.dev/install.sh | WORLD_VERSION=v0.4.0 sh
+#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --version v0.4.0
 #   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --no-app
 #   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --bin-dir /usr/local/bin
 #   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --source

@@ -1,6 +1,6 @@
 [package]
 name = "world"
-version = "0.4.0-prerelease"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 authors = ["Abhi Arya"]
