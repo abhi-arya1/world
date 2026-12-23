@@ -2,7 +2,7 @@
 
 World is built **with agents, for agents** — and we expect most contributions here to be agent-assisted or agent-authored too.
 
-We haven't hand-read every line of this codebase either. Instead of pretending humans typed every character, we optimize for **working software proven by tests and real end-to-end usage**.
+We optimize for **working software proven by tests and real end-to-end usage**.
 
 ## How we review PRs
 
