@@ -3,30 +3,76 @@
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<title>World</title>
+		<title>World — Give your AI agents a real computer</title>
+		<meta
+			name="description"
+			content="A fast local desktop app and CLI for macOS and Linux. Give AI agents isolated virtual displays with live takeover, fast computer control, and Tailscale privacy."
+		/>
 		<link rel="preconnect" href="https://fonts.googleapis.com" />
 		<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 		<link
-			href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+			href="https://fonts.googleapis.com/css2?family=Inter:wght@400;450;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
 			rel="stylesheet"
 		/>
 		<style>
 			:root {
-				--bg: #f8f7f4;
-				--surface: #fbfaf7;
-				--ink: #1a1a1a;
-				--ink-2: #3a3a3a;
-				--muted: #6e6c66;
-				--line: #e4e1d8;
-				--line-soft: #eeebe2;
-				/* Earth palette (ocean blue + landmass green) */
-				--earth: #1d6fa5;
-				--earth-deep: #14537d;
-				--earth-soft: rgba(29, 111, 165, 0.08);
-				--earth-border: rgba(29, 111, 165, 0.22);
-				--land: #2d8a68;
-				--cul: #5c6b77;
-				--cua: #9b8e7b;
+				color-scheme: dark light;
+				/* World.app Obsidian Dark (default) */
+				--bg-deep: #111113;
+				--canvas: #161618;
+				--surface: #1d1d20;
+				--hover: rgba(255, 255, 255, 0.065);
+				--press: rgba(255, 255, 255, 0.105);
+				--rim-top: rgba(255, 255, 255, 0.14);
+				--rim-bottom: rgba(255, 255, 255, 0.06);
+				--hairline: rgba(255, 255, 255, 0.075);
+				--hairline-strong: rgba(255, 255, 255, 0.16);
+				--ink: rgba(255, 255, 255, 0.92);
+				--ink-secondary: rgba(255, 255, 255, 0.58);
+				--ink-tertiary: rgba(255, 255, 255, 0.36);
+				--accent: oklch(0.68 0.16 252);
+				--accent-wash: color-mix(in oklch, var(--accent) 16%, transparent);
+				--primary-bg: rgba(255, 255, 255, 0.93);
+				--primary-hover: #ffffff;
+				--primary-ink: #121214;
+				--live: oklch(0.72 0.15 152);
+				--live-wash: color-mix(in oklch, var(--live) 14%, transparent);
+				--pending: oklch(0.78 0.14 78);
+				--pending-wash: color-mix(in oklch, var(--pending) 16%, transparent);
+				--muted-bar: rgba(255, 255, 255, 0.24);
+				--muted-bar-2: rgba(255, 255, 255, 0.14);
+				--shadow-card: 0 1px 0 var(--rim-top) inset, 0 -1px 0 var(--rim-bottom) inset, 0 12px 32px rgba(0, 0, 0, 0.35);
+				--rad-frame: 14px;
+				--rad-card: 12px;
+				--rad-control: 8px;
+				--rad-keycap: 5px;
+			}
+
+			[data-theme="light"] {
+				--bg-deep: #f2f2f4;
+				--canvas: #fafafb;
+				--surface: #ffffff;
+				--hover: rgba(0, 0, 0, 0.045);
+				--press: rgba(0, 0, 0, 0.08);
+				--rim-top: rgba(255, 255, 255, 0.9);
+				--rim-bottom: rgba(0, 0, 0, 0.08);
+				--hairline: rgba(0, 0, 0, 0.075);
+				--hairline-strong: rgba(0, 0, 0, 0.15);
+				--ink: rgba(0, 0, 0, 0.88);
+				--ink-secondary: rgba(0, 0, 0, 0.56);
+				--ink-tertiary: rgba(0, 0, 0, 0.36);
+				--accent: oklch(0.55 0.18 254);
+				--accent-wash: color-mix(in oklch, var(--accent) 11%, transparent);
+				--primary-bg: #18181b;
+				--primary-hover: #27272a;
+				--primary-ink: rgba(255, 255, 255, 0.96);
+				--live: oklch(0.56 0.16 152);
+				--live-wash: color-mix(in oklch, var(--live) 12%, transparent);
+				--pending: oklch(0.64 0.15 74);
+				--pending-wash: color-mix(in oklch, var(--pending) 14%, transparent);
+				--muted-bar: rgba(0, 0, 0, 0.24);
+				--muted-bar-2: rgba(0, 0, 0, 0.14);
+				--shadow-card: 0 1px 0 var(--rim-top) inset, 0 1px 2px rgba(0, 0, 0, 0.04), 0 10px 28px rgba(0, 0, 0, 0.05);
 			}
 
 			* {
@@ -35,196 +81,584 @@
 				padding: 0;
 			}
 
+			html {
+				background: var(--bg-deep);
+				scroll-behavior: smooth;
+			}
+
 			body {
-				font-family: "Instrument Sans", -apple-system, BlinkMacSystemFont, sans-serif;
-				background: var(--bg);
+				font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+				background: var(--bg-deep);
 				color: var(--ink);
-				line-height: 1.65;
-				font-size: 0.96rem;
-				padding: 0 24px 72px;
-				max-width: 680px;
-				margin: 0 auto;
+				font-size: 14px;
+				line-height: 1.6;
 				-webkit-font-smoothing: antialiased;
+				padding: 16px 16px 80px;
+			}
+
+			.shell {
+				max-width: 920px;
+				margin: 0 auto;
+				background: var(--canvas);
+				border-radius: var(--rad-frame);
+				border: 1px solid var(--hairline);
+				box-shadow: var(--shadow-card);
+				overflow: hidden;
+			}
+
+			/* Top bar — mirrors World.app's calm 48px titlebar */
+			.topbar {
+				height: 48px;
+				padding: 0 18px;
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				border-bottom: 1px solid var(--hairline);
+				background: var(--canvas);
+				gap: 12px;
+			}
+
+			.brand {
+				display: inline-flex;
+				align-items: center;
+				gap: 9px;
+				color: var(--ink);
+				text-decoration: none;
+				font-weight: 600;
+				font-size: 14.5px;
+				letter-spacing: -0.02em;
+			}
+
+			.brand-mark {
+				width: 22px;
+				height: 22px;
+				border-radius: 7px;
+				background: var(--surface);
+				border: 1px solid var(--hairline-strong);
+				display: grid;
+				place-items: center;
+			}
+
+			.version-pill {
+				font-family: "JetBrains Mono", ui-monospace, monospace;
+				font-size: 11px;
+				color: var(--ink-secondary);
+				background: var(--surface);
+				border: 1px solid var(--hairline);
+				padding: 1px 6px;
+				border-radius: 5px;
+			}
+
+			.nav-links {
+				display: flex;
+				align-items: center;
+				gap: 4px;
+			}
+
+			.nav-link {
+				color: var(--ink-secondary);
+				text-decoration: none;
+				font-size: 13px;
+				font-weight: 500;
+				padding: 5px 10px;
+				border-radius: var(--rad-control);
+				transition: background 0.14s ease, color 0.14s ease;
+			}
+
+			.nav-link:hover {
+				background: var(--hover);
+				color: var(--ink);
+			}
+
+			.theme-toggle {
+				display: inline-flex;
+				align-items: center;
+				background: var(--surface);
+				border: 1px solid var(--hairline);
+				border-radius: var(--rad-control);
+				padding: 2px;
+				gap: 2px;
+			}
+
+			.theme-btn {
+				appearance: none;
+				border: 0;
+				background: transparent;
+				color: var(--ink-secondary);
+				font-family: inherit;
+				font-size: 11.5px;
+				font-weight: 500;
+				padding: 3px 8px;
+				border-radius: 6px;
+				cursor: pointer;
+				transition: background 0.14s ease, color 0.14s ease;
+			}
+
+			.theme-btn[aria-pressed="true"] {
+				background: var(--hover);
+				color: var(--ink);
+			}
+
+			.content {
+				padding: 44px 36px 48px;
+			}
+
+			/* Hero */
+			.hero {
+				max-width: 680px;
+			}
+
+			.eyebrow {
+				display: inline-flex;
+				align-items: center;
+				gap: 7px;
+				font-size: 12px;
+				font-weight: 500;
+				color: var(--ink-secondary);
+				background: var(--surface);
+				border: 1px solid var(--hairline);
+				padding: 4px 10px;
+				border-radius: 999px;
+				margin-bottom: 18px;
+			}
+
+			.dot-live {
+				width: 7px;
+				height: 7px;
+				border-radius: 999px;
+				background: var(--live);
+			}
+
+			.dot-pending {
+				width: 7px;
+				height: 7px;
+				border-radius: 999px;
+				background: var(--pending);
 			}
 
 			h1 {
-				font-size: 1.55rem;
+				font-size: clamp(28px, 4vw, 38px);
 				font-weight: 600;
-				letter-spacing: -0.025em;
-				margin-top: 56px;
-				margin-bottom: 12px;
+				letter-spacing: -0.032em;
+				line-height: 1.15;
+				color: var(--ink);
+				margin-bottom: 14px;
+			}
+
+			.lead {
+				font-size: 15.5px;
+				line-height: 1.62;
+				color: var(--ink-secondary);
+				margin-bottom: 24px;
+			}
+
+			.cta-row {
 				display: flex;
 				align-items: center;
 				gap: 8px;
+				flex-wrap: wrap;
+				margin-bottom: 22px;
+			}
+
+			.btn-primary,
+			.btn-quiet {
+				display: inline-flex;
+				align-items: center;
+				gap: 6px;
+				height: 30px;
+				padding: 0 12px;
+				border-radius: var(--rad-control);
+				font-family: inherit;
+				font-size: 13px;
+				font-weight: 500;
+				text-decoration: none;
+				cursor: pointer;
+				transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+			}
+
+			.btn-primary {
+				background: var(--primary-bg);
+				color: var(--primary-ink);
+				border: 1px solid transparent;
+			}
+
+			.btn-primary:hover {
+				background: var(--primary-hover);
+			}
+
+			.btn-quiet {
+				background: var(--surface);
+				color: var(--ink);
+				border: 1px solid var(--hairline-strong);
+			}
+
+			.btn-quiet:hover {
+				background: var(--hover);
+			}
+
+			.install-bar {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 12px;
+				background: var(--surface);
+				border: 1px solid var(--hairline-strong);
+				border-radius: var(--rad-card);
+				padding: 10px 12px 10px 14px;
+				max-width: 560px;
+				box-shadow: 0 1px 0 var(--rim-top) inset;
+			}
+
+			.install-bar code {
+				font-family: "JetBrains Mono", ui-monospace, monospace;
+				font-size: 12.5px;
+				color: var(--ink);
+				overflow-x: auto;
+				white-space: nowrap;
+			}
+
+			.copy-btn {
+				appearance: none;
+				border: 1px solid var(--hairline-strong);
+				background: var(--canvas);
+				color: var(--ink-secondary);
+				font-family: inherit;
+				font-size: 11.5px;
+				font-weight: 500;
+				height: 26px;
+				padding: 0 9px;
+				border-radius: 6px;
+				cursor: pointer;
+				flex-shrink: 0;
+				transition: color 0.14s ease, background 0.14s ease;
+			}
+
+			.copy-btn:hover {
+				color: var(--ink);
+				background: var(--hover);
+			}
+
+			/* Interactive World.app preview mock */
+			.app-preview {
+				margin-top: 32px;
+				background: var(--bg-deep);
+				border: 1px solid var(--hairline-strong);
+				border-radius: var(--rad-frame);
+				overflow: hidden;
+				box-shadow: var(--shadow-card);
+			}
+
+			.app-titlebar {
+				height: 36px;
+				padding: 0 12px;
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				border-bottom: 1px solid var(--hairline);
+			}
+
+			.traffic {
+				display: flex;
+				gap: 6px;
+			}
+
+			.traffic span {
+				width: 10px;
+				height: 10px;
+				border-radius: 999px;
+				background: var(--hairline-strong);
+			}
+
+			.app-body {
+				display: grid;
+				grid-template-columns: 184px 1fr;
+				min-height: 280px;
+			}
+
+			.app-rail {
+				padding: 10px 8px;
+				border-right: 1px solid var(--hairline);
+				display: flex;
+				flex-direction: column;
+				gap: 3px;
+			}
+
+			.rail-item {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				padding: 6px 9px;
+				border-radius: var(--rad-control);
+				font-size: 12.5px;
+				color: var(--ink-secondary);
+			}
+
+			.rail-item.active {
+				background: var(--hover);
+				color: var(--ink);
+				font-weight: 500;
+			}
+
+			.rail-badge {
+				font-family: "JetBrains Mono", ui-monospace, monospace;
+				font-size: 10.5px;
+				padding: 1px 6px;
+				border-radius: 999px;
+				background: var(--surface);
+				border: 1px solid var(--hairline);
+				color: var(--ink-secondary);
+			}
+
+			.app-stage-wrap {
+				padding: 14px;
+				background: var(--canvas);
+				display: flex;
+				flex-direction: column;
+				gap: 10px;
+			}
+
+			.stage-toolbar {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				gap: 10px;
+				flex-wrap: wrap;
+			}
+
+			.stage-status {
+				display: inline-flex;
+				align-items: center;
+				gap: 7px;
+				font-size: 12.5px;
+				font-weight: 500;
+				color: var(--ink);
+			}
+
+			.stage-sub {
+				color: var(--ink-secondary);
+				font-weight: 400;
+			}
+
+			.stage-frame {
+				flex: 1;
+				min-height: 204px;
+				border-radius: 10px;
+				background: var(--surface);
+				border: 1px solid var(--hairline-strong);
+				padding: 14px;
+				display: flex;
+				flex-direction: column;
+				justify-content: space-between;
+				transition: border-color 0.16s ease, box-shadow 0.16s ease;
+			}
+
+			.stage-frame.takeover {
+				border-color: var(--pending);
+				box-shadow: 0 0 0 3px var(--pending-wash);
+			}
+
+			.mini-browser-bar {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				padding: 6px 10px;
+				border-radius: 7px;
+				background: var(--canvas);
+				border: 1px solid var(--hairline);
+				font-family: "JetBrains Mono", ui-monospace, monospace;
+				font-size: 11.5px;
+				color: var(--ink-secondary);
+			}
+
+			.stage-caption {
+				display: flex;
+				align-items: center;
+				justify-content: space-between;
+				font-size: 12px;
+				color: var(--ink-secondary);
+				gap: 10px;
+			}
+
+			/* Sections */
+			.section {
+				margin-top: 44px;
+				padding-top: 32px;
+				border-top: 1px solid var(--hairline);
+			}
+
+			.section-label {
+				font-size: 11px;
+				font-weight: 600;
+				text-transform: uppercase;
+				letter-spacing: 0.06em;
+				color: var(--ink-tertiary);
+				margin-bottom: 8px;
 			}
 
 			h2 {
-				font-size: 1.05rem;
+				font-size: 19px;
 				font-weight: 600;
-				letter-spacing: -0.015em;
-				margin-top: 36px;
+				letter-spacing: -0.022em;
+				color: var(--ink);
 				margin-bottom: 10px;
 			}
 
-			p {
-				margin-bottom: 14px;
-				color: var(--ink-2);
+			.section-intro {
+				color: var(--ink-secondary);
+				max-width: 620px;
+				margin-bottom: 20px;
 			}
 
-			ul {
-				padding-left: 18px;
-				margin-bottom: 16px;
-				color: var(--ink-2);
+			/* Feature cards */
+			.grid-2 {
+				display: grid;
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+				gap: 12px;
 			}
 
-			li {
+			.card {
+				background: var(--surface);
+				border: 1px solid var(--hairline);
+				border-radius: var(--rad-card);
+				padding: 16px 18px;
+				box-shadow: 0 1px 0 var(--rim-top) inset;
+			}
+
+			.card h3 {
+				font-size: 14px;
+				font-weight: 600;
+				letter-spacing: -0.01em;
+				color: var(--ink);
 				margin-bottom: 6px;
 			}
 
-			li strong {
+			.card p {
+				font-size: 13px;
+				line-height: 1.55;
+				color: var(--ink-secondary);
+			}
+
+			.kbd {
+				display: inline-block;
+				font-family: "JetBrains Mono", ui-monospace, monospace;
+				font-size: 11px;
+				padding: 1px 5px;
+				border-radius: var(--rad-keycap);
+				background: var(--canvas);
+				border: 1px solid var(--hairline-strong);
 				color: var(--ink);
+			}
+
+			/* Docs cards */
+			.docs-grid {
+				display: grid;
+				grid-template-columns: repeat(3, minmax(0, 1fr));
+				gap: 10px;
+			}
+
+			.doc-card {
+				display: flex;
+				flex-direction: column;
+				gap: 4px;
+				padding: 14px 15px;
+				background: var(--surface);
+				border: 1px solid var(--hairline);
+				border-radius: var(--rad-card);
+				text-decoration: none;
+				color: var(--ink);
+				box-shadow: 0 1px 0 var(--rim-top) inset;
+				transition: border-color 0.14s ease, background 0.14s ease;
+			}
+
+			.doc-card:hover {
+				border-color: var(--hairline-strong);
+				background: var(--hover);
+			}
+
+			.doc-card strong {
+				font-size: 13.5px;
 				font-weight: 600;
 			}
 
-			.header-row {
-				display: flex;
-				align-items: center;
-				gap: 10px;
-				margin-bottom: 20px;
-				flex-wrap: wrap;
+			.doc-card span {
+				font-size: 12.5px;
+				color: var(--ink-secondary);
+				line-height: 1.45;
 			}
 
-			.version {
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				font-size: 0.78rem;
-				color: var(--earth-deep);
-				background: var(--earth-soft);
-				border: 1px solid var(--earth-border);
-				padding: 2px 7px;
-				border-radius: 4px;
-				font-weight: 500;
-			}
-
-			.btn {
-				display: inline-flex;
-				align-items: center;
-				gap: 5px;
-				font-size: 0.8rem;
-				font-weight: 500;
-				color: #444;
-				text-decoration: none;
-				border: 1px solid #dcd9d0;
-				background: #fff;
-				padding: 3px 9px;
-				border-radius: 5px;
-				transition: border-color 0.15s ease, color 0.15s ease;
-			}
-
-			.btn:hover {
-				border-color: var(--earth);
-				color: var(--earth-deep);
-			}
-
-			.btn svg {
-				width: 13px;
-				height: 13px;
-				fill: currentColor;
-			}
-
-			blockquote {
-				margin: 18px 0 26px;
-				padding: 2px 0 2px 14px;
-				border-left: 2px solid var(--earth);
-				color: #444;
-				font-size: 0.92rem;
-				line-height: 1.6;
-			}
-
-			blockquote p {
-				margin-bottom: 4px;
-				color: #444;
-			}
-
-			blockquote footer {
-				font-size: 0.78rem;
-				color: var(--muted);
-			}
-
-			/* ── Benchmarks (AfterQuery editorial bar + Datawrapper per-task dot/range) ── */
-			.bench-section {
-				margin: 30px 0 14px;
-			}
-
-			.bench-bar {
-				display: flex;
-				align-items: stretch;
-				justify-content: space-between;
-				gap: 16px;
-				border-bottom: 1px solid var(--line);
-				margin-bottom: 14px;
-			}
-
-			.bench-bar h2 {
-				margin: 0;
-				padding: 0 0 10px;
-				line-height: 1.2;
-				align-self: flex-end;
-			}
-
-			.tabs {
-				display: flex;
-				align-items: stretch;
-				gap: 18px;
-				margin-bottom: -1px;
-			}
-
-			.tab-btn {
-				position: relative;
-				display: inline-flex;
-				align-items: center;
-				font-family: inherit;
-				font-size: 0.82rem;
-				font-weight: 500;
-				color: var(--muted);
-				background: none;
-				border: none;
-				border-bottom: 2px solid transparent;
-				padding: 2px 0 10px;
-				line-height: 1.2;
-				cursor: pointer;
-				transition: color 0.15s ease, border-color 0.18s ease;
-			}
-
-			.tab-btn:hover {
+			/* Code blocks */
+			pre {
+				background: var(--bg-deep);
+				border: 1px solid var(--hairline);
+				border-radius: var(--rad-card);
+				padding: 14px 16px;
+				overflow-x: auto;
+				font-family: "JetBrains Mono", ui-monospace, monospace;
+				font-size: 12.5px;
+				line-height: 1.65;
 				color: var(--ink);
 			}
 
-			.tab-btn[aria-selected="true"] {
-				color: var(--earth-deep);
-				border-bottom-color: var(--earth);
+			.c-muted {
+				color: var(--ink-tertiary);
 			}
 
+			/* Benchmark widget */
 			.bench-card {
-				position: relative;
 				background: var(--surface);
-				border: 1px solid var(--line);
-				border-radius: 8px;
-				padding: 16px 16px 14px;
+				border: 1px solid var(--hairline);
+				border-radius: var(--rad-card);
+				padding: 18px;
+				box-shadow: 0 1px 0 var(--rim-top) inset;
 			}
 
-			.bench-caption {
+			.bench-head {
 				display: flex;
-				align-items: baseline;
+				align-items: center;
 				justify-content: space-between;
-				gap: 12px;
-				margin-bottom: 12px;
+				gap: 10px;
 				flex-wrap: wrap;
+				margin-bottom: 14px;
+			}
+
+			.seg {
+				display: inline-flex;
+				background: var(--canvas);
+				border: 1px solid var(--hairline);
+				border-radius: var(--rad-control);
+				padding: 2px;
+				gap: 2px;
+			}
+
+			.tab-btn {
+				appearance: none;
+				border: 0;
+				background: transparent;
+				color: var(--ink-secondary);
+				font-family: inherit;
+				font-size: 12px;
+				font-weight: 500;
+				padding: 4px 10px;
+				border-radius: 6px;
+				cursor: pointer;
+			}
+
+			.tab-btn[aria-selected="true"] {
+				background: var(--surface);
+				color: var(--ink);
+				box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+			}
+
+			.bench-unit {
+				font-family: "JetBrains Mono", ui-monospace, monospace;
+				font-size: 11px;
+				color: var(--ink-tertiary);
 			}
 
 			.bench-explainer {
-				font-size: 0.82rem;
-				color: var(--ink-2);
-				line-height: 1.45;
+				font-size: 13px;
+				color: var(--ink-secondary);
+				margin-bottom: 14px;
 			}
 
 			.bench-explainer strong {
@@ -232,15 +666,7 @@
 				font-weight: 600;
 			}
 
-			.bench-unit {
-				font-family: "JetBrains Mono", ui-monospace, monospace;
-				font-size: 0.72rem;
-				color: var(--muted);
-				white-space: nowrap;
-			}
-
-			/* View 1: AfterQuery-style ranked leaderboard bars */
-			.lb-rows {
+			.lb-panel {
 				display: flex;
 				flex-direction: column;
 				gap: 10px;
@@ -248,731 +674,375 @@
 
 			.lb-row {
 				display: grid;
-				grid-template-columns: 152px 1fr 122px;
+				grid-template-columns: 165px 1fr 140px;
 				align-items: center;
 				gap: 12px;
-				padding: 6px 8px;
-				border-radius: 6px;
-				transition: background 0.12s ease;
-				cursor: default;
-			}
-
-			.lb-row:hover {
-				background: rgba(29, 111, 165, 0.045);
 			}
 
 			.lb-name {
 				display: flex;
 				flex-direction: column;
-				min-width: 0;
 			}
 
 			.lb-tool {
-				font-size: 0.86rem;
+				font-size: 13px;
 				font-weight: 600;
 				color: var(--ink);
-				white-space: nowrap;
-				overflow: hidden;
-				text-overflow: ellipsis;
-			}
-
-			.lb-row.is-world .lb-tool {
-				color: var(--earth-deep);
 			}
 
 			.lb-sub {
-				font-family: "JetBrains Mono", ui-monospace, monospace;
-				font-size: 0.7rem;
-				color: var(--muted);
+				font-size: 11.5px;
+				color: var(--ink-tertiary);
 			}
 
 			.lb-track {
-				position: relative;
-				height: 22px;
-				background: #efede6;
-				border-radius: 4px;
+				height: 10px;
+				border-radius: 999px;
+				background: var(--canvas);
+				border: 1px solid var(--hairline);
 				overflow: hidden;
 			}
 
 			.lb-fill {
-				position: absolute;
-				inset: 0 auto 0 0;
-				border-radius: 4px;
-				transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+				height: 100%;
+				border-radius: 999px;
+				transition: width 0.25s ease;
 			}
 
 			.lb-val {
 				text-align: right;
 				font-family: "JetBrains Mono", ui-monospace, monospace;
-				font-size: 0.8rem;
+				font-size: 12.5px;
 				font-weight: 500;
 				color: var(--ink);
-				white-space: nowrap;
 			}
 
 			.lb-delta {
 				display: block;
-				font-size: 0.68rem;
-				font-weight: 400;
-				color: var(--muted);
+				font-family: "Inter", sans-serif;
+				font-size: 11px;
+				color: var(--ink-tertiary);
 			}
 
-			.lb-row.is-world .lb-delta {
-				color: var(--land);
-				font-weight: 500;
+			.bench-footnote {
+				margin-top: 14px;
+				font-size: 12px;
+				color: var(--ink-tertiary);
 			}
 
-			/* View 2: Datawrapper-style per-task connected dot / range plot */
-			.dot-header {
+			/* Footer */
+			.footer {
+				margin-top: 44px;
+				padding-top: 22px;
+				border-top: 1px solid var(--hairline);
 				display: flex;
 				align-items: center;
 				justify-content: space-between;
-				gap: 10px;
-				margin-bottom: 10px;
+				gap: 12px;
 				flex-wrap: wrap;
+				font-size: 12.5px;
+				color: var(--ink-tertiary);
 			}
 
-			.dot-legend {
-				display: flex;
-				align-items: center;
-				gap: 14px;
-				font-size: 0.76rem;
-				color: var(--muted);
-				flex-wrap: wrap;
+			.footer a {
+				color: var(--ink-secondary);
+				text-decoration: none;
 			}
 
-			.dot-legend-item {
-				display: inline-flex;
-				align-items: center;
-				gap: 5px;
-			}
-
-			.dot-swatch {
-				width: 8px;
-				height: 8px;
-				border-radius: 50%;
-				display: inline-block;
-			}
-
-			.dot-metric-pills {
-				display: inline-flex;
-				gap: 2px;
-				background: #efede6;
-				padding: 2px;
-				border-radius: 5px;
-			}
-
-			.dot-pill {
-				font-family: inherit;
-				font-size: 0.72rem;
-				font-weight: 500;
-				color: var(--muted);
-				background: transparent;
-				border: none;
-				padding: 3px 8px;
-				border-radius: 4px;
-				cursor: pointer;
-				transition: background 0.12s ease, color 0.12s ease;
-			}
-
-			.dot-pill[aria-pressed="true"] {
-				background: #fff;
-				color: var(--ink);
-				box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-			}
-
-			.plot-stage {
-				position: relative;
-			}
-
-			.dot-svg {
-				display: block;
-				width: 100%;
-				height: auto;
-				overflow: visible;
-				user-select: none;
-			}
-
-			.grid-line {
-				stroke: #eae7de;
-				stroke-width: 1;
-			}
-
-			.axis-tick {
-				font-family: "JetBrains Mono", ui-monospace, monospace;
-				font-size: 9.5px;
-				fill: var(--muted);
-			}
-
-			.task-label {
-				font-family: "JetBrains Mono", ui-monospace, monospace;
-				font-size: 10px;
-				font-weight: 500;
-				fill: var(--ink);
-			}
-
-			.task-desc {
-				font-family: "Instrument Sans", sans-serif;
-				font-size: 9.5px;
-				fill: var(--muted);
-			}
-
-			.range-bar {
-				stroke: #d7d2c6;
-				stroke-width: 2;
-				stroke-linecap: round;
-			}
-
-			.dot-hit {
-				cursor: pointer;
-			}
-
-			.tooltip {
-				position: absolute;
-				pointer-events: none;
-				z-index: 10;
-				background: #fff;
-				border: 1px solid #d9d5ca;
-				border-radius: 6px;
-				padding: 8px 10px;
-				box-shadow: 0 6px 20px rgba(20, 20, 20, 0.09);
-				font-size: 0.76rem;
-				line-height: 1.45;
-				min-width: 185px;
-				opacity: 0;
-				transform: translateY(3px);
-				transition: opacity 0.12s ease, transform 0.12s ease;
-			}
-
-			.tooltip.show {
-				opacity: 1;
-				transform: translateY(0);
-			}
-
-			.tt-head {
-				display: flex;
-				align-items: center;
-				justify-content: space-between;
-				gap: 8px;
-				font-weight: 600;
-				color: var(--ink);
-				margin-bottom: 4px;
-			}
-
-			.tt-grid {
-				display: grid;
-				grid-template-columns: auto 1fr;
-				gap: 2px 10px;
-				font-family: "JetBrains Mono", ui-monospace, monospace;
-				font-size: 0.71rem;
-			}
-
-			.tt-k {
-				color: var(--muted);
-			}
-
-			.tt-v {
-				text-align: right;
+			.footer a:hover {
 				color: var(--ink);
 			}
 
-			.plot-note {
-				margin-top: 10px;
-				font-size: 0.78rem;
-				color: var(--muted);
-				line-height: 1.55;
-			}
-
-			.plot-note code {
-				font-size: 0.74rem;
-			}
-
-			.code-block {
-				position: relative;
-				margin-bottom: 18px;
-			}
-
-			pre {
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				font-size: 0.81rem;
-				line-height: 1.6;
-				background: #fff;
-				border: 1px solid var(--line);
-				border-radius: 6px;
-				padding: 13px 16px;
-				overflow-x: auto;
-				color: var(--ink);
-			}
-
-			.copy-btn {
-				position: absolute;
-				top: 8px;
-				right: 8px;
-				font-family: "Instrument Sans", sans-serif;
-				font-size: 0.72rem;
-				font-weight: 500;
-				color: #777;
-				background: var(--bg);
-				border: 1px solid #e0ddd4;
-				border-radius: 4px;
-				padding: 2px 8px;
-				cursor: pointer;
-				transition: all 0.12s;
-			}
-
-			.copy-btn:hover {
-				color: var(--earth-deep);
-				border-color: var(--earth);
-			}
-
-			code {
-				font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
-				font-size: 0.83rem;
-				background: #efede6;
-				padding: 1px 5px;
-				border-radius: 3px;
-			}
-
-			table {
-				width: 100%;
-				border-collapse: collapse;
-				margin-bottom: 18px;
-				font-size: 0.87rem;
-			}
-
-			tr {
-				border-bottom: 1px solid var(--line-soft);
-			}
-
-			tr:last-child {
-				border-bottom: none;
-			}
-
-			td {
-				padding: 7px 0;
-				vertical-align: top;
-			}
-
-			td:first-child {
-				white-space: nowrap;
-				padding-right: 18px;
-			}
-
-			td:last-child {
-				color: #555;
-			}
-
-			a.inline {
-				color: var(--earth-deep);
-				text-decoration: underline;
-				text-decoration-color: rgba(29, 111, 165, 0.35);
-				text-underline-offset: 2px;
-			}
-
-			a.inline:hover {
-				text-decoration-color: var(--earth);
-			}
-
-			.muted {
-				color: #666;
-				font-size: 0.88rem;
-			}
-
-			@media (max-width: 600px) {
-				body {
-					padding: 0 16px 56px;
-					font-size: 0.94rem;
+			@media (max-width: 720px) {
+				.content {
+					padding: 28px 20px 32px;
 				}
-				h1 {
-					margin-top: 32px;
-					font-size: 1.4rem;
+				.app-body {
+					grid-template-columns: 1fr;
 				}
-				.bench-bar {
-					flex-direction: column;
-					align-items: stretch;
-					gap: 6px;
+				.app-rail {
+					display: none;
 				}
-				.bench-bar h2 {
-					padding-bottom: 2px;
-				}
-				.tabs {
-					gap: 14px;
-					overflow-x: auto;
-					-webkit-overflow-scrolling: touch;
-				}
-				.bench-card {
-					padding: 12px 12px 10px;
+				.grid-2,
+				.docs-grid {
+					grid-template-columns: 1fr;
 				}
 				.lb-row {
-					grid-template-columns: 122px 1fr 94px;
-					gap: 8px;
-					padding: 5px 4px;
+					grid-template-columns: 120px 1fr 96px;
 				}
-				.lb-tool {
-					font-size: 0.8rem;
-				}
-				.lb-val {
-					font-size: 0.74rem;
-				}
-				pre {
-					font-size: 0.76rem;
-					padding: 11px 12px;
-				}
-				td:first-child {
-					white-space: normal;
-					padding-right: 10px;
+				.nav-links .hide-sm {
+					display: none;
 				}
 			}
 		</style>
 	</head>
 	<body>
-		<h1>&#x1F30E; World</h1>
+		<div class="shell">
+			<header class="topbar">
+				<a class="brand" href="#">
+					<span class="brand-mark" aria-hidden="true">
+						<svg width="13" height="13" viewBox="0 0 16 16" fill="none">
+							<circle cx="8" cy="8" r="6" stroke="currentColor" stroke-width="1.4" opacity="0.9" />
+							<ellipse cx="8" cy="8" rx="2.8" ry="6" stroke="currentColor" stroke-width="1.2" opacity="0.65" />
+							<line x1="2.2" y1="8" x2="13.8" y2="8" stroke="currentColor" stroke-width="1.2" opacity="0.65" />
+						</svg>
+					</span>
+					<span>World</span>
+					<span class="version-pill">v0.3.0</span>
+				</a>
 
-		<div class="header-row">
-			<span class="version">v0.3.0</span>
-			<a class="btn" href="https://github.com/abhi-arya1/world">
-				<svg viewBox="0 0 16 16" aria-hidden="true">
-					<path
-						d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"
-					/>
-				</svg>
-				GitHub
-			</a>
-			<a class="btn" href="https://github.com/abhi-arya1/world/releases">
-				<svg viewBox="0 0 16 16" aria-hidden="true">
-					<path
-						d="M1 7.775V2.75C1 1.784 1.784 1 2.75 1h5.025c.464 0 .91.184 1.238.513l6.25 6.25a1.75 1.75 0 010 2.474l-5.026 5.026a1.75 1.75 0 01-2.474 0l-6.25-6.25A1.752 1.752 0 011 7.775zm1.5 0c0 .066.026.13.073.177l6.25 6.25a.25.25 0 00.354 0l5.025-5.025a.25.25 0 000-.354l-6.25-6.25a.25.25 0 00-.177-.073H2.75a.25.25 0 00-.25.25v5.025zM6 5a1 1 0 110 2 1 1 0 010-2z"
-					/>
-				</svg>
-				Releases
-			</a>
-		</div>
+				<nav class="nav-links" aria-label="Primary">
+					<a class="nav-link hide-sm" href="#features">Features</a>
+					<a class="nav-link" href="#docs">Docs</a>
+					<a class="nav-link hide-sm" href="#benchmarks">Benchmarks</a>
+					<a class="nav-link" href="https://github.com/abhi-arya1/world">GitHub</a>
+					<div class="theme-toggle" role="group" aria-label="Appearance">
+						<button class="theme-btn" data-set-theme="dark" aria-pressed="true">Dark</button>
+						<button class="theme-btn" data-set-theme="light" aria-pressed="false">Light</button>
+					</div>
+				</nav>
+			</header>
 
-		<p>
-			A local-first desktop host and OS daemon for AI agents on macOS and Linux.
-			Give agents their own isolated displays with live takeover, click by
-			accessibility tree, capture browser APIs, target any UI element with
-			<code>⌥⇧+Click</code>, and host agent-built Spaces — locally or over
-			Tailscale.
-		</p>
+			<main class="content">
+				<section class="hero">
+					<div class="eyebrow">
+						<span class="dot-live"></span>
+						macOS &amp; Linux · Local-first · Tailscale-ready
+					</div>
+					<h1>Give your AI agents a real computer — and stay in control.</h1>
+					<p class="lead">
+						World is a fast native desktop app and CLI that lets AI agents see the screen, click, type, and work inside their own private virtual displays while you keep using yours.
+					</p>
+					<div class="cta-row">
+						<a class="btn-primary" href="#quickstart">Get Started</a>
+						<a class="btn-quiet" href="https://github.com/abhi-arya1/world/blob/main/docs/README.md">Read the Docs</a>
+						<a class="btn-quiet" href="https://github.com/abhi-arya1/world/releases">Releases</a>
+					</div>
+					<div class="install-bar">
+						<code>curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh</code>
+						<button
+							class="copy-btn"
+							data-copy="curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh"
+						>
+							Copy
+						</button>
+					</div>
+				</section>
 
-		<blockquote>
-			<p>
-				&ldquo;World matches or beats my built-in computer-use tool: 1s install,
-				113ms screenshots, fast multi-step actions, and clicks that land on the
-				first try.&rdquo;
-			</p>
-			<footer>Devin</footer>
-		</blockquote>
-
-		<section class="bench-section" aria-labelledby="bench-heading">
-			<div class="bench-bar">
-				<h2 id="bench-heading">Benchmarks</h2>
-				<div class="tabs" role="tablist" aria-label="Benchmark metric">
-					<button class="tab-btn" role="tab" data-view="cost" aria-selected="true">Cost</button>
-					<button class="tab-btn" role="tab" data-view="latency" aria-selected="false">Latency</button>
-					<button class="tab-btn" role="tab" data-view="accuracy" aria-selected="false">Pass rate</button>
-					<button class="tab-btn" role="tab" data-view="tasks" aria-selected="false">Per task</button>
-				</div>
-			</div>
-
-			<div class="bench-card">
-				<div class="bench-caption">
-					<div class="bench-explainer" id="bench-explainer"></div>
-					<span class="bench-unit" id="bench-unit"></span>
-				</div>
-
-				<div id="lb-panel" class="lb-rows"></div>
-
-				<div id="tasks-panel" style="display: none">
-					<div class="dot-header">
-						<div class="dot-legend">
-							<span class="dot-legend-item"><span class="dot-swatch" style="background: var(--earth)"></span>World</span>
-							<span class="dot-legend-item"><span class="dot-swatch" style="background: var(--cul)"></span>computer-use-linux</span>
-							<span class="dot-legend-item"><span class="dot-swatch" style="background: var(--cua)"></span>cua-driver</span>
-						</div>
-						<div class="dot-metric-pills" role="group" aria-label="Per-task metric">
-							<button class="dot-pill" data-dot="cost" aria-pressed="true">Cost</button>
-							<button class="dot-pill" data-dot="latency" aria-pressed="false">Time</button>
-							<button class="dot-pill" data-dot="calls" aria-pressed="false">Calls</button>
+				<!-- Interactive World.app Displays preview matching the native app -->
+				<div class="app-preview" aria-label="Interactive World.app Displays preview">
+					<div class="app-titlebar">
+						<div class="traffic"><span></span><span></span><span></span></div>
+						<span style="font-size: 12px; color: var(--ink-tertiary)">World.app — Displays</span>
+						<span class="kbd">⌘K</span>
+					</div>
+					<div class="app-body">
+						<aside class="app-rail">
+							<div class="rail-item"><span>Home</span></div>
+							<div class="rail-item active">
+								<span>Displays</span>
+								<span class="rail-badge">1</span>
+							</div>
+							<div class="rail-item"><span>Spaces</span></div>
+							<div class="rail-item"><span>Settings</span></div>
+						</aside>
+						<div class="app-stage-wrap">
+							<div class="stage-toolbar">
+								<div class="stage-status">
+									<span id="demo-dot" class="dot-live"></span>
+									<span id="demo-label">Agent in control</span>
+									<span id="demo-sub" class="stage-sub">· Browser · 1280×800</span>
+								</div>
+								<div style="display: flex; gap: 6px">
+									<button id="demo-takeover" class="btn-primary" type="button">Take Over</button>
+									<button class="btn-quiet" type="button" onclick="document.getElementById('demo-note').textContent='Floating PiP stays on top while you work in other apps.'">Float</button>
+								</div>
+							</div>
+							<div id="demo-frame" class="stage-frame">
+								<div class="mini-browser-bar">
+									<span>https://app.example.com/checkout</span>
+								</div>
+								<div style="padding: 18px 4px; color: var(--ink-secondary); font-size: 13px">
+									Your agent works inside its own private display — never stealing your cursor or interrupting your windows. Try clicking <strong style="color: var(--ink)">Take Over</strong> above.
+								</div>
+								<div class="stage-caption">
+									<span id="demo-note">Agent input active · clicks &amp; typing stay isolated</span>
+									<span class="kbd">⌥⇧+Click</span>
+								</div>
+							</div>
 						</div>
 					</div>
-					<div class="plot-stage" id="dot-stage">
-						<svg
-							id="dot-svg"
-							class="dot-svg"
-							viewBox="0 0 600 318"
-							role="img"
-							aria-label="Per-task comparison of World, computer-use-linux, and cua-driver across 10 CUA Driver Bench tasks (linear scale)"
-						></svg>
-						<div class="tooltip" id="dot-tooltip" role="tooltip"></div>
-					</div>
 				</div>
-			</div>
 
-			<p class="plot-note">
-				10 public <a class="inline" href="https://github.com/trycua/cua/tree/main/libs/cua-driver-bench">CUA Driver Bench</a>
-				tasks on Linux X11 with identical prompts and model (<code>claude-haiku-5.5</code>, low thinking).
-				Linear scale throughout. On the 2 web-form tasks, World matches <code>agent-browser</code> (2/2; $0.0049 vs $0.0051).
-			</p>
-		</section>
+				<!-- Features -->
+				<section id="features" class="section">
+					<div class="section-label">Why World</div>
+					<h2>Built for real work alongside AI agents</h2>
+					<p class="section-intro">
+						No cloud relays, no fragile wrappers, and no fighting over your mouse.
+					</p>
+					<div class="grid-2">
+						<div class="card">
+							<h3>Isolated Displays &amp; Live Takeover</h3>
+							<p>
+								Spin up a private virtual display on macOS or Linux. Watch it live in World.app, float it as picture-in-picture, click <strong>Take Over</strong> to sign in or step in, and <strong>Hand Back</strong> when you're done.
+							</p>
+						</div>
+						<div class="card">
+							<h3>Fast, Unified Computer Control</h3>
+							<p>
+								Screenshots, native UI inspection, batched clicks and typing, clipboard, shell commands, and clean file I/O all live in one fast binary.
+							</p>
+						</div>
+						<div class="card">
+							<h3>World.app, Spaces &amp; Inspector</h3>
+							<p>
+								Build custom workspaces (Spaces) with your agents, press <span class="kbd">⌘K</span> to jump anywhere or send a task, and hold <span class="kbd">⌥⇧</span> + click any button on screen to point an agent right at it.
+							</p>
+						</div>
+						<div class="card">
+							<h3>Private by Default &amp; Customizable</h3>
+							<p>
+								Connect your Mac and Linux machines over Tailscale so only your own account can control them. Customize themes, shortcuts, and commands in <code>~/.world/config.js</code>.
+							</p>
+						</div>
+					</div>
+				</section>
 
-		<h2>Install</h2>
-		<p>
-			Works on macOS and Linux. Installs <code>world</code> straight onto your
-			<code>PATH</code>.
-		</p>
-		<div class="code-block">
-			<pre>curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh</pre>
-			<button
-				class="copy-btn"
-				data-copy="curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh"
-			>
-				copy
-			</button>
+				<!-- Quick Start -->
+				<section id="quickstart" class="section">
+					<div class="section-label">Quick Start</div>
+					<h2>Up and running in three steps</h2>
+					<pre><span class="c-muted"># 1. Start World on the machine you want to control</span>
+world server start --tailscale
+
+<span class="c-muted"># 2. Give an agent its own isolated display</span>
+world displays create --name "Browser" --width 1280 --height 800
+world displays open &lt;display-id&gt; https://example.com
+
+<span class="c-muted"># 3. Connect Devin, Claude Code, Codex, Cursor, or Pi via MCP</span>
+world mcp</pre>
+				</section>
+
+				<!-- Docs -->
+				<section id="docs" class="section">
+					<div class="section-label">Documentation</div>
+					<h2>Clear guides for every workflow</h2>
+					<p class="section-intro">
+						Everything you need to install World, run Isolated Displays, connect your agents, and customize your setup.
+					</p>
+					<div class="docs-grid">
+						<a class="doc-card" href="https://github.com/abhi-arya1/world/blob/main/docs/getting-started.md">
+							<strong>Getting Started</strong>
+							<span>Install World, grant macOS/Linux permissions, and run your first commands.</span>
+						</a>
+						<a class="doc-card" href="https://github.com/abhi-arya1/world/blob/main/docs/displays.md">
+							<strong>Isolated Displays</strong>
+							<span>Create private virtual screens, float picture-in-picture, and Take Over anytime.</span>
+						</a>
+						<a class="doc-card" href="https://github.com/abhi-arya1/world/blob/main/docs/world-app.md">
+							<strong>World.app</strong>
+							<span>Spaces, ⌘K Command Palette, ⌥⇧+Click Inspector, and Settings.</span>
+						</a>
+						<a class="doc-card" href="https://github.com/abhi-arya1/world/blob/main/docs/agents.md">
+							<strong>Agent Integrations</strong>
+							<span>Connect Devin, Claude Code, Codex, Cursor, Windsurf, or Pi.</span>
+						</a>
+						<a class="doc-card" href="https://github.com/abhi-arya1/world/blob/main/docs/tailscale.md">
+							<strong>Multi-Machine &amp; Tailscale</strong>
+							<span>Control your Macs and Linux boxes securely across your tailnet.</span>
+						</a>
+						<a class="doc-card" href="https://github.com/abhi-arya1/world/blob/main/docs/customization.md">
+							<strong>Customization &amp; ~/.world/</strong>
+							<span>Themes, shortcuts, ~/.world/config.js, and browser API capture.</span>
+						</a>
+					</div>
+				</section>
+
+				<!-- Benchmarks -->
+				<section id="benchmarks" class="section">
+					<div class="section-label">Benchmarks</div>
+					<h2>Faster, cheaper, and 100% reliable</h2>
+					<p class="section-intro">
+						Measured across 10 end-to-end desktop and browser tasks with identical prompts and model.
+					</p>
+					<div class="bench-card">
+						<div class="bench-head">
+							<div class="seg" role="tablist" aria-label="Benchmark metric">
+								<button class="tab-btn" role="tab" data-view="cost" aria-selected="true">Cost</button>
+								<button class="tab-btn" role="tab" data-view="latency" aria-selected="false">Latency</button>
+								<button class="tab-btn" role="tab" data-view="accuracy" aria-selected="false">Pass Rate</button>
+							</div>
+							<span id="bench-unit" class="bench-unit">lower is better · total USD</span>
+						</div>
+						<p id="bench-explainer" class="bench-explainer"></p>
+						<div id="lb-panel" class="lb-panel"></div>
+						<p class="bench-footnote">
+							5 focused MCP tools, 0 tool errors, 107 total calls vs 208 (computer-use-linux) and 175 (cua-driver).
+						</p>
+					</div>
+				</section>
+
+				<footer class="footer">
+					<span>World · MIT License</span>
+					<div style="display: flex; gap: 16px">
+						<a href="https://github.com/abhi-arya1/world/blob/main/docs/cli-reference.md">CLI Reference</a>
+						<a href="https://github.com/abhi-arya1/world/blob/main/docs/README.md">Docs</a>
+						<a href="https://github.com/abhi-arya1/world">GitHub</a>
+					</div>
+				</footer>
+			</main>
 		</div>
-
-		<h2>Quick Start</h2>
-		<p>On the computer you want to control:</p>
-		<div class="code-block">
-			<pre>world server start --tailscale
-world server install</pre>
-			<button class="copy-btn" data-copy="world server start --tailscale">
-				copy
-			</button>
-		</div>
-
-		<p>From another computer (or the same one):</p>
-		<div class="code-block">
-			<pre>world hosts discover
-world hosts add macbook &lt;tailscale-host&gt; --default
-
-world see
-world open https://example.com --wait Example --see
-world run --see -s "click 300 180" -s "paste_enter hello world"</pre>
-			<button class="copy-btn" data-copy="world hosts discover">copy</button>
-		</div>
-
-		<h2>Why World</h2>
-		<ul>
-			<li>
-				<strong>The whole computer in one binary.</strong> Run terminal commands,
-				read/write files, use the clipboard, click by accessibility tree, and
-				batch multi-step actions with automatic visual settle.
-			</li>
-			<li>
-				<strong>Isolated Displays &amp; Live Takeover.</strong> Give an agent
-				its own screen (<code>CGVirtualDisplay</code> on macOS, isolated Xvfb on
-				Linux) so it works without moving your cursor. Watch live in
-				<code>World.app</code> or a floating PiP tile, click to take over
-				(agent input pauses automatically), and hand back when done.
-			</li>
-			<li>
-				<strong>Native desktop host &amp; Spaces (<code>World.app</code>).</strong>
-				A native desktop app with a <code>⌘K</code> command palette, floating
-				approval gates, multi-window pop-outs, and agent-built Spaces.
-			</li>
-			<li>
-				<strong>OS-wide <code>⌥⇧+Click</code> Inspector.</strong> Hover any UI
-				element on your Mac, click to capture its accessibility metadata and
-				crop, and ask your agent directly from a floating pill.
-			</li>
-			<li>
-				<strong>Zero-click Browser API Capture.</strong> The World Chrome
-				extension passively indexes per-host REST &amp; GraphQL endpoints as you
-				browse, and <code>world browser-fetch</code> replays authenticated calls
-				through your real browser session.
-			</li>
-			<li>
-				<strong>Malleable via <code>~/.world/config.js</code>.</strong> One unified
-				<code>~/.world/</code> directory holds your Spaces, mods, captures, and a
-				live JavaScript config for custom keybinds, themes, and <code>⌘K</code>
-				commands.
-			</li>
-			<li>
-				<strong>Private by default.</strong> Connects over your own Tailscale
-				network (bundled <code>world-tsnet</code> or Tailscale Serve) with
-				automatic owner-only authentication — no passwords, API keys, or public
-				ports.
-			</li>
-		</ul>
-
-		<h2>Commands</h2>
-		<table>
-			<tr>
-				<td><code>world status</code></td>
-				<td>Active window, screen size, open apps, and permissions</td>
-			</tr>
-			<tr>
-				<td><code>world see</code></td>
-				<td>Take a screenshot</td>
-			</tr>
-			<tr>
-				<td><code>world windows</code></td>
-				<td>List open windows</td>
-			</tr>
-			<tr>
-				<td><code>world open &lt;target&gt;</code></td>
-				<td>Open an app, file, or website</td>
-			</tr>
-			<tr>
-				<td><code>world focus &lt;name&gt;</code></td>
-				<td>Bring a window to the front</td>
-			</tr>
-			<tr>
-				<td><code>world ax</code></td>
-				<td>List and click buttons, links, and inputs</td>
-			</tr>
-			<tr>
-				<td><code>world run</code></td>
-				<td>Run clicks, typing, and shortcuts in one step</td>
-			</tr>
-			<tr>
-				<td><code>world sh &lt;cmd&gt;</code></td>
-				<td>Run a terminal command</td>
-			</tr>
-			<tr>
-				<td><code>world read / write</code></td>
-				<td>Read or save a text file</td>
-			</tr>
-			<tr>
-				<td><code>world push / pull</code></td>
-				<td>Copy files to or from another machine</td>
-			</tr>
-			<tr>
-				<td><code>world clipboard</code></td>
-				<td>Read or set the clipboard</td>
-			</tr>
-			<tr>
-				<td><code>world displays</code></td>
-				<td>Create isolated agent displays, stream frames, and take over or hand back control</td>
-			</tr>
-			<tr>
-				<td><code>world apps</code></td>
-				<td>Create, fork, checkpoint, and manage local Spaces</td>
-			</tr>
-			<tr>
-				<td><code>world config</code></td>
-				<td>Inspect, initialize, or theme <code>~/.world/config.js</code></td>
-			</tr>
-			<tr>
-				<td><code>world events / approve</code></td>
-				<td>Wait on live OS events or pause for human approval</td>
-			</tr>
-			<tr>
-				<td><code>world captures / browser-fetch</code></td>
-				<td>Inspect captured browser APIs and replay via Chrome</td>
-			</tr>
-			<tr>
-				<td><code>world mcp</code></td>
-				<td>Connect to AI coding tools</td>
-			</tr>
-			<tr>
-				<td><code>world hosts</code></td>
-				<td>Find and save your Tailscale machines</td>
-			</tr>
-			<tr>
-				<td><code>world server</code></td>
-				<td>Start, stop, or auto-start at login</td>
-			</tr>
-			<tr>
-				<td><code>world update</code></td>
-				<td>Self-update to the latest release (<code>AUTO_UPDATE=0</code> to disable checks)</td>
-			</tr>
-			<tr>
-				<td><code>world skill</code></td>
-				<td>Print the agent usage guide</td>
-			</tr>
-		</table>
-
-		<h2>Use with AI agents</h2>
-		<p class="muted">
-			Run <code>world mcp</code> to connect Devin, Claude Code, Codex, or
-			Grok Build. Every command supports <code>--json</code> and
-			<code>-S &lt;host&gt;</code> to pick a machine, and
-			<code>world skill</code> prints a ready-to-use prompt. Using
-			<a class="inline" href="https://pi.dev">Pi</a>? Add
-			<a
-				class="inline"
-				href="https://github.com/abhi-arya1/world/blob/main/pi-extension/world.ts"
-				>pi-extension/world.ts</a
-			>.
-		</p>
-
-		<h2>Permissions</h2>
-		<p class="muted">
-			On macOS, allow <strong>Screen Recording</strong> and
-			<strong>Accessibility</strong> in System Settings. On Linux, it works
-			out of the box with no extra installs. Over Tailscale, only your own
-			account can control your machines.
-		</p>
 
 		<script>
+			// Appearance toggle (mirrors World.app Dark / Light)
+			const setTheme = (mode) => {
+				document.documentElement.setAttribute("data-theme", mode);
+				for (const b of document.querySelectorAll("[data-set-theme]")) {
+					b.setAttribute("aria-pressed", b.getAttribute("data-set-theme") === mode ? "true" : "false");
+				}
+			};
+			for (const b of document.querySelectorAll("[data-set-theme]")) {
+				b.addEventListener("click", () => setTheme(b.getAttribute("data-set-theme")));
+			}
+
+			// Copy install command
 			for (const btn of document.querySelectorAll(".copy-btn")) {
 				btn.addEventListener("click", async () => {
 					const text = btn.getAttribute("data-copy") || "";
 					try {
 						await navigator.clipboard.writeText(text);
 						const prev = btn.textContent;
-						btn.textContent = "copied";
+						btn.textContent = "Copied";
 						setTimeout(() => (btn.textContent = prev), 1400);
 					} catch {}
 				});
 			}
 
-			const TOOLS = [
-				{
-					id: "world",
-					name: "World",
-					sub: "5 MCP tools · 0 errors",
-					color: "#1d6fa5",
-					isWorld: true,
-					pass: 100.0,
-					passed: "10/10",
-					cost: 0.0598,
-					latency: 353.5,
-					calls: 107,
-					errors: 0,
-				},
-				{
-					id: "cul",
-					name: "computer-use-linux",
-					sub: "21 MCP tools · 9 errors",
-					color: "#5c6b77",
-					isWorld: false,
-					pass: 100.0,
-					passed: "10/10",
-					cost: 0.3923,
-					latency: 436.3,
-					calls: 208,
-					errors: 9,
-				},
-				{
-					id: "cua",
-					name: "cua-driver",
-					sub: "66 MCP tools · 58 errors",
-					color: "#9b8e7b",
-					isWorld: false,
-					pass: 88.5,
-					passed: "8/10",
-					cost: 0.2429,
-					latency: 536.6,
-					calls: 175,
-					errors: 58,
-				},
-			];
+			// Interactive Displays Take Over / Hand Back preview
+			let humanControl = false;
+			const demoBtn = document.getElementById("demo-takeover");
+			const demoDot = document.getElementById("demo-dot");
+			const demoLabel = document.getElementById("demo-label");
+			const demoFrame = document.getElementById("demo-frame");
+			const demoNote = document.getElementById("demo-note");
 
-			const TASKS = [
-				{ id: "CDB-G02", label: "Multi-app workflow", w: { cost: 0.03845, latency: 188.9, calls: 42, score: 1.0 }, cul: { cost: 0.32586, latency: 236.2, calls: 116, score: 1.0 }, cua: { cost: 0.21112, latency: 314.3, calls: 56, score: 0.85 } },
-				{ id: "IR-03", label: "Dialog recovery", w: { cost: 0.00583, latency: 29.8, calls: 17, score: 1.0 }, cul: { cost: 0.01383, latency: 29.6, calls: 18, score: 1.0 }, cua: { cost: 0.00567, latency: 31.0, calls: 19, score: 1.0 } },
-				{ id: "WEB-02", label: "Multi-step web form", w: { cost: 0.00254, latency: 36.3, calls: 7, score: 1.0 }, cul: { cost: 0.00903, latency: 45.5, calls: 18, score: 1.0 }, cua: { cost: 0.00358, latency: 27.0, calls: 14, score: 0.0 } },
-				{ id: "WEB-01", label: "Web form fill", w: { cost: 0.00232, latency: 30.6, calls: 10, score: 1.0 }, cul: { cost: 0.00651, latency: 44.8, calls: 9, score: 1.0 }, cua: { cost: 0.00611, latency: 45.6, calls: 16, score: 1.0 } },
-				{ id: "IR-04", label: "Modal & settings", w: { cost: 0.00265, latency: 13.7, calls: 9, score: 1.0 }, cul: { cost: 0.00518, latency: 10.3, calls: 9, score: 1.0 }, cua: { cost: 0.00489, latency: 30.4, calls: 18, score: 1.0 } },
-				{ id: "IR-01", label: "App interruption", w: { cost: 0.00254, latency: 17.0, calls: 7, score: 1.0 }, cul: { cost: 0.00737, latency: 16.9, calls: 10, score: 1.0 }, cua: { cost: 0.00253, latency: 17.4, calls: 11, score: 1.0 } },
-				{ id: "MB-09", label: "Text selection", w: { cost: 0.00230, latency: 14.1, calls: 6, score: 1.0 }, cul: { cost: 0.00908, latency: 12.4, calls: 5, score: 1.0 }, cua: { cost: 0.00231, latency: 19.4, calls: 10, score: 1.0 } },
-				{ id: "IR-02", label: "Controls & apply", w: { cost: 0.00158, latency: 10.6, calls: 4, score: 1.0 }, cul: { cost: 0.00474, latency: 9.7, calls: 7, score: 1.0 }, cua: { cost: 0.00242, latency: 18.6, calls: 10, score: 1.0 } },
-				{ id: "MB-11", label: "Target precision", w: { cost: 0.00099, latency: 7.1, calls: 3, score: 1.0 }, cul: { cost: 0.00862, latency: 25.5, calls: 14, score: 1.0 }, cua: { cost: 0.00228, latency: 18.4, calls: 10, score: 1.0 } },
-				{ id: "MB-10", label: "Shortcut & confirm", w: { cost: 0.00064, latency: 5.4, calls: 2, score: 1.0 }, cul: { cost: 0.00205, latency: 5.3, calls: 2, score: 1.0 }, cua: { cost: 0.00198, latency: 14.4, calls: 11, score: 1.0 } },
+			demoBtn.addEventListener("click", () => {
+				humanControl = !humanControl;
+				demoFrame.classList.toggle("takeover", humanControl);
+				demoDot.className = humanControl ? "dot-pending" : "dot-live";
+				demoLabel.textContent = humanControl ? "You have control" : "Agent in control";
+				demoBtn.textContent = humanControl ? "Hand Back" : "Take Over";
+				demoNote.textContent = humanControl
+					? "Agent paused · your clicks & typing go straight into this display"
+					: "Agent input active · clicks & typing stay isolated";
+			});
+
+			// Benchmarks
+			const TOOLS = [
+				{ id: "world", name: "World", sub: "5 MCP tools · 0 errors", isWorld: true, pass: 100.0, passed: "10/10", cost: 0.0598, latency: 353.5, calls: 107, errors: 0 },
+				{ id: "cul", name: "computer-use-linux", sub: "21 MCP tools · 9 errors", isWorld: false, pass: 100.0, passed: "10/10", cost: 0.3923, latency: 436.3, calls: 208, errors: 9 },
+				{ id: "cua", name: "cua-driver", sub: "66 MCP tools · 58 errors", isWorld: false, pass: 88.5, passed: "8/10", cost: 0.2429, latency: 536.6, calls: 175, errors: 58 },
 			];
 
 			const VIEWS = {
@@ -1003,168 +1073,38 @@ world run --see -s "click 300 180" -s "paste_enter hello world"</pre>
 					fmt: (t) => t.pass.toFixed(1) + "%",
 					delta: (t) => t.passed + " passed · " + t.errors + " errors",
 				},
-				tasks: {
-					explainer: "Every dot is one tool on one task; the gray bar shows the spread. <strong>Hover any row</strong> for exact numbers.",
-					unit: "linear scale · left is better",
-				},
 			};
 
 			const lbPanel = document.getElementById("lb-panel");
-			const tasksPanel = document.getElementById("tasks-panel");
 			const explainerEl = document.getElementById("bench-explainer");
 			const unitEl = document.getElementById("bench-unit");
-			const dotSvg = document.getElementById("dot-svg");
-			const dotStage = document.getElementById("dot-stage");
-			const dotTooltip = document.getElementById("dot-tooltip");
 
-			let currentView = "cost";
-			let currentDotMetric = "cost";
-
-			function renderLeaderboard(viewKey) {
-				const cfg = VIEWS[viewKey];
+			function renderView(key) {
+				const cfg = VIEWS[key];
 				explainerEl.innerHTML = cfg.explainer;
 				unitEl.textContent = cfg.unit;
-				lbPanel.style.display = "flex";
-				tasksPanel.style.display = "none";
 				lbPanel.innerHTML = "";
-
+				for (const b of document.querySelectorAll(".tab-btn")) {
+					b.setAttribute("aria-selected", b.getAttribute("data-view") === key ? "true" : "false");
+				}
 				for (const id of cfg.order) {
 					const t = TOOLS.find((x) => x.id === id);
-					const pct = Math.max(4, Math.min(100, (cfg.val(t) / cfg.max) * 100));
+					const pct = Math.max(5, Math.min(100, (cfg.val(t) / cfg.max) * 100));
+					const fill = t.isWorld ? "var(--accent)" : id === "cul" ? "var(--muted-bar)" : "var(--muted-bar-2)";
 					const row = document.createElement("div");
-					row.className = "lb-row" + (t.isWorld ? " is-world" : "");
+					row.className = "lb-row";
 					row.innerHTML =
-						'<div class="lb-name">' +
-						'<span class="lb-tool">' + t.name + "</span>" +
-						'<span class="lb-sub">' + t.sub + "</span>" +
-						"</div>" +
-						'<div class="lb-track"><div class="lb-fill" style="width:' + pct.toFixed(1) + '%;background:' + t.color + '"></div></div>' +
+						'<div class="lb-name"><span class="lb-tool">' + t.name + '</span><span class="lb-sub">' + t.sub + "</span></div>" +
+						'<div class="lb-track"><div class="lb-fill" style="width:' + pct.toFixed(1) + '%;background:' + fill + '"></div></div>' +
 						'<div class="lb-val">' + cfg.fmt(t) + '<span class="lb-delta">' + cfg.delta(t) + "</span></div>";
 					lbPanel.appendChild(row);
 				}
 			}
 
-			const DOT_METRICS = {
-				cost: { max: 0.35, ticks: [0, 0.1, 0.2, 0.3], fmtTick: (v) => (v === 0 ? "$0" : "$" + v.toFixed(2)), fmt: (v) => "$" + v.toFixed(4) },
-				latency: { max: 330, ticks: [0, 100, 200, 300], fmtTick: (v) => v + "s", fmt: (v) => v.toFixed(1) + "s" },
-				calls: { max: 125, ticks: [0, 40, 80, 120], fmtTick: (v) => String(v), fmt: (v) => v + " calls" },
-			};
-
-			function svgEl(tag, attrs, parent) {
-				const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
-				for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
-				if (parent) parent.appendChild(n);
-				return n;
-			}
-
-			function showDotTooltip(task, evt) {
-				const fmtRow = (label, color, d) =>
-					'<span class="tt-k" style="color:' + color + ';font-weight:600">' + label + '</span>' +
-					'<span class="tt-v">$' + d.cost.toFixed(4) + " · " + d.latency.toFixed(1) + "s · " + d.calls + "c" + (d.score < 1 ? " (" + Math.round(d.score * 100) + "%)" : "") + "</span>";
-				dotTooltip.innerHTML =
-					'<div class="tt-head"><span>' + task.id + '</span><span style="font-weight:400;color:var(--muted)">' + task.label + "</span></div>" +
-					'<div class="tt-grid">' +
-					fmtRow("World", "#1d6fa5", task.w) +
-					fmtRow("CUL", "#5c6b77", task.cul) +
-					fmtRow("cua-driver", "#9b8e7b", task.cua) +
-					"</div>";
-				const rect = dotStage.getBoundingClientRect();
-				const x = (evt.clientX || rect.left + rect.width * 0.6) - rect.left;
-				const y = (evt.clientY || rect.top + 80) - rect.top;
-				const left = Math.min(Math.max(8, x + 12), rect.width - 235);
-				const top = Math.max(6, Math.min(y - 38, rect.height - 96));
-				dotTooltip.style.left = left + "px";
-				dotTooltip.style.top = top + "px";
-				dotTooltip.classList.add("show");
-			}
-
-			function hideDotTooltip() {
-				dotTooltip.classList.remove("show");
-			}
-
-			function renderDotPlot(metricKey) {
-				currentDotMetric = metricKey;
-				explainerEl.innerHTML = VIEWS.tasks.explainer;
-				unitEl.textContent = VIEWS.tasks.unit;
-				lbPanel.style.display = "none";
-				tasksPanel.style.display = "block";
-
-				const cfg = DOT_METRICS[metricKey];
-				const W = 600;
-				const left = 166;
-				const right = 18;
-				const top = 12;
-				const rowH = 28;
-				const plotW = W - left - right;
-				const bottomY = top + TASKS.length * rowH;
-
-				dotSvg.innerHTML = "";
-				const sx = (v) => left + (Math.min(v, cfg.max) / cfg.max) * plotW;
-
-				for (const tk of cfg.ticks) {
-					const x = sx(tk);
-					svgEl("line", { class: "grid-line", x1: x, y1: top - 4, x2: x, y2: bottomY }, dotSvg);
-					const t = svgEl("text", { class: "axis-tick", x, y: bottomY + 15, "text-anchor": "middle" }, dotSvg);
-					t.textContent = cfg.fmtTick(tk);
-				}
-
-				TASKS.forEach((task, idx) => {
-					const cy = top + idx * rowH + rowH * 0.5;
-					const vals = [task.w[metricKey], task.cul[metricKey], task.cua[metricKey]];
-					const xMin = sx(Math.min(...vals));
-					const xMax = sx(Math.max(...vals));
-
-					const rowG = svgEl("g", { class: "dot-hit" }, dotSvg);
-					svgEl("rect", { x: 0, y: cy - rowH / 2, width: W, height: rowH, fill: "transparent" }, rowG);
-					if (idx > 0) {
-						svgEl("line", { x1: 0, y1: cy - rowH / 2, x2: W - right, y2: cy - rowH / 2, stroke: "#f1eee6", "stroke-width": 1 }, rowG);
-					}
-					const idTxt = svgEl("text", { class: "task-label", x: 0, y: cy + 3 }, rowG);
-					idTxt.textContent = task.id;
-					const descTxt = svgEl("text", { class: "task-desc", x: 56, y: cy + 3 }, rowG);
-					descTxt.textContent = task.label;
-
-					svgEl("line", { class: "range-bar", x1: xMin, y1: cy, x2: xMax, y2: cy }, rowG);
-
-					// Draw competitors first, World on top
-					svgEl("circle", { cx: sx(task.cua[metricKey]), cy, r: 4.3, fill: task.cua.score < 1 ? "#fff" : "#9b8e7b", stroke: "#9b8e7b", "stroke-width": 1.6 }, rowG);
-					svgEl("circle", { cx: sx(task.cul[metricKey]), cy, r: 4.3, fill: "#5c6b77" }, rowG);
-					svgEl("circle", { cx: sx(task.w[metricKey]), cy, r: 5.2, fill: "#1d6fa5", stroke: "#fbfaf7", "stroke-width": 1.4 }, rowG);
-
-					rowG.addEventListener("mouseenter", (e) => showDotTooltip(task, e));
-					rowG.addEventListener("mousemove", (e) => showDotTooltip(task, e));
-					rowG.addEventListener("mouseleave", hideDotTooltip);
-					rowG.addEventListener("click", (e) => showDotTooltip(task, e));
-				});
-			}
-
-			function setView(viewKey) {
-				currentView = viewKey;
-				for (const b of document.querySelectorAll(".tab-btn")) {
-					b.setAttribute("aria-selected", b.getAttribute("data-view") === viewKey ? "true" : "false");
-				}
-				if (viewKey === "tasks") {
-					renderDotPlot(currentDotMetric);
-				} else {
-					renderLeaderboard(viewKey);
-				}
-			}
-
 			for (const b of document.querySelectorAll(".tab-btn")) {
-				b.addEventListener("click", () => setView(b.getAttribute("data-view")));
+				b.addEventListener("click", () => renderView(b.getAttribute("data-view")));
 			}
-			for (const p of document.querySelectorAll(".dot-pill")) {
-				p.addEventListener("click", () => {
-					const m = p.getAttribute("data-dot");
-					for (const q of document.querySelectorAll(".dot-pill")) {
-						q.setAttribute("aria-pressed", q === p ? "true" : "false");
-					}
-					renderDotPlot(m);
-				});
-			}
-
-			const initial = new URLSearchParams(window.location.search).get("view");
-			setView(VIEWS[initial] ? initial : "cost");
+			renderView("cost");
 		</script>
 	</body>
 </html>
