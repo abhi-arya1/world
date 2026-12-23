@@ -7,9 +7,10 @@ pub mod cdp;
 mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    capture_display_image, capture_display_luma, click_global, drag_global, key_hold_to_pid,
-    key_to_pid, move_cursor_global, move_focused_window_to_rect, move_pid_window_to_rect,
-    open_background_on_rect, scroll_global, type_text_to_pid,
+    capture_display_image, capture_display_luma, click_global, click_in_window_background,
+    drag_global, key_hold_to_pid, key_to_pid, move_cursor_global, move_focused_window_to_rect,
+    move_pid_window_to_rect, open_background_on_rect, open_real_chrome_window_on_rect,
+    scroll_global, type_text_to_pid,
 };
 #[cfg(target_os = "linux")]
 mod linux;

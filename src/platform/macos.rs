@@ -263,7 +263,10 @@ unsafe extern "C" {
     fn CGEventPostToPid(pid: i32, event: CGEventRef);
     fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+    fn CGEventSetLocation(event: CGEventRef, location: CGPoint);
     fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
+    fn CGMainDisplayID() -> CGDirectDisplayID;
+    fn CGDisplayPixelsHigh(display: CGDirectDisplayID) -> usize;
     fn CGEventSourceSecondsSinceLastEventType(
         state_id: CGEventSourceStateID,
         event_type: CGEventType,
@@ -305,6 +308,7 @@ unsafe extern "C" {
     fn objc_msgSend();
     fn objc_autoreleasePoolPush() -> *mut c_void;
     fn objc_autoreleasePoolPop(pool: *mut c_void);
+    fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
 }
 
 // ---------------------------------------------------------------------------
@@ -2732,6 +2736,229 @@ pub(crate) fn move_pid_window_to_rect(pid: u32, x: i32, y: i32, w: u32, h: u32) 
         let e2 = AXUIElementSetAttributeValue(win.as_ptr(), size_attr.as_ptr(), size_val.as_ptr());
         e1 == K_AX_ERROR_SUCCESS || e2 == K_AX_ERROR_SUCCESS
     }
+}
+
+/// Resolve private `CGEventSetWindowLocation(CGEventRef, CGPoint)` via `dlsym(RTLD_DEFAULT, ...)`
+/// once so background window-targeted clicks carry accurate window-local coordinates.
+fn cg_event_set_window_location(event: CGEventRef, local_pt: CGPoint) {
+    type SetWinLocFn = unsafe extern "C" fn(CGEventRef, CGPoint);
+    static FN_PTR: std::sync::OnceLock<Option<SetWinLocFn>> = std::sync::OnceLock::new();
+    let func = FN_PTR.get_or_init(|| unsafe {
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        let sym = dlsym(RTLD_DEFAULT, c"CGEventSetWindowLocation".as_ptr());
+        if sym.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*mut c_void, SetWinLocFn>(sym))
+        }
+    });
+    if let Some(f) = func {
+        unsafe { f(event, local_pt) };
+    }
+}
+
+/// Resolve `SLEventPostToPid(pid, event)` from SkyLight if already loaded in the process.
+/// Falls back cleanly to public `CGEventPostToPid` when unavailable.
+fn post_event_to_pid_bg(pid: i32, event: CGEventRef) {
+    type SlPostFn = unsafe extern "C" fn(i32, CGEventRef);
+    static SL_FN: std::sync::OnceLock<Option<SlPostFn>> = std::sync::OnceLock::new();
+    let func = SL_FN.get_or_init(|| unsafe {
+        const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+        let sym = dlsym(RTLD_DEFAULT, c"SLEventPostToPid".as_ptr());
+        if sym.is_null() {
+            None
+        } else {
+            Some(std::mem::transmute::<*mut c_void, SlPostFn>(sym))
+        }
+    });
+    if let Some(f) = func {
+        unsafe { f(pid, event) };
+    } else {
+        unsafe { CGEventPostToPid(pid, event) };
+    }
+}
+
+/// Construct a window-bound NSEvent mouse event, convert it to a CGEvent, stamp
+/// window-under-mouse fields (3, 7, 91, 92) + window-local location, and post directly
+/// to `pid` via `CGEventPostToPid` / `SLEventPostToPid`.
+///
+/// This NEVER moves the hardware cursor and NEVER changes the frontmost app or active window.
+pub(crate) fn click_in_window_background(
+    pid: u32,
+    window_id: u32,
+    win_bounds: Rect,
+    screen_x: i32,
+    screen_y: i32,
+    button: u8,
+    clicks: u8,
+    modifiers: &[String],
+) -> Result<()> {
+    ensure_ax()?;
+    let _pool = AutoreleasePool::new();
+    let ns_event_cls = objc_class("NSEvent")? as ObjcId;
+    let sel_mouse = objc_sel(
+        "mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+    )?;
+    let sel_cgevent = objc_sel("CGEvent")?;
+
+    type MouseEventFn = unsafe extern "C" fn(
+        ObjcId,
+        ObjcSel,
+        usize,   // NSEventType
+        CGPoint, // location
+        usize,   // NSEventModifierFlags
+        f64,     // timestamp
+        isize,   // windowNumber
+        ObjcId,  // context (nil)
+        isize,   // eventNumber
+        isize,   // clickCount
+        f32,     // pressure
+    ) -> ObjcId;
+    let make_ns_mouse: MouseEventFn = unsafe { std::mem::transmute(objc_msgSend as *const ()) };
+
+    let (ns_down, ns_up, cg_btn_idx): (usize, usize, i64) = match button {
+        1 => (1, 2, 0),   // NSEventTypeLeftMouseDown / Up
+        3 => (3, 4, 1),   // NSEventTypeRightMouseDown / Up
+        2 => (25, 26, 2), // NSEventTypeOtherMouseDown / Up
+        other => bail!("unsupported mouse button {other}"),
+    };
+
+    let mods = resolve_mods(modifiers)?;
+    let mut cg_flags: CGEventFlags = 0;
+    for m in &mods {
+        cg_flags |= m.flag;
+    }
+    // Background apps need kCGEventFlagMaskCommand (0x0010_0000) to pass AppKit's
+    // background mouse-event filter without activating the target app.
+    let target_is_front = frontmost_app_pid() == Some(pid);
+    if !target_is_front {
+        cg_flags |= K_CG_EVENT_FLAG_MASK_COMMAND;
+    }
+
+    let screen_pt = CGPoint {
+        x: f64::from(screen_x),
+        y: f64::from(screen_y),
+    };
+    let local_x = f64::from(screen_x - win_bounds.x);
+    let local_y_top = f64::from(screen_y - win_bounds.y);
+    let local_pt = CGPoint {
+        x: local_x,
+        y: local_y_top,
+    };
+
+    // Compensated AppKit NSEvent location for cross-process windowNumber:
+    // y = primary_screen_height - local_y_top_left
+    let primary_h = unsafe { CGDisplayPixelsHigh(CGMainDisplayID()) } as f64;
+    let ns_loc = CGPoint {
+        x: local_x,
+        y: (primary_h - local_y_top).max(0.0),
+    };
+
+    const K_CG_MOUSE_EVENT_SUBTYPE: CGEventField = 7;
+    const K_CG_MOUSE_EVENT_WINDOW_UNDER_MOUSE: CGEventField = 91;
+    const K_CG_MOUSE_EVENT_WINDOW_CAN_HANDLE: CGEventField = 92;
+
+    let count = clicks.clamp(1, 3);
+    for i in 0..count {
+        let click_num = isize::from(i + 1);
+        for (ev_type, pressure) in [(ns_down, 1.0f32), (ns_up, 0.0f32)] {
+            let ns_ev = unsafe {
+                make_ns_mouse(
+                    ns_event_cls,
+                    sel_mouse,
+                    ev_type,
+                    ns_loc,
+                    cg_flags as usize,
+                    0.0,
+                    window_id as isize,
+                    ptr::null_mut(),
+                    0,
+                    click_num,
+                    pressure,
+                )
+            };
+            ensure!(!ns_ev.is_null(), "NSEvent mouseEventWithType returned nil");
+            let cg_ev = unsafe { msg_0_id(ns_ev, sel_cgevent) } as CGEventRef;
+            ensure!(!cg_ev.is_null(), "NSEvent.CGEvent returned null");
+            unsafe {
+                CGEventSetIntegerValueField(cg_ev, K_CG_MOUSE_EVENT_BUTTON_NUMBER, cg_btn_idx);
+                CGEventSetIntegerValueField(cg_ev, K_CG_MOUSE_EVENT_SUBTYPE, 3);
+                CGEventSetIntegerValueField(
+                    cg_ev,
+                    K_CG_MOUSE_EVENT_WINDOW_UNDER_MOUSE,
+                    i64::from(window_id),
+                );
+                CGEventSetIntegerValueField(
+                    cg_ev,
+                    K_CG_MOUSE_EVENT_WINDOW_CAN_HANDLE,
+                    i64::from(window_id),
+                );
+                CGEventSetLocation(cg_ev, screen_pt);
+                cg_event_set_window_location(cg_ev, local_pt);
+                CGEventSetFlags(cg_ev, cg_flags);
+            }
+            post_event_to_pid_bg(pid as i32, cg_ev);
+            thread::sleep(Duration::from_millis(14));
+        }
+        if i + 1 < count {
+            thread::sleep(Duration::from_millis(32));
+        }
+    }
+    Ok(())
+}
+
+/// Open a new window in the user's real signed-in Google Chrome (with all their cookies,
+/// sessions, and extensions) directly positioned on the virtual display rect — without
+/// activating Chrome or stealing focus from the user's current app on the main display.
+pub(crate) fn open_real_chrome_window_on_rect(
+    url: &str,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+) -> Result<(String, Option<u32>, bool)> {
+    let prev_front = frontmost_app_pid();
+    let esc_url = url.replace('\', "\\").replace('"', "\"");
+    let x2 = x + w as i32;
+    let y2 = y + h as i32;
+    // Create a brand-new window in the user's real Chrome without calling `activate`,
+    // set its URL, and immediately place its bounds onto the virtual display.
+    let script = format!(
+        r#"tell application "Google Chrome"
+    set w to make new window
+    set URL of active tab of w to "{esc_url}"
+    set bounds of w to {{{x}, {y}, {x2}, {y2}}}
+    return id of w
+end tell"#
+    );
+    let out = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", &script])
+        .output()
+        .context("failed to invoke osascript for real Chrome window")?;
+    ensure!(
+        out.status.success(),
+        "real Chrome window creation failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+
+    let chrome_pid = snapshot_windows()
+        .ok()
+        .and_then(|(_, wins)| {
+            wins.into_iter()
+                .find(|win| win.app.eq_ignore_ascii_case("Google Chrome"))
+                .map(|win| win.pid)
+        });
+
+    if let Some(pid) = prev_front {
+        if frontmost_app_pid() != Some(pid) {
+            let _ = activate_pid(pid);
+            if frontmost_app_pid() != Some(pid) {
+                activate_pid_fallback(pid, "");
+            }
+        }
+    }
+
+    Ok((format!("opened {url} in your real Chrome window on virtual display"), chrome_pid, true))
 }
 
 /// Launch a macOS app or target in the background (open -g) without stealing main-display

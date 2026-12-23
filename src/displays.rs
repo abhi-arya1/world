@@ -910,33 +910,16 @@ impl DesktopDriver for DisplayDriver {
             if is_url {
                 let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
                 if std::path::Path::new(chrome).exists() {
-                    let profile = format!("/tmp/world-display-{}", g.info.id);
-                    let child = Command::new(chrome)
-                        .args([
-                            &format!("--user-data-dir={profile}"),
-                            "--no-first-run",
-                            "--no-default-browser-check",
-                            &format!("--window-position={ox},{oy}"),
-                            &format!("--window-size={rw},{rh}"),
-                            "--new-window",
-                            target,
-                        ])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .context("failed to spawn Chrome on virtual display")?;
-                    let pid = child.id();
-                    g.spawned_pids.push(pid);
-                    // Wait briefly and force-place the spawned browser window onto the virtual display
-                    // in case Chrome ignored --window-position on macOS.
-                    for _ in 0..10 {
-                        std::thread::sleep(std::time::Duration::from_millis(120));
-                        if crate::platform::move_pid_window_to_rect(pid, ox, oy, rw, rh) {
-                            break;
-                        }
+                    // Use the user's real signed-in Chrome (cookies, sessions, extensions) by
+                    // opening a new background window directly on the virtual display rect.
+                    // Never push Chrome's shared PID into spawned_pids so destroying the display
+                    // does not kill the user's main Chrome browser.
+                    if let Ok((msg, _pid, _moved)) =
+                        crate::platform::open_real_chrome_window_on_rect(target, ox, oy, rw, rh)
+                    {
+                        Self::note_action(&mut g, &format!("open:{target}"));
+                        return Ok(msg);
                     }
-                    Self::note_action(&mut g, &format!("open:{target}"));
-                    return Ok(format!("opened {target} in display {} (pid {pid})", g.info.id));
                 }
             }
             let (msg, pid, _moved) =
@@ -960,7 +943,45 @@ impl DesktopDriver for DisplayDriver {
         #[cfg(target_os = "macos")]
         {
             let (ox, oy, _, _) = Self::mac_bounds(&g);
-            crate::platform::click_global(ox + x, oy + y, button, clicks, modifiers)
+            let gx = ox + x;
+            let gy = oy + y;
+            // Zero-cursor, zero-focus-steal path: find the window inside this virtual display
+            // containing (x, y) and deliver a window-bound NSEvent -> CGEvent directly to its PID.
+            if let Ok((foc, wins)) = Self::mac_windows_in_display(&g) {
+                let target_win = wins
+                    .iter()
+                    .find(|w| {
+                        x >= w.bounds.x
+                            && x < w.bounds.x + w.bounds.w
+                            && y >= w.bounds.y
+                            && y < w.bounds.y + w.bounds.h
+                    })
+                    .or(foc.as_ref())
+                    .or_else(|| wins.first());
+                if let Some(win) = target_win {
+                    let global_win_bounds = Rect {
+                        x: win.bounds.x + ox,
+                        y: win.bounds.y + oy,
+                        w: win.bounds.w,
+                        h: win.bounds.h,
+                    };
+                    if crate::platform::click_in_window_background(
+                        win.pid,
+                        win.id,
+                        global_win_bounds,
+                        gx,
+                        gy,
+                        button,
+                        clicks,
+                        modifiers,
+                    )
+                    .is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            crate::platform::click_global(gx, gy, button, clicks, modifiers)
         }
     }
 
