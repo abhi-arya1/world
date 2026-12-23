@@ -50,3 +50,23 @@ jobs:
             --bin target/x86_64-unknown-linux-musl/release/world \
             --check-static \
             --sla-multiplier 1.75
+
+  ios-simulator-build:
+    name: iOS Simulator build (WorldMobile + Widgets)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project & build for iOS Simulator
+        working-directory: world-ios
+        run: |
+          xcodegen generate
+          xcodebuild \
+            -project WorldMobile.xcodeproj \
+            -scheme WorldMobile \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "generic/platform=iOS Simulator" \
+            CODE_SIGNING_ALLOWED=NO \
+            build

@@ -2,7 +2,7 @@ import Foundation
 
 /// Shared App Group storage accessed by both the main iOS app and the WidgetKit extension.
 public final class SharedStore {
-    public static let appGroupID = "group.dev.world.mobile"
+    public static let appGroupID = "group.dev.abhia.world"
     public static let shared = SharedStore()
 
     private let defaults: UserDefaults

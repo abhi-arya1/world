@@ -27,7 +27,7 @@ open WorldMobile.xcodeproj
 
 3. In Xcode:
    - Select your Apple Developer Team under **Signing & Capabilities** for both `WorldMobile` and `WorldWidgetsExtension`.
-   - Ensure the App Group `group.dev.world.mobile` is enabled on both targets (or update `SharedStore.appGroupID` + both `.entitlements` files if you use a custom bundle prefix).
+   - Ensure the App Group `group.dev.abhia.world` is enabled on both targets (or update `SharedStore.appGroupID` + both `.entitlements` files if you use a custom bundle prefix).
    - Pick your iPhone and press **Run** (`⌘R`), or **Product → Archive** to upload to TestFlight.
 
 ## Creating a Widget from Your Computer

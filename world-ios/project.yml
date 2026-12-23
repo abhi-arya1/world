@@ -1,6 +1,6 @@
 name: WorldMobile
 options:
-  bundleIdPrefix: dev.world.mobile
+  bundleIdPrefix: dev.abhia.world
   deploymentTarget:
     iOS: "17.0"
   xcodeVersion: "15.4"
@@ -12,6 +12,7 @@ settings:
     DEVELOPMENT_TEAM: ""
     MARKETING_VERSION: "0.3.1"
     CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
 
 targets:
   WorldMobile:
@@ -22,7 +23,7 @@ targets:
       - path: WorldApp
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.world.mobile
+        PRODUCT_BUNDLE_IDENTIFIER: dev.abhia.world
         INFOPLIST_FILE: WorldApp/Info.plist
         CODE_SIGN_ENTITLEMENTS: WorldApp/WorldApp.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -40,7 +41,7 @@ targets:
       - path: WorldWidgetsExtension
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: dev.world.mobile.widgets
+        PRODUCT_BUNDLE_IDENTIFIER: dev.abhia.world.widgets
         INFOPLIST_FILE: WorldWidgetsExtension/Info.plist
         CODE_SIGN_ENTITLEMENTS: WorldWidgetsExtension/WorldWidgetsExtension.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
