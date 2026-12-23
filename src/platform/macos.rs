@@ -2394,9 +2394,14 @@ impl Drop for MainScreenGuard {
         }
         if let Some(pid) = self.prev_front_pid {
             // Give WindowServer a beat to process the click activation, then hand focus back.
-            thread::sleep(Duration::from_millis(30));
+            // On macOS 14+, NSRunningApplication.activateWithOptions is ignored from background
+            // daemons, so use AXFrontmost (fast, zero-subprocess) via activate_pid_fallback.
+            thread::sleep(Duration::from_millis(35));
             if frontmost_app_pid() != Some(pid) {
                 let _ = activate_pid(pid);
+                if frontmost_app_pid() != Some(pid) {
+                    activate_pid_fallback(pid, "");
+                }
             }
         }
     }
@@ -2758,8 +2763,9 @@ pub(crate) fn open_background_on_rect(target: &str, x: i32, y: i32, w: u32, h: u
     let target_lc = target.to_ascii_lowercase();
     let mut found_pid: Option<u32> = None;
     let mut moved = false;
+    let mut nudged_new_window = false;
 
-    for _ in 0..14 {
+    for attempt in 0..16 {
         std::thread::sleep(Duration::from_millis(110));
         if let Ok((_, wins)) = snapshot_windows() {
             let candidate = wins
@@ -2779,11 +2785,34 @@ pub(crate) fn open_background_on_rect(target: &str, x: i32, y: i32, w: u32, h: u
                 }
             }
         }
+
+        // Document-based macOS apps (TextEdit, Preview, Pages, Notes) launched with `open -g`
+        // often start running with 0 windows (or an Open panel). After ~550ms with no window,
+        // locate the running process by name and send Cmd+N directly to its PID via CGEventPostToPid.
+        if !nudged_new_window && attempt == 5 && !is_url_or_path {
+            nudged_new_window = true;
+            if let Ok(pg) = std::process::Command::new("/usr/bin/pgrep")
+                .args(["-ix", target])
+                .output()
+            {
+                if let Some(pid) = String::from_utf8_lossy(&pg.stdout)
+                    .lines()
+                    .next()
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                {
+                    found_pid = Some(pid);
+                    let _ = key_to_pid(pid, "cmd+n");
+                }
+            }
+        }
     }
 
     if let Some(pid) = prev_front {
         if frontmost_app_pid() != Some(pid) {
             let _ = activate_pid(pid);
+            if frontmost_app_pid() != Some(pid) {
+                activate_pid_fallback(pid, "");
+            }
         }
     }
 
