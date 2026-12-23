@@ -391,8 +391,7 @@ pub(crate) fn displays_panel_view(s: &crate::HostState, p: Palette) -> El {
     let key_id = disp_id.clone();
     let mut stage = el()
         .key("display-live-stage")
-        .w_full()
-        .h_full()
+        .aspect_fit(disp_w / disp_h)
         .min_w(0.0)
         .min_h(0.0)
         .radius(rad::CARD)
@@ -453,7 +452,7 @@ pub(crate) fn displays_panel_view(s: &crate::HostState, p: Palette) -> El {
         });
 
     if let Some(px) = &s.display_frame {
-        stage = stage.pixels_fit(px, SurfaceFit::Fit);
+        stage = stage.pixels_fit(px, SurfaceFit::Fill);
     } else {
         stage = stage.child(
             col()
@@ -473,5 +472,5 @@ pub(crate) fn displays_panel_view(s: &crate::HostState, p: Palette) -> El {
         .min_w(0.0)
         .child(list_row)
         .child(toolbar)
-        .child(el().w_full().min_w(0.0).min_h(0.0).grow(1.0).px(20.0).pb(20.0).child(stage))
+        .child(el().w_full().min_w(0.0).min_h(0.0).grow(1.0).px(20.0).pb(20.0).center().child(stage))
 }

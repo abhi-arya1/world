@@ -1,0 +1,30 @@
+/* Match World.app's exact dark/light surface & accent tokens in Starlight docs */
+:root {
+  --sl-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --sl-font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --sl-color-accent-low: #172540;
+  --sl-color-accent: #5294ff;
+  --sl-color-accent-high: #b8d3ff;
+  --sl-color-bg: #111113;
+  --sl-color-bg-nav: #111113;
+  --sl-color-bg-sidebar: #141416;
+  --sl-color-bg-inline-code: #1c1c20;
+  --sl-color-hairline-light: rgba(255, 255, 255, 0.08);
+  --sl-color-hairline: rgba(255, 255, 255, 0.11);
+}
+
+:root[data-theme='light'] {
+  --sl-color-accent-low: #dbeafe;
+  --sl-color-accent: #2563eb;
+  --sl-color-accent-high: #1e3a8a;
+  --sl-color-bg: #fafafb;
+  --sl-color-bg-nav: #fafafb;
+  --sl-color-bg-sidebar: #f2f2f4;
+  --sl-color-bg-inline-code: #ededf0;
+  --sl-color-hairline-light: rgba(0, 0, 0, 0.07);
+  --sl-color-hairline: rgba(0, 0, 0, 0.11);
+}
+
+.site-title img {
+  border-radius: 6px;
+}

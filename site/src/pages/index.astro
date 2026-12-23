@@ -1,0 +1,626 @@
+---
+const repo = "abhi-arya1/world";
+const base = "";
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>World — Give your AI agent its own screen</title>
+    <meta
+      name="description"
+      content="Let AI agents use apps and browsers on your Mac or Linux machine without taking over your mouse. Watch live, take over in one click. Open source (MIT)."
+    />
+    <link rel="icon" href={`${base}/favicon.ico`} sizes="any" />
+    <link rel="icon" type="image/png" href={`${base}/favicon-32.png`} sizes="32x32" />
+    <link rel="apple-touch-icon" href={`${base}/apple-touch-icon.png`} />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      rel="stylesheet"
+    />
+    <script is:inline>
+      // Default to system theme; respect saved preference if user picked one in footer
+      (function () {
+        const pref = localStorage.getItem('world-theme') || 'system';
+        const dark = pref === 'dark' || (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        document.documentElement.dataset.themePref = pref;
+      })();
+    </script>
+    <style>
+      :root {
+        --bg: #fafafb;
+        --surface: #f2f2f4;
+        --surface-2: #eaeaee;
+        --ink: rgba(17, 17, 19, 0.92);
+        --muted: rgba(17, 17, 19, 0.60);
+        --faint: rgba(17, 17, 19, 0.42);
+        --line: rgba(17, 17, 19, 0.09);
+        --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.10);
+        --btn-bg: #111113;
+        --btn-ink: #ffffff;
+        --radius: 10px;
+      }
+
+      :root[data-theme='dark'] {
+        --bg: #111113;
+        --surface: #161618;
+        --surface-2: #1e1e22;
+        --ink: rgba(255, 255, 255, 0.92);
+        --muted: rgba(255, 255, 255, 0.60);
+        --faint: rgba(255, 255, 255, 0.40);
+        --line: rgba(255, 255, 255, 0.09);
+        --accent: #5294ff;
+        --accent-soft: rgba(82, 148, 255, 0.14);
+        --btn-bg: #ffffff;
+        --btn-ink: #111113;
+      }
+
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+
+      html {
+        background: var(--bg);
+        color: var(--ink);
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+        -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility;
+      }
+
+      body {
+        min-height: 100vh;
+        line-height: 1.55;
+      }
+
+      a { color: inherit; text-decoration: none; }
+
+      .wrap {
+        max-width: 780px;
+        margin: 0 auto;
+        padding: 0 20px;
+      }
+
+      /* Nav */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        background: color-mix(in srgb, var(--bg) 86%, transparent);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border-bottom: 1px solid var(--line);
+      }
+
+      .nav {
+        height: 56px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .brand {
+        display: inline-flex;
+        align-items: center;
+        gap: 9px;
+        font-weight: 600;
+        font-size: 15px;
+        letter-spacing: -0.01em;
+      }
+
+      .brand img {
+        width: 24px;
+        height: 24px;
+        border-radius: 6px;
+        display: block;
+      }
+
+      .nav-links {
+        display: flex;
+        align-items: center;
+        gap: 18px;
+        font-size: 13.5px;
+        color: var(--muted);
+      }
+
+      .nav-links a:hover { color: var(--ink); }
+
+      .gh-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--ink);
+        font-size: 12.5px;
+        font-weight: 500;
+        transition: border-color 120ms ease;
+      }
+
+      .gh-pill:hover { border-color: var(--muted); }
+      .gh-pill svg { width: 14px; height: 14px; flex-shrink: 0; }
+      .star-count {
+        color: var(--muted);
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 11.5px;
+        padding-left: 5px;
+        border-left: 1px solid var(--line);
+      }
+
+      /* Hero */
+      .hero {
+        padding: 64px 0 36px;
+      }
+
+      h1 {
+        font-size: clamp(30px, 5.2vw, 44px);
+        line-height: 1.12;
+        letter-spacing: -0.03em;
+        font-weight: 600;
+        max-width: 18ch;
+      }
+
+      .lead {
+        margin-top: 16px;
+        font-size: 16.5px;
+        line-height: 1.6;
+        color: var(--muted);
+        max-width: 56ch;
+      }
+
+      .install-row {
+        margin-top: 26px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: stretch;
+        gap: 10px;
+      }
+
+      .install-box {
+        flex: 1 1 320px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 12px 10px 14px;
+        border-radius: var(--radius);
+        border: 1px solid var(--line);
+        background: var(--surface);
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 12.5px;
+        overflow-x: auto;
+      }
+
+      .install-box code {
+        white-space: nowrap;
+        color: var(--ink);
+      }
+
+      .copy-btn {
+        flex-shrink: 0;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        color: var(--muted);
+        font-family: inherit;
+        font-size: 11.5px;
+        padding: 4px 9px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+
+      .copy-btn:hover { color: var(--ink); }
+
+      .btn-primary {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 16px;
+        min-height: 42px;
+        border-radius: var(--radius);
+        background: var(--btn-bg);
+        color: var(--btn-ink);
+        font-size: 13.5px;
+        font-weight: 500;
+        white-space: nowrap;
+      }
+
+      .meta-line {
+        margin-top: 12px;
+        font-size: 12.5px;
+        color: var(--faint);
+      }
+
+      /* App Screenshot Showcase */
+      .shot-wrap {
+        margin-top: 32px;
+      }
+
+      .shot-tabs {
+        display: inline-flex;
+        gap: 4px;
+        padding: 3px;
+        border-radius: 8px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        margin-bottom: 12px;
+      }
+
+      .shot-tab {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 500;
+        padding: 5px 11px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+
+      .shot-tab[aria-selected='true'] {
+        background: var(--bg);
+        color: var(--ink);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      }
+
+      .shot-frame {
+        border-radius: 12px;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        background: var(--surface);
+      }
+
+      .shot-frame img {
+        width: 100%;
+        height: auto;
+        display: block;
+      }
+
+      .shot-caption {
+        margin-top: 10px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      /* Show light screenshot in light mode, dark in dark mode */
+      .img-dark { display: none; }
+      .img-light { display: block; }
+      :root[data-theme='dark'] .img-dark { display: block; }
+      :root[data-theme='dark'] .img-light { display: none; }
+      .hidden { display: none !important; }
+
+      /* Sections */
+      section {
+        padding: 44px 0;
+        border-top: 1px solid var(--line);
+      }
+
+      h2 {
+        font-size: 19px;
+        font-weight: 600;
+        letter-spacing: -0.02em;
+        margin-bottom: 18px;
+      }
+
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px 28px;
+      }
+
+      .item h3 {
+        font-size: 14.5px;
+        font-weight: 600;
+        margin-bottom: 5px;
+      }
+
+      .item p {
+        font-size: 14px;
+        color: var(--muted);
+        line-height: 1.55;
+      }
+
+      /* Code snippet */
+      pre.cli {
+        padding: 14px 16px;
+        border-radius: var(--radius);
+        border: 1px solid var(--line);
+        background: var(--surface);
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 12.5px;
+        line-height: 1.7;
+        overflow-x: auto;
+        color: var(--ink);
+      }
+
+      pre.cli .c { color: var(--faint); }
+
+      /* Bench */
+      .bench-row {
+        display: grid;
+        grid-template-columns: 160px 1fr 72px;
+        align-items: center;
+        gap: 12px;
+        padding: 9px 0;
+        font-size: 13.5px;
+      }
+
+      .bench-bar-track {
+        height: 8px;
+        border-radius: 99px;
+        background: var(--surface-2);
+        overflow: hidden;
+      }
+
+      .bench-bar {
+        height: 100%;
+        border-radius: 99px;
+        background: var(--muted);
+      }
+
+      .bench-bar.world { background: var(--accent); }
+      .bench-val {
+        text-align: right;
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 12.5px;
+        color: var(--muted);
+      }
+
+      /* Footer */
+      footer {
+        border-top: 1px solid var(--line);
+        padding: 28px 0 48px;
+        font-size: 13px;
+        color: var(--muted);
+      }
+
+      .foot-inner {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+      }
+
+      .foot-links {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 16px;
+      }
+
+      .foot-links a:hover { color: var(--ink); }
+
+      .theme-switch {
+        display: inline-flex;
+        padding: 2px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+      }
+
+      .theme-switch button {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 12px;
+        padding: 4px 9px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+
+      .theme-switch button[aria-pressed='true'] {
+        background: var(--bg);
+        color: var(--ink);
+        font-weight: 500;
+      }
+
+      @media (max-width: 640px) {
+        .hero { padding: 40px 0 28px; }
+        .grid { grid-template-columns: 1fr; gap: 18px; }
+        .btn-primary { width: 100%; }
+        .bench-row { grid-template-columns: 120px 1fr 60px; font-size: 12.5px; }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap nav">
+        <a class="brand" href={`${base}/`}>
+          <img src={`${base}/icon.png`} alt="World" width="24" height="24" />
+          <span>World</span>
+        </a>
+        <nav class="nav-links" aria-label="Primary">
+          <a href={`${base}/docs/`}>Docs</a>
+          <a class="gh-pill" href={`https://github.com/${repo}`} target="_blank" rel="noreferrer">
+            <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/>
+            </svg>
+            <span>GitHub</span>
+            <span class="star-count" id="gh-stars" aria-label="GitHub stars">—</span>
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <div class="hero">
+        <h1>Give your AI agent its own screen.</h1>
+        <p class="lead">
+          World lets AI agents use apps and browsers on your Mac or Linux machine without touching your mouse or keyboard. Watch what they are doing live, click Take Over when you need to sign in, and hand control right back.
+        </p>
+
+        <div class="install-row">
+          <div class="install-box">
+            <code id="install-cmd">curl -fsSL https://world.abhia.dev/install.sh | sh</code>
+            <button class="copy-btn" id="copy-btn" type="button">Copy</button>
+          </div>
+          <a class="btn-primary" href={`${base}/docs/getting-started/`}>Read the docs</a>
+        </div>
+        <p class="meta-line">macOS &amp; Linux · Works with Claude Code, Codex, Pi, and any CLI agent · MIT License</p>
+
+        <div class="shot-wrap">
+          <div class="shot-tabs" role="tablist" aria-label="World.app views">
+            <button class="shot-tab" role="tab" aria-selected="true" data-shot="displays" type="button">Live Display</button>
+            <button class="shot-tab" role="tab" aria-selected="false" data-shot="takeover" type="button">Take Over</button>
+            <button class="shot-tab" role="tab" aria-selected="false" data-shot="settings" type="button">Settings</button>
+          </div>
+
+          <div class="shot-frame" data-panel="displays">
+            <img class="img-dark" src={`${base}/images/app-displays-dark.png`} alt="World.app showing an isolated agent display with the agent pointer in control" />
+            <img class="img-light" src={`${base}/images/app-displays-light.png`} alt="World.app in light mode showing an isolated agent display" />
+          </div>
+
+          <div class="shot-frame hidden" data-panel="takeover">
+            <img src={`${base}/images/app-takeover-dark.png`} alt="World.app in human takeover mode with agent input paused" />
+          </div>
+
+          <div class="shot-frame hidden" data-panel="settings">
+            <img class="img-dark" src={`${base}/images/app-settings-dark.png`} alt="World.app settings with themes, Tailscale, and server status" />
+            <img class="img-light" src={`${base}/images/app-settings-light.png`} alt="World.app settings in light mode" />
+          </div>
+
+          <p class="shot-caption" id="shot-caption">
+            Each agent works on its own virtual screen with a live pointer. You keep using your computer normally.
+          </p>
+        </div>
+      </div>
+
+      <section>
+        <h2>What World does</h2>
+        <div class="grid">
+          <div class="item">
+            <h3>Private screens for agents</h3>
+            <p>Spins up a real virtual monitor on macOS or an offscreen display on Linux. Agents click and type in their own window without stealing your focus.</p>
+          </div>
+          <div class="item">
+            <h3>One-click Take Over</h3>
+            <p>Hit a login wall, 2FA prompt, or CAPTCHA? Click Take Over to pause the agent, handle it yourself inside the preview, and click Hand Back.</p>
+          </div>
+          <div class="item">
+            <h3>Fast computer control</h3>
+            <p>Reads real macOS and Linux accessibility trees and batches clicks and keystrokes into single calls instead of looping on raw screenshots.</p>
+          </div>
+          <div class="item">
+            <h3>Private over Tailscale</h3>
+            <p>Run your agent on a Linux dev box or cloud VM and let it reach your Mac directly over your own Tailnet. Nothing goes through a third-party cloud.</p>
+          </div>
+        </div>
+      </section>
+
+      <section>
+        <h2>Three commands to start</h2>
+        <pre class="cli"><code><span class="c"># Create a private screen for your agent</span>
+world displays create --name "Browser"
+
+<span class="c"># Open a site or app inside it</span>
+world displays open disp-8f2a1c "https://github.com"
+
+<span class="c"># Pause the agent whenever you want to step in</span>
+world displays takeover disp-8f2a1c</code></pre>
+      </section>
+
+      <section>
+        <h2>10-task desktop benchmark</h2>
+        <p style="font-size: 13.5px; color: var(--muted); margin-bottom: 14px;">
+          Same model, same 10 real desktop tasks. Lower cost per run and 10/10 completion.
+        </p>
+        <div class="bench-row">
+          <strong>World</strong>
+          <div class="bench-bar-track"><div class="bench-bar world" style="width: 14%;"></div></div>
+          <span class="bench-val">$0.06</span>
+        </div>
+        <div class="bench-row">
+          <span>computer-use-linux</span>
+          <div class="bench-bar-track"><div class="bench-bar" style="width: 62%;"></div></div>
+          <span class="bench-val">$0.26</span>
+        </div>
+        <div class="bench-row">
+          <span>cua-driver</span>
+          <div class="bench-bar-track"><div class="bench-bar" style="width: 100%;"></div></div>
+          <span class="bench-val">$0.42</span>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <div class="wrap foot-inner">
+        <div class="foot-links">
+          <a href={`${base}/docs/`}>Docs</a>
+          <a href={`https://github.com/${repo}`} target="_blank" rel="noreferrer">GitHub</a>
+          <a href={`https://github.com/${repo}/blob/main/LICENSE`} target="_blank" rel="noreferrer">MIT License</a>
+        </div>
+        <div class="theme-switch" role="group" aria-label="Theme">
+          <button type="button" data-set-theme="system" aria-pressed="true">System</button>
+          <button type="button" data-set-theme="light" aria-pressed="false">Light</button>
+          <button type="button" data-set-theme="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+    </footer>
+
+    <script is:inline>
+      // Copy install command
+      const copyBtn = document.getElementById('copy-btn');
+      const installCmd = document.getElementById('install-cmd');
+      copyBtn?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(installCmd.textContent.trim());
+          copyBtn.textContent = 'Copied';
+          setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
+        } catch {}
+      });
+
+      // Screenshot tabs
+      const captions = {
+        displays: 'Each agent works on its own virtual screen with a live pointer. You keep using your computer normally.',
+        takeover: 'Click Take Over to pause agent input immediately. Click and type right inside the preview, then Hand Back.',
+        settings: 'Native World.app settings: Light/Dark/System themes, Tailscale remote access, and local daemon status.',
+      };
+      document.querySelectorAll('.shot-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const id = btn.dataset.shot;
+          document.querySelectorAll('.shot-tab').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+          document.querySelectorAll('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== id));
+          const cap = document.getElementById('shot-caption');
+          if (cap && captions[id]) cap.textContent = captions[id];
+        });
+      });
+
+      // Footer theme switcher (System default)
+      const media = window.matchMedia('(prefers-color-scheme: dark)');
+      function applyTheme(pref) {
+        const dark = pref === 'dark' || (pref === 'system' && media.matches);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+        document.documentElement.dataset.themePref = pref;
+        localStorage.setItem('world-theme', pref);
+        document.querySelectorAll('[data-set-theme]').forEach((b) => {
+          b.setAttribute('aria-pressed', String(b.dataset.setTheme === pref));
+        });
+      }
+      applyTheme(localStorage.getItem('world-theme') || 'system');
+      media.addEventListener('change', () => {
+        if ((localStorage.getItem('world-theme') || 'system') === 'system') applyTheme('system');
+      });
+      document.querySelectorAll('[data-set-theme]').forEach((b) => {
+        b.addEventListener('click', () => applyTheme(b.dataset.setTheme));
+      });
+
+      // Live GitHub star count in nav
+      fetch('https://api.github.com/repos/abhi-arya1/world')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const el = document.getElementById('gh-stars');
+          if (el && d && typeof d.stargazers_count === 'number') {
+            el.textContent = '★ ' + d.stargazers_count.toLocaleString();
+          }
+        })
+        .catch(() => {});
+    </script>
+  </body>
+</html>

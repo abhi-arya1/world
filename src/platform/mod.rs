@@ -88,7 +88,11 @@ pub use linux::Platform;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("world currently supports macOS and Linux");
 
-/// Draw a crisp, high-contrast crosshair + ring at the current pointer location on a captured RGB image.
+/// Draw a sleek, anti-aliased agent pointer at the current pointer location on a captured RGB image.
+///
+/// Renders a soft ambient glow/fog halo, subtle drop shadow, crisp white rim, and an angled
+/// rounded pointer arrow (tip pinned to the exact click hotspot) — inspired by modern software
+/// agent cursors instead of a crude target crosshair.
 pub fn draw_cursor_overlay(
     img: &mut image::RgbImage,
     pointer_xy: (i32, i32),
@@ -100,49 +104,139 @@ pub fn draw_cursor_overlay(
         Some(r) => (r.x, r.y),
         None => (0, 0),
     };
-    let fx = (pointer_xy.0 - ox) as f32 / scale_x.max(1e-4);
-    let fy = (pointer_xy.1 - oy) as f32 / scale_y.max(1e-4);
-    let cx = fx.round() as i32;
-    let cy = fy.round() as i32;
+    let tip_x = (pointer_xy.0 - ox) as f32 / scale_x.max(1e-4);
+    let tip_y = (pointer_xy.1 - oy) as f32 / scale_y.max(1e-4);
     let w = img.width() as i32;
     let h = img.height() as i32;
-    if cx < -12 || cy < -12 || cx >= w + 12 || cy >= h + 12 {
+    if tip_x < -36.0 || tip_y < -36.0 || tip_x >= (w as f32) + 36.0 || tip_y >= (h as f32) + 36.0 {
         return;
     }
-    let put = |im: &mut image::RgbImage, x: i32, y: i32, rgb: [u8; 3]| {
-        if x >= 0 && y >= 0 && x < w && y < h {
-            im.put_pixel(x as u32, y as u32, image::Rgb(rgb));
-        }
-    };
-    let red = [239u8, 68, 68];
-    let white = [255u8, 255, 255];
-    let dark = [20u8, 20, 20];
 
-    // Outer contrast halo + red ring (radius ~7px)
-    for dy in -9..=9i32 {
-        for dx in -9..=9i32 {
-            let d2 = dx * dx + dy * dy;
-            if (58..=81).contains(&d2) {
-                put(img, cx + dx, cy + dy, white);
-            } else if (36..=57).contains(&d2) {
-                put(img, cx + dx, cy + dy, red);
-            } else if (25..=35).contains(&d2) {
-                put(img, cx + dx, cy + dy, dark);
+    // Signed distance to a closed 2D polygon (negative inside, positive outside).
+    // Arrow vertices in local coordinates with tip at (0, 0), classic angled macOS/Codex silhouette.
+    const VERTS: [(f32, f32); 4] = [
+        (0.0, 0.0),      // hotspot tip
+        (3.6, 17.6),     // bottom-left tail
+        (7.8, 12.1),     // inner notch
+        (14.8, 11.4),    // right wing
+    ];
+
+    fn sd_poly(px: f32, py: f32, verts: &[(f32, f32)]) -> f32 {
+        let mut min_d2 = f32::MAX;
+        let mut inside = false;
+        let n = verts.len();
+        let mut j = n - 1;
+        for i in 0..n {
+            let (ax, ay) = verts[i];
+            let (bx, by) = verts[j];
+            let ex = bx - ax;
+            let ey = by - ay;
+            let wx = px - ax;
+            let wy = py - ay;
+            let denom = ex * ex + ey * ey;
+            let t = if denom > 1e-6 { ((wx * ex + wy * ey) / denom).clamp(0.0, 1.0) } else { 0.0 };
+            let cx = wx - ex * t;
+            let cy = wy - ey * t;
+            let d2 = cx * cx + cy * cy;
+            if d2 < min_d2 {
+                min_d2 = d2;
             }
+            let cond = (ay > py) != (by > py);
+            if cond {
+                let x_int = ax + (py - ay) * (bx - ax) / (by - ay);
+                if px < x_int {
+                    inside = !inside;
+                }
+            }
+            j = i;
+        }
+        let d = min_d2.sqrt();
+        if inside { -d } else { d }
+    }
+
+    #[inline]
+    fn blend(dst: &mut [u8; 3], src: [f32; 3], alpha: f32) {
+        if alpha <= 0.001 {
+            return;
+        }
+        let a = alpha.clamp(0.0, 1.0);
+        let inv = 1.0 - a;
+        for c in 0..3 {
+            dst[c] = (dst[c] as f32 * inv + src[c] * a).round().clamp(0.0, 255.0) as u8;
         }
     }
-    // Crosshair arms outside the ring
-    for d in 9..=13i32 {
-        for (px, py) in [(cx + d, cy), (cx - d, cy), (cx, cy + d), (cx, cy - d)] {
-            put(img, px, py, red);
-            put(img, px, py - 1, white);
-            put(img, px, py + 1, white);
-        }
+
+    #[inline]
+    fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+        let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
-    // Center dot (3x3 white outline, 1x1 red core)
-    for dy in -1..=1i32 {
-        for dx in -1..=1i32 {
-            put(img, cx + dx, cy + dy, if dx == 0 && dy == 0 { red } else { white });
+
+    // Visual center of the arrow for the soft ambient fog halo.
+    let halo_cx = tip_x + 5.8;
+    let halo_cy = tip_y + 8.4;
+    let halo_r = 26.0_f32;
+
+    let min_x = ((tip_x - 24.0).floor() as i32).max(0);
+    let max_x = ((tip_x + 34.0).ceil() as i32).min(w - 1);
+    let min_y = ((tip_y - 24.0).floor() as i32).max(0);
+    let max_y = ((tip_y + 38.0).ceil() as i32).min(h - 1);
+
+    // Subtle corner rounding keeps the pointer feeling friendly and modern.
+    let corner_round = 1.15_f32;
+
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let px = x as f32 + 0.5;
+            let py = y as f32 + 0.5;
+            let lx = px - tip_x;
+            let ly = py - tip_y;
+
+            let p = img.get_pixel_mut(x as u32, y as u32);
+            let mut rgb = p.0;
+
+            // 1) Soft ambient World-blue fog halo (gives the "live agent presence" feel)
+            let hdx = px - halo_cx;
+            let hdy = py - halo_cy;
+            let hr = (hdx * hdx + hdy * hdy).sqrt();
+            if hr < halo_r {
+                let falloff = 1.0 - smoothstep(0.0, halo_r, hr);
+                let glow_a = falloff * falloff * 0.22;
+                blend(&mut rgb, [82.0, 148.0, 255.0], glow_a);
+            }
+
+            // 2) Soft drop shadow offset slightly down-right
+            let d_shadow = sd_poly(lx - 1.2, ly - 2.0, &VERTS) - corner_round;
+            if d_shadow < 5.5 {
+                let sh_a = (1.0 - smoothstep(-0.5, 5.5, d_shadow)) * 0.34;
+                blend(&mut rgb, [8.0, 12.0, 20.0], sh_a);
+            }
+
+            // 3) Crisp outer white rim (1.5px stroke outside the body)
+            let d = sd_poly(lx, ly, &VERTS) - corner_round;
+            if d < 2.4 {
+                let rim_a = 1.0 - smoothstep(1.1, 2.2, d);
+                blend(&mut rgb, [255.0, 255.0, 255.0], rim_a * 0.96);
+            }
+
+            // 4) Pointer body: subtle top-to-bottom World-blue / iridescent gradient
+            if d < 0.8 {
+                let body_a = 1.0 - smoothstep(-0.65, 0.55, d);
+                let grad = ((ly / 18.0) * 0.75 + (lx / 16.0) * 0.25).clamp(0.0, 1.0);
+                // Top: bright sky-indigo -> bottom: deeper electric World blue
+                let r = 98.0 * (1.0 - grad) + 46.0 * grad;
+                let g = 164.0 * (1.0 - grad) + 108.0 * grad;
+                let b = 255.0 * (1.0 - grad) + 242.0 * grad;
+                blend(&mut rgb, [r, g, b], body_a);
+
+                // Subtle specular sheen along the upper-left edge
+                if d > -2.4 && lx < 7.0 && ly < 11.0 {
+                    let sheen = (1.0 - smoothstep(-2.4, -0.4, d)) * 0.18;
+                    blend(&mut rgb, [255.0, 255.0, 255.0], sheen * body_a);
+                }
+            }
+
+            p.0 = rgb;
         }
     }
 }
