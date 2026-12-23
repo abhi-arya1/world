@@ -263,6 +263,7 @@ unsafe extern "C" {
     fn CGEventPostToPid(pid: i32, event: CGEventRef);
     fn CGEventCreate(source: CGEventSourceRef) -> CGEventRef;
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
+    fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
     fn CGEventSourceSecondsSinceLastEventType(
         state_id: CGEventSourceStateID,
         event_type: CGEventType,
@@ -2367,9 +2368,43 @@ pub fn prompt_missing_permissions() -> PermissionPromptReport {
     }
 }
 
+/// Snapshot the user's current pointer and frontmost app before performing an off-screen
+/// virtual-display mouse action, and restore both immediately on Drop so the main display
+/// never loses cursor position or active app focus.
+struct MainScreenGuard {
+    prev_cursor: Option<CGPoint>,
+    prev_front_pid: Option<u32>,
+}
+
+impl MainScreenGuard {
+    fn capture() -> Self {
+        Self {
+            prev_cursor: current_pointer_point(),
+            prev_front_pid: frontmost_app_pid(),
+        }
+    }
+}
+
+impl Drop for MainScreenGuard {
+    fn drop(&mut self) {
+        if let Some(pt) = self.prev_cursor {
+            unsafe {
+                let _ = CGWarpMouseCursorPosition(pt);
+            }
+        }
+        if let Some(pid) = self.prev_front_pid {
+            if frontmost_app_pid() != Some(pid) {
+                let _ = activate_pid(pid);
+            }
+        }
+    }
+}
+
 /// Click at global Quartz coordinates (supports secondary & virtual displays outside primary bounds).
+/// Restores the user's main-display cursor position and frontmost app immediately after clicking.
 pub(crate) fn click_global(x: i32, y: i32, button: u8, clicks: u8, modifiers: &[String]) -> Result<()> {
     ensure_ax()?;
+    let _restore = MainScreenGuard::capture();
     let pt = CGPoint { x: f64::from(x), y: f64::from(y) };
     let spec = mouse_spec(button)?;
     let mods = resolve_mods(modifiers)?;
@@ -2388,6 +2423,7 @@ pub(crate) fn click_global(x: i32, y: i32, button: u8, clicks: u8, modifiers: &[
         }
     }
     guard.release_all();
+    thread::sleep(Duration::from_millis(12));
     Ok(())
 }
 
@@ -2432,6 +2468,7 @@ pub(crate) fn move_focused_window_to_rect(x: i32, y: i32, w: u32, h: u32) -> boo
 
 pub(crate) fn scroll_global(x: i32, y: i32, dx: i32, dy: i32, modifiers: &[String]) -> Result<()> {
     ensure_ax()?;
+    let _restore = MainScreenGuard::capture();
     let pt = CGPoint { x: f64::from(x), y: f64::from(y) };
     let mods = resolve_mods(modifiers)?;
     let src = EventSource::create()?;
@@ -2479,6 +2516,7 @@ pub(crate) fn drag_global(
     modifiers: &[String],
 ) -> Result<()> {
     ensure_ax()?;
+    let _restore = MainScreenGuard::capture();
     let start = CGPoint { x: f64::from(x1), y: f64::from(y1) };
     let end = CGPoint { x: f64::from(x2), y: f64::from(y2) };
     let spec = mouse_spec(button)?;
@@ -2687,4 +2725,64 @@ pub(crate) fn move_pid_window_to_rect(pid: u32, x: i32, y: i32, w: u32, h: u32) 
         let e2 = AXUIElementSetAttributeValue(win.as_ptr(), size_attr.as_ptr(), size_val.as_ptr());
         e1 == K_AX_ERROR_SUCCESS || e2 == K_AX_ERROR_SUCCESS
     }
+}
+
+/// Launch a macOS app or target in the background (open -g) without stealing main-display
+/// focus, then locate its PID and move its window onto the target virtual display rect.
+pub(crate) fn open_background_on_rect(target: &str, x: i32, y: i32, w: u32, h: u32) -> Result<(String, Option<u32>, bool)> {
+    let prev_front = frontmost_app_pid();
+    let before_pids: std::collections::HashSet<u32> = snapshot_windows()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|w| w.pid)
+        .collect();
+
+    let is_url_or_path = target.contains("://") || target.starts_with('/') || target.starts_with('~');
+    let mut cmd = std::process::Command::new("/usr/bin/open");
+    cmd.arg("-g");
+    if is_url_or_path {
+        cmd.arg(target);
+    } else {
+        cmd.args(["-a", target]);
+    }
+    let out = cmd.output().context("failed to invoke /usr/bin/open -g")?;
+    ensure!(
+        out.status.success(),
+        "open -g failed: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    );
+
+    let target_lc = target.to_ascii_lowercase();
+    let mut found_pid: Option<u32> = None;
+    let mut moved = false;
+
+    for _ in 0..14 {
+        std::thread::sleep(Duration::from_millis(110));
+        if let Ok(wins) = snapshot_windows() {
+            let candidate = wins
+                .iter()
+                .find(|win| !before_pids.contains(&win.pid))
+                .or_else(|| {
+                    wins.iter().find(|win| {
+                        let app_lc = win.app.to_ascii_lowercase();
+                        !app_lc.is_empty() && (app_lc == target_lc || app_lc.contains(&target_lc))
+                    })
+                });
+            if let Some(win) = candidate {
+                found_pid = Some(win.pid);
+                if move_pid_window_to_rect(win.pid, x, y, w, h) {
+                    moved = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if let Some(pid) = prev_front {
+        if frontmost_app_pid() != Some(pid) {
+            let _ = activate_pid(pid);
+        }
+    }
+
+    Ok((format!("opened {target} in background"), found_pid, moved))
 }

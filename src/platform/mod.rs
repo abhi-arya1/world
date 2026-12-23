@@ -9,7 +9,7 @@ mod macos;
 pub(crate) use macos::{
     capture_display_image, capture_display_luma, click_global, drag_global, key_hold_to_pid,
     key_to_pid, move_cursor_global, move_focused_window_to_rect, move_pid_window_to_rect,
-    scroll_global, type_text_to_pid,
+    open_background_on_rect, scroll_global, type_text_to_pid,
 };
 #[cfg(target_os = "linux")]
 mod linux;
