@@ -3008,17 +3008,38 @@ pub(crate) fn open_real_chrome_window_on_rect(
     h: u32,
 ) -> Result<(String, Option<u32>, Option<i64>)> {
     let prev_front = frontmost_app_pid();
-    let esc_url = url.replace(r"", r"\").replace('"', r#"""#);
+    let mut esc_url = String::with_capacity(url.len());
+    for ch in url.chars() {
+        match ch {
+            '\\' => esc_url.push_str("\\\\"),
+            '"' => esc_url.push_str("\\\""),
+            _ => esc_url.push(ch),
+        }
+    }
     let x2 = x + w as i32;
     let y2 = y + h as i32;
-    // Create a brand-new window in the user's real Chrome without calling `activate`,
-    // set its URL, and immediately place its bounds onto the virtual display.
+    // Snapshot the user's current front Chrome window (if any) so creating a virtual-display
+    // window does not steal key focus from the user's main browser window, and spawn the new
+    // window directly at the virtual display bounds.
     let script = format!(
         r#"tell application "Google Chrome"
-    set w to make new window
+    set prevWinId to 0
+    if (count of windows) > 0 then
+        set prevWinId to id of front window
+    end if
+    set w to make new window with properties {{bounds:{{{x}, {y}, {x2}, {y2}}}}}
     set bounds of w to {{{x}, {y}, {x2}, {y2}}}
     set URL of active tab of w to "{esc_url}"
-    return id of w
+    set newId to id of w
+    if prevWinId is not 0 then
+        repeat with existingW in windows
+            if (id of existingW) is prevWinId then
+                set index of existingW to 1
+                exit repeat
+            end if
+        end repeat
+    end if
+    return newId
 end tell"#
     );
     let out = std::process::Command::new("/usr/bin/osascript")
