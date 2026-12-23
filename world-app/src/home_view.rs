@@ -9,7 +9,7 @@ use rune::{Color, El, Tx, col, el, icon, row, text};
 
 use crate::bridge::open_url_detached;
 use crate::design::{
-    Palette, orbital_mark, primary_button, quiet_button, rad, shortcut_badge, ty, ui_icon,
+    Palette, orbital_mark, primary_button, quiet_button, rad, ty, ui_icon,
 };
 use crate::settings_view::SettingsSection;
 use crate::{DaemonTransition, HostState, icons};
@@ -49,22 +49,21 @@ fn copy_to_clipboard(content: &str) -> bool {
 
 fn agent_logo_badge(p: Palette, ic: &'static rune::Icon, color: Color) -> El {
     row()
-        .size(20.0, 20.0)
+        .size(22.0, 22.0)
         .center()
         .radius(rad::PILL)
         .fill(p.canvas)
-        .border_gradient(0.5, p.rim_top, p.rim_bottom)
+        .border(1.5, p.surface)
         .child(icon(ic, 12.0).color(color))
 }
 
 fn agent_logos_cluster(p: Palette) -> El {
     let claude = Color::srgb_u8(0xD9, 0x77, 0x57);
     row()
-        .gap(3.0)
         .center_y()
         .child(agent_logo_badge(p, &icons::AGENT_CLAUDE, claude))
-        .child(agent_logo_badge(p, &icons::AGENT_CODEX, p.ink))
-        .child(agent_logo_badge(p, &icons::AGENT_CURSOR, p.ink))
+        .child(agent_logo_badge(p, &icons::AGENT_CODEX, p.ink).ml(-6.0))
+        .child(agent_logo_badge(p, &icons::AGENT_CURSOR, p.ink).ml(-6.0))
 }
 
 fn checklist_row(
@@ -167,14 +166,14 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
     // Readiness Card
     let daemon_detail = if s.snap.online {
         if s.snap.version.is_empty() {
-            "Daemon running and ready for agents".to_string()
+            "Server running and ready for agents".to_string()
         } else {
             format!("Running v{} on {}", s.snap.version, active_host.name)
         }
     } else if s.daemon_transition.is_some() {
-        "Updating daemon state…".to_string()
+        "Updating server state…".to_string()
     } else if active_host.is_local {
-        "Local daemon is stopped".to_string()
+        "Local server is stopped".to_string()
     } else {
         format!("Cannot reach {}", active_host.base_url)
     };
@@ -214,7 +213,7 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
             .h(8.0)
             .radius(rad::PILL)
             .fill(if s.snap.online { p.live } else { status_dot }),
-        "World Daemon",
+        "World Server",
         Some(daemon_detail),
         daemon_trailing,
     ));
@@ -372,12 +371,8 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
             "home-tile-inspect",
             "Inspect",
             &icons::INSPECT,
+            Some("⌥⇧ Click".to_string()),
             None,
-            Some(shortcut_badge(
-                p,
-                &[&icons::OPTION, &icons::SHIFT],
-                Some("Click"),
-            )),
             |s: &mut HostState, _| {
                 s.show_settings = true;
                 s.show_displays = false;

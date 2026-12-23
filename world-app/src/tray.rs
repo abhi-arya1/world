@@ -64,7 +64,7 @@ pub(crate) fn build_tray_menu(apps: &[WorldAppEntry], inspector_on: bool) -> Vec
     if !apps.is_empty() {
         items.push(TrayItem::Separator);
     }
-    items.push(TrayItem::action("restart", "Restart Daemon"));
+    items.push(TrayItem::action("restart", "Restart Server"));
     items.push(TrayItem::action("quit", "Quit World"));
     items
 }
