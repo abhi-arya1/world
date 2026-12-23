@@ -12,7 +12,7 @@ When an AI agent shares your real desktop, it steals your mouse, fights your win
 
 ## Watch, take over, hand back
 
-In **World.app → Displays**, every active display shows a live feed:
+In **World app → Displays**, every active display shows a live feed:
 
 1. **Agent in control** — the agent sees and clicks on its own screen. A sleek blue agent pointer shows where it is working.
 2. **Take Over** — one click pauses all agent input (the server rejects agent clicks with HTTP `423 Locked` while you are in control) and lets you click, scroll, and type right inside the preview. Great for 2FA, logins, or CAPTCHAs.

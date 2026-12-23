@@ -660,24 +660,24 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
         </p>
 
         <div class="shot-wrap">
-          <div class="shot-tabs" role="tablist" aria-label="World.app views">
+          <div class="shot-tabs" role="tablist" aria-label="World app views">
             <button class="shot-tab" role="tab" aria-selected="true" data-shot="displays" type="button">Live Display</button>
             <button class="shot-tab" role="tab" aria-selected="false" data-shot="takeover" type="button">Take Over</button>
             <button class="shot-tab" role="tab" aria-selected="false" data-shot="settings" type="button">Settings</button>
           </div>
 
           <div class="shot-frame" data-panel="displays">
-            <img class="img-dark" src={`${base}/images/app-displays-dark.png`} alt="World.app showing an isolated agent display with the agent pointer in control" />
-            <img class="img-light" src={`${base}/images/app-displays-light.png`} alt="World.app in light mode showing an isolated agent display" />
+            <img class="img-dark" src={`${base}/images/app-displays-dark.png`} alt="World app showing an isolated agent display with the agent pointer in control" />
+            <img class="img-light" src={`${base}/images/app-displays-light.png`} alt="World app in light mode showing an isolated agent display" />
           </div>
 
           <div class="shot-frame hidden" data-panel="takeover">
-            <img src={`${base}/images/app-takeover-dark.png`} alt="World.app in human takeover mode with agent input paused" />
+            <img src={`${base}/images/app-takeover-dark.png`} alt="World app in human takeover mode with agent input paused" />
           </div>
 
           <div class="shot-frame hidden" data-panel="settings">
-            <img class="img-dark" src={`${base}/images/app-settings-dark.png`} alt="World.app settings with themes, Tailscale, and server status" />
-            <img class="img-light" src={`${base}/images/app-settings-light.png`} alt="World.app settings in light mode" />
+            <img class="img-dark" src={`${base}/images/app-settings-dark.png`} alt="World app settings with themes, Tailscale, and server status" />
+            <img class="img-light" src={`${base}/images/app-settings-light.png`} alt="World app settings in light mode" />
           </div>
 
           <p class="shot-caption" id="shot-caption">
@@ -790,7 +790,7 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
       const captions = {
         displays: 'Each agent works on its own virtual screen with a live pointer. You keep using your computer normally.',
         takeover: 'Click Take Over to pause agent input immediately. Click and type right inside the preview, then Hand Back.',
-        settings: 'Native World.app settings: Light/Dark/System themes, Tailscale remote access, and local daemon status.',
+        settings: 'Native World app settings: Light/Dark/System themes, Tailscale remote access, and local daemon status.',
       };
       document.querySelectorAll('.shot-tab').forEach((btn) => {
         btn.addEventListener('click', () => {

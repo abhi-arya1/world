@@ -23,7 +23,7 @@ export default defineConfig({
         { label: 'Overview', slug: 'docs' },
         { label: 'Getting Started', slug: 'docs/getting-started' },
         { label: 'Isolated Displays', slug: 'docs/displays' },
-        { label: 'World.app', slug: 'docs/world-app' },
+        { label: 'World app', slug: 'docs/world-app' },
         { label: 'Connect Your AI', slug: 'docs/agents' },
         { label: 'Tailscale & Remote Macs', slug: 'docs/tailscale' },
         { label: 'Customize ~/.world', slug: 'docs/customization' },

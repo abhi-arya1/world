@@ -17,7 +17,7 @@ world type "hello world" --json
 world displays create --name "Browser" --json
 ```
 
-## Why agents finish faster with World
+## Why agents work faster with World
 
 Instead of guessing from raw screenshots alone, World gives agents:
 

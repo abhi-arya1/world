@@ -1,4 +1,4 @@
-// World Browser Extension (v0.3.0) — Always-On API Capture, Authenticated Fetch Bridge & Page Mods
+// World Browser Extension (v0.3.1) — Always-On API Capture, Authenticated Fetch Bridge & Page Mods
 // Talks directly to the local World daemon on 127.0.0.1:47832 (zero tokens required on loopback).
 
 const DEFAULT_CONFIG = {

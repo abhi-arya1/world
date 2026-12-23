@@ -3,8 +3,8 @@
 #
 # Usage:
 #   curl -fsSL https://world.abhia.dev/install.sh | sh
-#   curl -fsSL https://world.abhia.dev/install.sh | WORLD_VERSION=v0.3.0 sh
-#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --version v0.3.0
+#   curl -fsSL https://world.abhia.dev/install.sh | WORLD_VERSION=v0.3.1 sh
+#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --version v0.3.1
 #   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --bin-dir /usr/local/bin
 #   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --source
 
@@ -24,14 +24,14 @@ Usage:
   install.sh [--version <tag|latest>] [--bin-dir <dir>] [--source]
 
 Options:
-  --version <tag>   Install a specific GitHub release tag (e.g. v0.3.0). Default: latest
+  --version <tag>   Install a specific GitHub release tag (e.g. v0.3.1). Default: latest
   --bin-dir <dir>   Destination directory for the world binary.
                     Default: first writable PATH dir (/opt/homebrew/bin, /usr/local/bin, ~/.local/bin)
   --source          Build from source via cargo instead of downloading a release binary
   -h, --help        Show this help message
 
 Environment:
-  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.3.0)
+  WORLD_VERSION     Same as --version (e.g. WORLD_VERSION=v0.3.1)
   WORLD_BIN_DIR     Same as --bin-dir
 EOF
 }

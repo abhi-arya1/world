@@ -1,9 +1,9 @@
 ---
-title: "World.app"
+title: "World app"
 description: "The native desktop app for Displays, Inspector, and Settings."
 ---
 
-**World.app** is a lightweight native desktop app built on [Rune](https://github.com/anomalyco/rune). It manages the local World daemon and gives you one clean place to watch and steer your agents.
+The **World app** is a lightweight native desktop app built on [Rune](https://github.com/anomalyco/rune). It manages the local World daemon and gives you one clean place to watch and steer your agents.
 
 ## What is inside
 

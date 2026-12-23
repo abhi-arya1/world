@@ -1,5 +1,5 @@
 ---
-title: "World Documentation"
+title: "World docs"
 description: "Give your AI agent its own screen on your Mac or Linux machine."
 ---
 
@@ -11,7 +11,7 @@ Every agent gets its own private screen. You can watch what it is doing in a liv
 
 - [Getting Started](/docs/getting-started/) — install World in one command and open your first display.
 - [Isolated Displays](/docs/displays/) — how private agent screens and 1-click takeover work.
-- [World.app](/docs/world-app/) — the native desktop app for watching displays, settings, and quick actions.
+- [World app](/docs/world-app/) — the native desktop app for watching displays, settings, and quick actions.
 - [Connect Your AI](/docs/agents/) — hook up Claude Code, Codex, Pi, or any MCP client.
 - [Tailscale & Remote Macs](/docs/tailscale/) — let a Linux box or cloud agent use your Mac over your private Tailnet.
 - [Customize ~/.world](/docs/customization/) — change shortcuts, themes, and custom commands in `~/.world/config.js`.

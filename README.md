@@ -16,7 +16,7 @@ Works on **macOS** (Apple Silicon & Intel) and **Linux** (x86_64 & arm64).
 
 ## What World does
 
-- **Isolated Displays & Live Takeover** — Give an agent its own virtual screen so it never steals your mouse or interrupts your work. Watch it live in **World.app** (built with [Rune](https://github.com/anomalyco/rune)), float a picture-in-picture window, click **Take Over** whenever you need to sign in or handle 2FA, and click **Hand Back** when you're done.
+- **Isolated Displays & Live Takeover** — Give an agent its own virtual screen so it never steals your mouse or interrupts your work. Watch it live in the **World app** (built with [Rune](https://github.com/anomalyco/rune)), float a picture-in-picture window, click **Take Over** whenever you need to sign in or handle 2FA, and click **Hand Back** when you're done.
 - **Fast computer control** — Reads native macOS and Linux accessibility trees and batches multi-step clicks and keystrokes into single calls instead of looping on raw screenshots.
 - **Private over Tailscale** — Connect your Mac and Linux machines directly over your own [Tailscale](https://tailscale.com) network. No cloud relay, no third-party servers.
 - **Works with any agent** — Plain CLI (`--json`) and [MCP](https://modelcontextprotocol.io) (`world mcp`) out of the box for [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), [Pi](https://pi.dev), [Cursor](https://cursor.com), and any CLI agent.
@@ -42,13 +42,13 @@ On 10 public [CUA Driver Bench](https://github.com/trycua/cua/tree/main/libs/cua
 
 See the [full benchmark breakdown](https://world.abhia.dev/docs/benchmarks/).
 
-## Documentation
+## World docs
 
 Full docs live at **[world.abhia.dev/docs](https://world.abhia.dev/docs/)** (source in `site/src/content/docs/docs/`):
 
 - [Getting Started](https://world.abhia.dev/docs/getting-started/)
 - [Isolated Displays](https://world.abhia.dev/docs/displays/)
-- [World.app](https://world.abhia.dev/docs/world-app/)
+- [World app](https://world.abhia.dev/docs/world-app/)
 - [Connect Your AI](https://world.abhia.dev/docs/agents/)
 - [Tailscale & Remote Macs](https://world.abhia.dev/docs/tailscale/)
 - [Customize `~/.world`](https://world.abhia.dev/docs/customization/)

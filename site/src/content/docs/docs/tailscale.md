@@ -7,7 +7,7 @@ World has [Tailscale](https://tailscale.com) built in (via `tsnet`) so you never
 
 ## Turn it on
 
-1. Open **World.app → Settings** and toggle **Tailscale** on (or run `world server run --tailscale`).
+1. Open **World app → Settings** and toggle **Tailscale** on (or run `world server run --tailscale`).
 2. World joins your Tailnet as its own private node using HTTPS.
 3. On any other machine in your Tailnet, register it once:
 
