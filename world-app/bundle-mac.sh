@@ -76,6 +76,11 @@ mkdir -p "$OUT_APP/Contents/MacOS" "$OUT_APP/Contents/Resources"
 cp "$BIN" "$OUT_APP/Contents/MacOS/World"
 chmod 755 "$OUT_APP/Contents/MacOS/World"
 
+# Free multi-GB Cargo build artifacts in CI before ditto/hdiutil so macos-15-intel doesn't run out of disk
+if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -d "$APP_DIR/target" ]; then
+  rm -rf "$APP_DIR/target"
+fi
+
 # Generate AppIcon.icns from assets/AppIcon.png using sips + iconutil (macOS)
 ICON_PNG="$APP_DIR/assets/AppIcon.png"
 if [ -f "$ICON_PNG" ] && command -v iconutil >/dev/null 2>&1 && command -v sips >/dev/null 2>&1; then
