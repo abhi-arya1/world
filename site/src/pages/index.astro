@@ -41,7 +41,8 @@ World gives you your own isolated screen and native access to my apps on macOS o
     />
     <script is:inline>
       (function () {
-        const pref = localStorage.getItem('world-theme') || 'system';
+        const saved = localStorage.getItem('ui-mode');
+        const pref = saved === 'dark' || saved === 'light' ? saved : 'system';
         const dark =
           pref === 'dark' ||
           (pref === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
@@ -949,20 +950,25 @@ World gives you your own isolated screen and native access to my apps on macOS o
         });
       });
 
-      // Footer theme switcher (System default)
+      // Footer theme switcher (System default, synced with Nimbus docs via 'ui-mode')
       const media = window.matchMedia('(prefers-color-scheme: dark)');
+      function readPref() {
+        const v = localStorage.getItem('ui-mode');
+        return v === 'dark' || v === 'light' ? v : 'system';
+      }
       function applyTheme(pref) {
         const dark = pref === 'dark' || (pref === 'system' && media.matches);
         document.documentElement.dataset.theme = dark ? 'dark' : 'light';
         document.documentElement.dataset.themePref = pref;
-        localStorage.setItem('world-theme', pref);
+        if (pref === 'system') localStorage.removeItem('ui-mode');
+        else localStorage.setItem('ui-mode', pref);
         document.querySelectorAll('[data-set-theme]').forEach((b) => {
           b.setAttribute('aria-pressed', String(b.dataset.setTheme === pref));
         });
       }
-      applyTheme(localStorage.getItem('world-theme') || 'system');
+      applyTheme(readPref());
       media.addEventListener('change', () => {
-        if ((localStorage.getItem('world-theme') || 'system') === 'system') applyTheme('system');
+        if (readPref() === 'system') applyTheme('system');
       });
       document.querySelectorAll('[data-set-theme]').forEach((b) => {
         b.addEventListener('click', () => applyTheme(b.dataset.setTheme));

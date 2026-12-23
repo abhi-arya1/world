@@ -1,0 +1,31 @@
+---
+title: iOS & Widgets
+description: Pair your iPhone directly with your Mac or Linux daemon for live Displays, Spaces, Home Screen widgets, and notifications.
+---
+
+**World for iOS** is a native SwiftUI companion app that pairs directly with one or more World daemons over your local network or Tailscale.
+
+## Pair your iPhone
+
+Generate a pairing link and terminal QR code on any machine running World:
+
+```bash
+world pair
+```
+
+Scan the QR code in the iOS app (or open the `world://pair?...` link). Each computer stays independent — switch between paired machines anytime from the top toolbar.
+
+## Widgets & Notifications
+
+Agents can publish structured Home Screen widgets (status metrics, checklists, quick actions) and send non-critical updates straight to your iPhone:
+
+```bash
+# List or update widgets on your daemon
+world widgets list
+world widgets set deploy-pipeline --file widget.json
+
+# Send a non-critical update banner to paired iOS devices
+world notify "Deploy healthy" "All 4 services live on main" --widget deploy-pipeline
+```
+
+When you tap a widget action on your iPhone, World emits a `widget.action` event on the daemon so your agent can react immediately.

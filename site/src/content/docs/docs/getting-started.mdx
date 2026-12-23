@@ -1,0 +1,40 @@
+---
+title: Getting Started
+description: Install World on macOS or Linux and open your first isolated display in under a minute.
+---
+
+<Steps>
+  <Step title="Install World">
+    Run the installer on macOS or Linux:
+
+    ```bash
+    curl -fsSL https://world.abhia.dev/install.sh | sh
+    ```
+
+    On macOS, this installs both the `world` CLI and **World.app** into `/Applications/World.app`. On Linux, it installs the `world` CLI and starts the local daemon.
+
+    <Aside type="note" title="Headless Mac or CI?">
+      Pass `--no-app` (or `WORLD_NO_APP=1`) to install only the `world` CLI binary.
+    </Aside>
+  </Step>
+
+  <Step title="Grant permissions (macOS)">
+    Open **World.app** (`open -a World`) and enable **Accessibility** and **Screen Recording** when prompted. World uses these so your agent can read native UI controls, see displays, and click on your behalf.
+  </Step>
+
+  <Step title="Open your first isolated display">
+    Create a private virtual screen and open a URL inside it:
+
+    ```bash
+    world displays create --name "Browser"
+    world -D <id> open "https://github.com"
+    world -D <id> see --out frame.jpg
+    ```
+
+    Open **Displays** in the **World app** to watch the screen live. Click **Take Over** to pause the agent and type or click directly inside the display, then **Hand Back** when you are ready for it to continue.
+  </Step>
+
+  <Step title="Connect your agent">
+    World speaks plain CLI (`--json`) and MCP (`world mcp`), so Claude Code, Codex, Pi, Cursor, or any custom agent can use it right away. Continue to [Connect Your AI](/docs/agents/).
+  </Step>
+</Steps>

@@ -1,0 +1,17 @@
+---
+interface Props {
+  class?: string;
+}
+const { class: cls = "h-6 w-6" } = Astro.props;
+---
+
+<span class="inline-flex items-center gap-2">
+  <img
+    src="/icon.png"
+    alt=""
+    width="24"
+    height="24"
+    class:list={["rounded-[6px] shrink-0", cls]}
+  />
+  <span class="text-[0.9375rem] font-semibold tracking-[-0.02em] text-foreground">World</span>
+</span>

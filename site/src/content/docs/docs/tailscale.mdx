@@ -1,0 +1,39 @@
+---
+title: Tailscale & Remote Desktops
+description: Control any Mac or Linux desktop from another machine or cloud agent over your private Tailnet.
+---
+
+World has [Tailscale](https://tailscale.com) built in (via `tsnet`) so you never have to open ports, set up SSH tunnels, or send traffic through a third-party cloud.
+
+<Steps>
+  <Step title="Turn Tailscale on">
+    Open **World app → Settings** and toggle **Tailscale** on, or start the daemon with:
+
+    ```bash
+    world server run --tailscale
+    ```
+
+    World joins your Tailnet as its own private HTTPS node.
+  </Step>
+
+  <Step title="Register the machine once">
+    On any other machine or cloud VM in your Tailnet, add the remote host:
+
+    ```bash
+    world hosts add workbox https://world-workbox.tailXXXX.ts.net
+    world -S workbox status
+    ```
+  </Step>
+
+  <Step title="Run commands remotely">
+    Any `world` command works over Tailscale with `-S <host>` (or `WORLD_SERVER=<host>`):
+
+    ```bash
+    world -S workbox displays create --name "Browser"
+    ```
+  </Step>
+</Steps>
+
+<Aside type="note" title="End-to-end private">
+  All traffic stays encrypted inside your own Tailnet. No third-party servers ever see your screen, cookies, or keystrokes.
+</Aside>

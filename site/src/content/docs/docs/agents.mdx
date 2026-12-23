@@ -1,0 +1,52 @@
+---
+title: Connect Your AI
+description: Use World with Claude Code, Codex, Pi, Cursor, or any CLI or MCP agent.
+---
+
+World works with any AI agent that can run terminal commands, call MCP tools, or talk to a local HTTP API.
+
+<Tabs>
+  <TabItem label="CLI (--json)">
+    Most coding agents ([Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), [Pi](https://pi.dev), [Cursor](https://cursor.com)) can call `world` directly in bash with `--json` for structured output:
+
+    ```bash
+    world status --json
+    world displays create --name "Browser" --json
+    world -D <id> open "https://github.com" --json
+    world -D <id> ax --query "Sign in" --json
+    world -D <id> run -s "click 640 400" -s "type hello world" --see --json
+    ```
+  </TabItem>
+
+  <TabItem label="MCP (world mcp)">
+    Connect any [MCP](https://modelcontextprotocol.io) client to `world mcp` over stdio. World exposes a compact 5-tool surface (`world_see`, `world_run`, `world_ax`, `world_windows`, `world_clipboard`), each accepting an optional `display` parameter:
+
+    ```json
+    {
+      "mcpServers": {
+        "world": {
+          "command": "world",
+          "args": ["mcp"]
+        }
+      }
+    }
+    ```
+  </TabItem>
+</Tabs>
+
+## Why agents work faster with World
+
+Instead of guessing from raw screenshots alone, World gives agents:
+
+- **Native accessibility trees** — exact button labels, roles, and bounds on macOS and Linux.
+- **One-shot batched actions** — `world run` executes multiple clicks, keystrokes, and settle waits in a single round trip.
+- **Built-in browser fetch** — call authenticated APIs through your browser session when clicking through a UI is unnecessary.
+
+## Remote machines
+
+Pass `-S <host>` (or set `WORLD_SERVER`) to let an agent running on another machine or cloud VM control any Mac or Linux desktop over [Tailscale](https://tailscale.com):
+
+```bash
+world -S workbox status
+world -S workbox displays create --name "Safari"
+```
