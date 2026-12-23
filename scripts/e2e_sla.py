@@ -189,6 +189,66 @@ def test_install_sh_zero_api_and_path_pick(repo_root: Path) -> None:
     print("  [PASS] zero-API install.sh + site/public/install.sh sync + POSIX sh -n")
 
 
+
+def _raw_http_request(port: int, method: str, path: str, headers: dict[str, str] | None = None) -> tuple[int, str]:
+    """Send a raw HTTP/1.1 request so we can pass custom Host and Origin headers."""
+    hdrs = {"Connection": "close"}
+    if headers:
+        hdrs.update(headers)
+    if "Host" not in hdrs:
+        hdrs["Host"] = f"127.0.0.1:{port}"
+    lines = [f"{method} {path} HTTP/1.1"] + [f"{k}: {v}" for k, v in hdrs.items()] + ["", ""]
+    raw = "\r\n".join(lines).encode("utf-8")
+    with socket.create_connection(("127.0.0.1", port), timeout=5.0) as s:
+        s.sendall(raw)
+        chunks: list[bytes] = []
+        while True:
+            data = s.recv(4096)
+            if not data:
+                break
+            chunks.append(data)
+    resp = b"".join(chunks).decode("utf-8", errors="replace")
+    status_line = resp.split("\r\n", 1)[0]
+    parts = status_line.split(" ", 2)
+    code = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+    return code, resp
+
+
+def test_security_invariants(bridge_port: int, world_home: str) -> None:
+    token_path = os.path.join(world_home, "bridge.token")
+    wait_for_file(token_path, timeout=8.0)
+    token = Path(token_path).read_text(encoding="utf-8").strip()
+    assert len(token) >= 16, f"unexpected bridge token length: {len(token)}"
+
+    # 1. Unauthenticated GET /widgets and GET /push/devices must return 401
+    for path in ("/widgets", "/push/devices"):
+        code, resp = _raw_http_request(bridge_port, "GET", path)
+        assert code == 401, f"expected 401 for unauthenticated {path}, got {code}: {resp[:200]}"
+
+    # 2. Bad Host header (DNS rebinding) must return 403
+    code_host, resp_host = _raw_http_request(
+        bridge_port, "GET", "/widgets",
+        headers={"Host": "evil.example", "x-world-token": token},
+    )
+    assert code_host == 403, f"expected 403 for bad Host header, got {code_host}: {resp_host[:200]}"
+
+    # 3. Bad Origin header (cross-origin browser CSRF) must return 403
+    code_orig, resp_orig = _raw_http_request(
+        bridge_port, "GET", "/widgets",
+        headers={"Origin": "https://evil.example", "x-world-token": token},
+    )
+    assert code_orig == 403, f"expected 403 for bad Origin header, got {code_orig}: {resp_orig[:200]}"
+
+    # 4. Authenticated request with x-world-token must return 200
+    code_ok, resp_ok = _raw_http_request(
+        bridge_port, "GET", "/widgets",
+        headers={"x-world-token": token},
+    )
+    assert code_ok == 200, f"expected 200 for authenticated /widgets, got {code_ok}: {resp_ok[:200]}"
+
+    print(f"  [PASS] TCP bridge security invariants (401 unauth, 403 bad Host/Origin, 200 w/ x-world-token on :{bridge_port})")
+
+
 def test_mcp_stdio(bin_path: str, sock: str) -> None:
     # 1. Default 5-tool surface, zero stderr, compact single-line JSON, inline image + ax:diff
     reqs = [
@@ -310,7 +370,14 @@ def main() -> int:
         procs.append(chrome)
         wait_for_cdp(cdp_port, timeout=20.0)
 
-        srv = subprocess.Popen([bin_path, "server", "run", "--socket", sock, "--display", disp], env=env_x, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        bridge_port = free_port()
+        world_home = os.path.join(td, "world-home")
+        os.makedirs(world_home, exist_ok=True)
+        env_srv = env_x.copy()
+        env_srv["WORLD_HOME"] = world_home
+        env_srv["WORLD_BRIDGE_PORT"] = str(bridge_port)
+        env_srv["WORLD_NO_TELEMETRY"] = "1"
+        srv = subprocess.Popen([bin_path, "server", "run", "--socket", sock, "--display", disp], env=env_srv, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         procs.append(srv)
         wait_for_file(sock, timeout=8.0)
 
@@ -329,6 +396,9 @@ def main() -> int:
 
         # 1. MCP stdio surface + empty stderr + compact JSON + ax:diff
         test_mcp_stdio(bin_path, sock)
+
+        # 1b. Security invariants on ephemeral TCP bridge
+        test_security_invariants(bridge_port, world_home)
 
         # 2. Pure-Rust no-xclip clipboard + paste preserves prior clipboard
         no_xclip_env = {"PATH": "/nonexistent-no-xclip"}

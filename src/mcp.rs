@@ -114,7 +114,8 @@ pub async fn handle_jsonrpc_request(
                 "result": {
                     "protocolVersion": client_ver,
                     "capabilities": {
-                        "tools": { "listChanged": false }
+                        "tools": { "listChanged": false },
+                        "resources": { "listChanged": false }
                     },
                     "serverInfo": {
                         "name": "world",
@@ -124,16 +125,17 @@ pub async fn handle_jsonrpc_request(
                 }
             })
         }
-        "ping" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": {}
-        }),
-        "tools/list" => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "result": { "tools": tool_definitions(expose_fs) }
-        }),
+        "ping" => json!({ "jsonrpc": "2.0", "id": id, "result": {} }),
+        "tools/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": tool_definitions(expose_fs) } }),
+        "resources/list" => json!({ "jsonrpc": "2.0", "id": id, "result": { "resources": [
+            { "uri": "world://skill", "name": "World Skill", "description": "Core World CLI & MCP operating manual", "mimeType": "text/markdown" },
+            { "uri": "world://skill/verify", "name": "World Verify Skill", "description": "E2E UI verification & latency proof workflow", "mimeType": "text/markdown" }
+        ] } }),
+        "resources/read" => match params.get("uri").and_then(|v| v.as_str()).unwrap_or("") {
+            "world://skill" => json!({ "jsonrpc": "2.0", "id": id, "result": { "contents": [{ "uri": "world://skill", "mimeType": "text/markdown", "text": include_str!("../skills/world/SKILL.md") }] } }),
+            "world://skill/verify" => json!({ "jsonrpc": "2.0", "id": id, "result": { "contents": [{ "uri": "world://skill/verify", "mimeType": "text/markdown", "text": include_str!("../skills/verify/SKILL.md") }] } }),
+            uri => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": format!("unknown resource uri: {uri}") } }),
+        },
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -562,21 +564,11 @@ fn compact_control(c: &ControlInfo) -> Value {
     let mut m = serde_json::Map::new();
     m.insert("id".into(), json!(c.id));
     m.insert("role".into(), json!(c.role));
-    if !c.name.is_empty() {
-        m.insert("name".into(), json!(c.name));
-    }
-    if !c.enabled {
-        m.insert("enabled".into(), json!(false));
-    }
-    if c.focused {
-        m.insert("focused".into(), json!(true));
-    }
-    if let Some(b) = c.bounds {
-        m.insert("b".into(), json!([b.x, b.y, b.w, b.h]));
-    }
-    if let Some(ref s) = c.selector {
-        m.insert("sel".into(), json!(s));
-    }
+    if !c.name.is_empty() { m.insert("name".into(), json!(c.name)); }
+    if !c.enabled { m.insert("enabled".into(), json!(false)); }
+    if c.focused { m.insert("focused".into(), json!(true)); }
+    if let Some(b) = c.bounds { m.insert("b".into(), json!([b.x, b.y, b.w, b.h])); }
+    if let Some(ref s) = c.selector { m.insert("sel".into(), json!(s)); }
     Value::Object(m)
 }
 
@@ -588,15 +580,9 @@ fn compact_window(w: &WindowInfo) -> Value {
     m.insert("app".into(), json!(w.app));
     m.insert("title".into(), json!(w.title));
     m.insert("b".into(), json!([w.bounds.x, w.bounds.y, w.bounds.w, w.bounds.h]));
-    if w.active {
-        m.insert("active".into(), json!(true));
-    }
-    if w.minimized {
-        m.insert("minimized".into(), json!(true));
-    }
-    if let Some(layer) = w.layer {
-        m.insert("layer".into(), json!(layer));
-    }
+    if w.active { m.insert("active".into(), json!(true)); }
+    if w.minimized { m.insert("minimized".into(), json!(true)); }
+    if let Some(layer) = w.layer { m.insert("layer".into(), json!(layer)); }
     Value::Object(m)
 }
 
@@ -604,18 +590,10 @@ fn compact_pointer(p: &PointerInfo) -> Value {
     let mut m = serde_json::Map::new();
     m.insert("x".into(), json!(p.x));
     m.insert("y".into(), json!(p.y));
-    if let Some(ref c) = p.cursor {
-        m.insert("cursor".into(), json!(c));
-    }
-    if p.buttons_down {
-        m.insert("buttons_down".into(), json!(true));
-    }
-    if p.modifiers_down {
-        m.insert("modifiers_down".into(), json!(true));
-    }
-    if let Some(idle) = p.hid_idle_ms {
-        m.insert("hid_idle_ms".into(), json!(idle));
-    }
+    if let Some(ref c) = p.cursor { m.insert("cursor".into(), json!(c)); }
+    if p.buttons_down { m.insert("buttons_down".into(), json!(true)); }
+    if p.modifiers_down { m.insert("modifiers_down".into(), json!(true)); }
+    if let Some(idle) = p.hid_idle_ms { m.insert("hid_idle_ms".into(), json!(idle)); }
     Value::Object(m)
 }
 
@@ -1713,5 +1691,25 @@ mod tests {
         assert!(event_matches_where(&ev, &f1));
         let f2 = parse_where_filters(&json!({"where_filters": ["app=Safari"]}));
         assert!(!event_matches_where(&ev, &f2));
+    }
+
+    #[tokio::test]
+    async fn mcp_resources_list_and_read_skills() {
+        let init = json!({"jsonrpc":"2.0","id":10,"method":"initialize","params":{"protocolVersion":"2024-11-05"}});
+        let ir = handle_jsonrpc_request(&init, None, Duration::from_secs(5), false, false).await.unwrap();
+        assert_eq!(ir["result"]["capabilities"]["resources"]["listChanged"], json!(false));
+
+        let lr = handle_jsonrpc_request(&json!({"jsonrpc":"2.0","id":11,"method":"resources/list"}), None, Duration::from_secs(5), false, false).await.unwrap();
+        let uris: Vec<&str> = lr["result"]["resources"].as_array().unwrap().iter().filter_map(|r| r["uri"].as_str()).collect();
+        assert_eq!(uris, vec!["world://skill", "world://skill/verify"]);
+
+        for uri in ["world://skill", "world://skill/verify"] {
+            let rr = handle_jsonrpc_request(&json!({"jsonrpc":"2.0","id":12,"method":"resources/read","params":{"uri":uri}}), None, Duration::from_secs(5), false, false).await.unwrap();
+            let c = &rr["result"]["contents"][0];
+            assert_eq!(c["mimeType"], json!("text/markdown"));
+            assert!(!c["text"].as_str().unwrap().trim().is_empty());
+        }
+        let err = handle_jsonrpc_request(&json!({"jsonrpc":"2.0","id":13,"method":"resources/read","params":{"uri":"world://missing"}}), None, Duration::from_secs(5), false, false).await.unwrap();
+        assert_eq!(err["error"]["code"], json!(-32602));
     }
 }

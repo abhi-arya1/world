@@ -363,6 +363,101 @@ async function getApnsJwt(env: Env): Promise<string> {
   return token;
 }
 
+let pushSecretsTableReady = false;
+
+async function ensurePushSecretsTable(db: D1Database): Promise<void> {
+  if (pushSecretsTableReady) return;
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS push_secrets (
+        token_hash TEXT PRIMARY KEY,
+        secret_hash TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+    )
+    .run();
+  pushSecretsTableReady = true;
+}
+
+function timingSafeEqualStr(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+async function handlePushRegister(request: Request, env: Env): Promise<Response> {
+  const contentLength = Number(request.headers.get("content-length") || "0");
+  if (contentLength > PUSH_MAX_BYTES) {
+    return json({ ok: false, error: "payload_too_large" }, 413);
+  }
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).length > PUSH_MAX_BYTES) {
+    return json({ ok: false, error: "payload_too_large" }, 413);
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    const val = JSON.parse(rawBody);
+    if (!val || typeof val !== "object" || Array.isArray(val)) {
+      return json({ ok: false, error: "invalid_json" }, 400);
+    }
+    parsed = val as Record<string, unknown>;
+  } catch {
+    return json({ ok: false, error: "invalid_json" }, 400);
+  }
+
+  const deviceToken = typeof parsed.token === "string" ? parsed.token.trim().toLowerCase() : "";
+  if (!/^[a-f0-9]{32,256}$/.test(deviceToken)) {
+    return json({ ok: false, error: "invalid_device_token" }, 400);
+  }
+  const pushSecret = typeof parsed.push_secret === "string" ? parsed.push_secret.trim() : "";
+  if (pushSecret.length < 16 || pushSecret.length > 256) {
+    return json({ ok: false, error: "invalid_push_secret" }, 400);
+  }
+
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const ipHash = (await sha256Hex(`world-push-ip-v1:${ip}`)).slice(0, 24);
+  const ipCheck = await checkAndIncrementLimit(env.WORLD_DB, `push:reg:${ipHash}`, 3600, 60);
+  if (!ipCheck.ok) {
+    return json(
+      { ok: false, error: "rate_limited", retry_after_seconds: ipCheck.retryAfter },
+      429,
+      { "retry-after": String(ipCheck.retryAfter) },
+    );
+  }
+
+  await ensurePushSecretsTable(env.WORLD_DB);
+  const tokenHash = await sha256Hex(deviceToken);
+  const secretHash = await sha256Hex(pushSecret);
+  const nowSec = Math.floor(Date.now() / 1000);
+
+  const existing = await env.WORLD_DB
+    .prepare(`SELECT secret_hash FROM push_secrets WHERE token_hash = ?`)
+    .bind(tokenHash)
+    .first<{ secret_hash: string }>();
+  if (existing) {
+    const providedCurrent = (request.headers.get("x-world-push-secret") || "").trim();
+    const currentHash = providedCurrent ? await sha256Hex(providedCurrent) : "";
+    if (!currentHash || !timingSafeEqualStr(existing.secret_hash, currentHash)) {
+      return json({ ok: false, error: "secret_already_bound" }, 401);
+    }
+  }
+
+  await env.WORLD_DB
+    .prepare(
+      `INSERT INTO push_secrets (token_hash, secret_hash, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(token_hash) DO UPDATE SET secret_hash = excluded.secret_hash, updated_at = excluded.updated_at`,
+    )
+    .bind(tokenHash, secretHash, nowSec)
+    .run();
+
+  return json({ ok: true, bound: true }, 200);
+}
+
 async function handlePushPost(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const contentLength = Number(request.headers.get("content-length") || "0");
   if (contentLength > PUSH_MAX_BYTES) {
@@ -389,9 +484,19 @@ async function handlePushPost(request: Request, env: Env, ctx: ExecutionContext)
     return json({ ok: false, error: "invalid_device_token" }, 400);
   }
 
+  const isLiveActivity = parsed.push_type === "liveactivity";
   const title = cleanStr(parsed.title, 160);
   const body = cleanStr(parsed.body, 800);
-  if (!title || !body) {
+  const contentState =
+    parsed.content_state && typeof parsed.content_state === "object" && !Array.isArray(parsed.content_state)
+      ? (parsed.content_state as Record<string, unknown>)
+      : null;
+
+  if (isLiveActivity) {
+    if (!contentState) {
+      return json({ ok: false, error: "missing_content_state" }, 400);
+    }
+  } else if (!title || !body) {
     return json({ ok: false, error: "missing_title_or_body" }, 400);
   }
 
@@ -446,6 +551,21 @@ async function handlePushPost(request: Request, env: Env, ctx: ExecutionContext)
     );
   }
 
+  // 3) Optional per-token push_secret verification (legacy unbound tokens continue working)
+  await ensurePushSecretsTable(env.WORLD_DB);
+  const rawTokenHash = await sha256Hex(deviceToken);
+  const boundRow = await env.WORLD_DB
+    .prepare(`SELECT secret_hash FROM push_secrets WHERE token_hash = ?`)
+    .bind(rawTokenHash)
+    .first<{ secret_hash: string }>();
+  if (boundRow) {
+    const providedSecret = (request.headers.get("x-world-push-secret") || "").trim();
+    const providedHash = providedSecret ? await sha256Hex(providedSecret) : "";
+    if (!providedHash || !timingSafeEqualStr(boundRow.secret_hash, providedHash)) {
+      return json({ ok: false, error: "invalid_push_secret" }, 401);
+    }
+  }
+
   let jwt: string;
   try {
     jwt = await getApnsJwt(env);
@@ -457,32 +577,62 @@ async function handlePushPost(request: Request, env: Env, ctx: ExecutionContext)
   const topic = (env.APNS_BUNDLE_ID || "dev.abhia.world").trim();
   const apnsHost = sandbox ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
 
-  const aps: Record<string, unknown> = {
-    alert: {
-      title,
-      ...(serverName ? { subtitle: serverName } : {}),
-      body,
-    },
-    "mutable-content": 1,
-    "interruption-level": silent ? "passive" : "active",
-  };
-  if (!silent) {
-    aps.sound = "default";
+  let apnsPayload: Record<string, unknown>;
+  let apnsHeaders: Record<string, string>;
+
+  if (isLiveActivity) {
+    const liveEvent =
+      parsed.event === "start" ? "start" : parsed.event === "end" ? "end" : "update";
+    const ts = Math.floor(Date.now() / 1000);
+    const attributesType = cleanStr(parsed.attributes_type, 80) || "WorldActivityAttributes";
+    const attributes =
+      parsed.attributes && typeof parsed.attributes === "object" && !Array.isArray(parsed.attributes)
+        ? (parsed.attributes as Record<string, unknown>)
+        : undefined;
+    const aps: Record<string, unknown> = {
+      timestamp: ts,
+      event: liveEvent,
+      "content-state": contentState,
+      ...(liveEvent === "start" ? { "attributes-type": attributesType, attributes: attributes || {} } : {}),
+      ...(liveEvent === "start" && title ? { alert: { title, body: body || title } } : {}),
+      ...(liveEvent === "end" ? { "dismissal-date": ts + 300 } : {}),
+    };
+    apnsPayload = { aps };
+    apnsHeaders = {
+      authorization: `bearer ${jwt}`,
+      "apns-topic": `${topic}.push-type.liveactivity`,
+      "apns-push-type": "liveactivity",
+      "apns-priority": "10",
+      "content-type": "application/json",
+    };
+  } else {
+    const aps: Record<string, unknown> = {
+      alert: {
+        title,
+        ...(serverName ? { subtitle: serverName } : {}),
+        body,
+      },
+      "mutable-content": 1,
+      "interruption-level": silent ? "passive" : "active",
+    };
+    if (!silent) {
+      aps.sound = "default";
+    }
+
+    apnsPayload = { aps };
+    if (notificationId) apnsPayload.world_notification_id = notificationId;
+    if (source) apnsPayload.world_source = source;
+    if (widgetId) apnsPayload.world_widget_id = widgetId;
+    if (target) apnsPayload.world_target = target;
+
+    apnsHeaders = {
+      authorization: `bearer ${jwt}`,
+      "apns-topic": topic,
+      "apns-push-type": "alert",
+      "apns-priority": silent ? "5" : "10",
+      "content-type": "application/json",
+    };
   }
-
-  const apnsPayload: Record<string, unknown> = { aps };
-  if (notificationId) apnsPayload.world_notification_id = notificationId;
-  if (source) apnsPayload.world_source = source;
-  if (widgetId) apnsPayload.world_widget_id = widgetId;
-  if (target) apnsPayload.world_target = target;
-
-  const apnsHeaders: Record<string, string> = {
-    authorization: `bearer ${jwt}`,
-    "apns-topic": topic,
-    "apns-push-type": "alert",
-    "apns-priority": silent ? "5" : "10",
-    "content-type": "application/json",
-  };
   if (collapseId) {
     apnsHeaders["apns-collapse-id"] = collapseId;
   }
@@ -571,6 +721,13 @@ export default {
         return Response.redirect("https://world.abhia.dev/docs/telemetry/", 302);
       }
       return new Response(null, { status: 405, headers: { allow: "POST" } });
+    }
+
+    if (lowerPath === "/push/register" || lowerPath === "/push/register/") {
+      if (request.method === "POST") {
+        return handlePushRegister(request, env);
+      }
+      return json({ ok: false, error: "method_not_allowed" }, 405, { allow: "POST" });
     }
 
     if (lowerPath === "/push" || lowerPath === "/push/") {

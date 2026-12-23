@@ -3,6 +3,7 @@
 //! Designed like `rex`: one binary serves locally or over Tailscale (owner-only auth via
 //! tailscaled LocalAPI / Tailscale Serve / userspace `world-<device>` node), and models drive
 //! any macOS or Linux desktop with clean subcommands and single-round-trip batches.
+mod activities;
 mod apps;
 mod cli;
 mod cli_parse;
@@ -21,6 +22,8 @@ mod telemetry;
 mod types;
 mod ui;
 mod update;
+mod display_policy;
+mod display_record;
 mod displays;
 mod web_ui;
 mod push_delivery;
@@ -699,6 +702,13 @@ enum Command {
         cmd: DisplaysCmd,
     },
 
+    /// Manage Live Activities on iPhone Lock Screen & Dynamic Island (start, update, end, ls)
+    #[command(name = "activity", alias = "activities")]
+    Activity {
+        #[command(subcommand)]
+        cmd: cli::activity_cmd::ActivityCommand,
+    },
+
     /// Manage declarative iOS/desktop widgets (ls, set, get, rm, schema, action)
     #[command(name = "widget", alias = "widgets")]
     Widgets {
@@ -800,6 +810,15 @@ pub(crate) enum DisplaysCmd {
         /// Height in pixels (default 800)
         #[arg(long, default_value_t = 800)]
         height: u32,
+        /// Comma-separated domain allowlist (e.g. "github.com,localhost"); empty = unrestricted
+        #[arg(long, value_delimiter = ',')]
+        allow_domains: Vec<String>,
+        /// Comma-separated high-risk action keywords requiring approval
+        #[arg(long, value_delimiter = ',')]
+        approve_actions: Vec<String>,
+        /// Auto-handoff to Human on password/2FA/passkey/CAPTCHA prompts
+        #[arg(long)]
+        redact_secrets: bool,
     },
     /// Open a URL or command inside a virtual display (prefer `world -D <id> open <target>`)
     #[command(hide = true)]
@@ -840,6 +859,11 @@ pub(crate) enum DisplaysCmd {
     Takeover { id: String },
     /// Hand control of a virtual display back to the agent
     Handback { id: String },
+    /// Record a virtual display trajectory + PR proof MP4 (start, stop, status)
+    Record {
+        #[command(subcommand)]
+        cmd: cli::record_cmd::RecordCommand,
+    },
     /// Destroy a virtual display and stop its Xvfb/virtual screen
     #[command(name = "rm", alias = "destroy")]
     Destroy { id: String },
@@ -1299,6 +1323,10 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             handle_browser_fetch(url, method, body, headers, host_match, timeout_ms, cli.server.as_deref(), timeout, autostart, cli.json).await
         }
         Command::Config { cmd } => handle_config(cmd, cli.json),
+        Command::Activity { cmd } => {
+            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
+            cli::activity_cmd::handle_activity(&c, cmd, cli.json).await
+        }
         Command::Displays { cmd } => handle_displays(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
         Command::Widgets { cmd } => handle_widgets(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
         Command::Notify { title, body, widget, target, silent, dedupe_key } => {

@@ -58,13 +58,21 @@ pub struct DisplayInfo {
     pub origin_y: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cdp_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "crate::display_policy::DisplayPolicy::is_empty")]
+    pub policy: crate::display_policy::DisplayPolicy,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct CreateDisplayRequest {
     pub name: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    #[serde(default)]
+    pub allow_domains: Vec<String>,
+    #[serde(default)]
+    pub approve_actions: Vec<String>,
+    #[serde(default)]
+    pub redact_secrets: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -191,11 +199,12 @@ impl DisplayManager {
         let height = req.height.unwrap_or(800).clamp(480, 2160);
         let now = now_unix_ms();
         let id = format!("disp-{:06x}", (now ^ ((width as u64) << 8)) & 0x00ff_ffff);
-        let name = req
-            .name
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("Display {id}"));
+        let policy = crate::display_policy::DisplayPolicy {
+            allow_domains: req.allow_domains,
+            approve_actions: req.approve_actions,
+            redact_secrets: req.redact_secrets,
+        };
+        let name = req.name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("Display {id}"));
 
         #[cfg(target_os = "linux")]
         {
@@ -206,19 +215,9 @@ impl DisplayManager {
             let display_ref = format!(":{display_num}");
             let screen_spec = format!("{width}x{height}x24");
             let mut child = Command::new(xvfb_bin)
-                .args([
-                    &display_ref,
-                    "-screen",
-                    "0",
-                    &screen_spec,
-                    "-ac",
-                    "-nolisten",
-                    "tcp",
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .context("failed to spawn Xvfb")?;
+                .args([&display_ref, "-screen", "0", &screen_spec, "-ac", "-nolisten", "tcp"])
+                .stdout(Stdio::null()).stderr(Stdio::null())
+                .spawn().context("failed to spawn Xvfb")?;
             let pid = child.id();
 
             let sock_path = format!("/tmp/.X11-unix/X{display_num}");
@@ -242,15 +241,8 @@ impl DisplayManager {
             // Best-effort lightweight EWMH window manager so _NET_CLIENT_LIST / focus / maximize work
             let wm = spawn_linux_wm(&display_ref);
             let cdp_port = alloc_free_tcp_port();
-            let chrome_profile_dir = crate::config::world_dir()
-                .join("displays")
-                .join(&id)
-                .join("chrome-profile");
-
-            let driver = crate::platform::Platform::connect_with_cdp_port(
-                Some(&display_ref),
-                cdp_port,
-            )?;
+            let chrome_profile_dir = crate::config::world_dir().join("displays").join(&id).join("chrome-profile");
+            let driver = crate::platform::Platform::connect_with_cdp_port(Some(&display_ref), cdp_port)?;
             let _ = driver.status();
 
             let info = DisplayInfo {
@@ -269,6 +261,7 @@ impl DisplayManager {
                 origin_x: Some(0),
                 origin_y: Some(0),
                 cdp_port,
+                policy,
             };
             let inst = Arc::new(Mutex::new(DisplayInstance {
                 info: info.clone(),
@@ -310,6 +303,7 @@ impl DisplayManager {
                 origin_x: Some(ox),
                 origin_y: Some(oy),
                 cdp_port: None,
+                policy,
             };
             let inst = Arc::new(Mutex::new(DisplayInstance {
                 info: info.clone(),
@@ -324,7 +318,7 @@ impl DisplayManager {
 
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
-            let _ = (width, height, name, id);
+            let _ = (width, height, name, id, policy);
             bail!("virtual displays are only supported on Linux and macOS")
         }
     }
@@ -454,6 +448,9 @@ impl DisplayManager {
         ensure!(!target.is_empty(), "target cannot be empty");
         let inst = self.get_instance(id)?;
         let mut g = inst.lock().unwrap();
+        if let Err(msg) = g.info.policy.check_url(target) {
+            bail!("{msg}");
+        }
         let display_ref = g.info.display_ref.clone();
         let w = g.info.width;
         let h = g.info.height;
@@ -653,12 +650,13 @@ impl DisplayManager {
         g.info.cdp_port
     }
 
-    /// Return the current control owner (`Agent` or `Human`) for a display, if it exists.
     #[allow(dead_code)]
     pub fn control_for_display(&self, id: &str) -> Option<DisplayControl> {
-        let inst = self.get_instance(id).ok()?;
-        let g = inst.lock().ok()?;
-        Some(g.info.control)
+        Some(self.get_instance(id).ok()?.lock().ok()?.info.control)
+    }
+
+    pub fn policy_for_display(&self, id: &str) -> Option<crate::display_policy::DisplayPolicy> {
+        Some(self.get_instance(id).ok()?.lock().ok()?.info.policy.clone())
     }
 }
 

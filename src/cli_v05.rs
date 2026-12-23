@@ -905,8 +905,11 @@ pub(crate) async fn handle_displays(
                 println!("  {}  {}  {}  {}x{}  [{}]", ui::bold(id), name, ui::cyan(disp), w, h, badge);
             }
         }
-        DisplaysCmd::Create { name, width, height } => {
-            let payload = serde_json::json!({ "name": name, "width": width, "height": height });
+        DisplaysCmd::Create { name, width, height, allow_domains, approve_actions, redact_secrets } => {
+            let payload = serde_json::json!({
+                "name": name, "width": width, "height": height,
+                "allow_domains": allow_domains, "approve_actions": approve_actions, "redact_secrets": redact_secrets,
+            });
             let v = c.raw_json(Method::POST, "/displays", Some(&payload)).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&v)?);
@@ -954,21 +957,16 @@ pub(crate) async fn handle_displays(
                 ui::ok_line(&format!("sent {op} to {id}"));
             }
         }
-        DisplaysCmd::Takeover { id } => {
-            let v = c.raw_json(Method::POST, &format!("/displays/{id}/takeover"), Some(&serde_json::json!({}))).await?;
-            if json_mode {
-                println!("{}", serde_json::to_string_pretty(&v)?);
-            } else {
-                ui::ok_line(&format!("human takeover active on {id} (agent input paused)"));
-            }
+        DisplaysCmd::Record { cmd } => {
+            return crate::cli::record_cmd::handle_record(&c, cmd, json_mode).await;
         }
-        DisplaysCmd::Handback { id } => {
-            let v = c.raw_json(Method::POST, &format!("/displays/{id}/handback"), Some(&serde_json::json!({}))).await?;
-            if json_mode {
-                println!("{}", serde_json::to_string_pretty(&v)?);
-            } else {
-                ui::ok_line(&format!("handed control of {id} back to agent"));
-            }
+        DisplaysCmd::Takeover { ref id } | DisplaysCmd::Handback { ref id } => {
+            let is_takeover = matches!(cmd, DisplaysCmd::Takeover { .. });
+            let ep = if is_takeover { "takeover" } else { "handback" };
+            let v = c.raw_json(Method::POST, &format!("/displays/{id}/{ep}"), Some(&serde_json::json!({}))).await?;
+            if json_mode { println!("{}", serde_json::to_string_pretty(&v)?); }
+            else if is_takeover { ui::ok_line(&format!("human takeover active on {id} (agent input paused)")); }
+            else { ui::ok_line(&format!("handed control of {id} back to agent")); }
         }
         DisplaysCmd::Destroy { id } => {
             let v = c.raw_json(Method::DELETE, &format!("/displays/{id}"), None).await?;

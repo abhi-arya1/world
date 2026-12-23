@@ -1,6 +1,7 @@
 //! World server: serves over local Unix socket (0600) AND optionally over Tailscale
 //! with Rex-style automatic owner-only authentication via tailscaled LocalAPI / Tailscale Serve / userspace node.
 
+mod activities_routes;
 mod comms;
 mod displays_routes;
 mod run_engine;
@@ -62,15 +63,8 @@ pub struct ServeOptions {
     pub display: Option<String>,
 }
 
-fn prompt_disabled_by_env() -> bool {
-    std::env::var("WORLD_NO_PROMPT")
-        .ok()
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false)
-}
-
-fn prompt_enabled_by_env() -> bool {
-    std::env::var("WORLD_PROMPT_PERMISSIONS")
+fn env_truthy(key: &str) -> bool {
+    std::env::var(key)
         .ok()
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
         .unwrap_or(false)
@@ -85,7 +79,7 @@ pub fn clear_tcc_prompt_stamp() {
 /// Only trigger native OS permission dialogs when explicitly opted in via WORLD_PROMPT_PERMISSIONS=1
 /// (and not suppressed by --no-prompt / WORLD_NO_PROMPT=1).
 fn maybe_prompt_permissions_on_startup(no_prompt: bool) {
-    if no_prompt || prompt_disabled_by_env() || !prompt_enabled_by_env() {
+    if no_prompt || env_truthy("WORLD_NO_PROMPT") || !env_truthy("WORLD_PROMPT_PERMISSIONS") {
         return;
     }
     #[cfg(target_os = "macos")]
@@ -316,6 +310,7 @@ pub(super) struct ServerState {
     events: Arc<EventBus>,
     browser_fetch: Arc<BrowserFetchHub>,
     displays: Arc<crate::displays::DisplayManager>,
+    recorder: Arc<crate::display_record::DisplayRecorder>,
     bridge_port: u16,
     bridge_token: String,
 }
@@ -1858,22 +1853,7 @@ async fn dispatch_v05(
             return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "capture": cap }))));
         }
 
-        (Method::GET, "/activities") => {
-            let list = apps::list_activities()?;
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "activities": list }))));
-        }
-        (Method::POST, "/activities") => {
-            let val: serde_json::Value = serde_json::from_slice(&body).context("invalid activity JSON")?;
-            let id = val.get("id").and_then(|v| v.as_str()).context("missing 'id'")?;
-            let title = val.get("title").and_then(|v| v.as_str()).unwrap_or(id);
-            let subtitle = val.get("subtitle").and_then(|v| v.as_str()).map(str::to_string);
-            let app = val.get("app").and_then(|v| v.as_str()).map(str::to_string);
-            let progress = val.get("progress").and_then(|v| v.as_f64());
-            let tone = val.get("tone").and_then(|v| v.as_str()).map(str::to_string);
-            let act = apps::upsert_activity(id, title.to_string(), subtitle, app, progress, tone)?;
-            state.events.emit("activity_updated", &caller, serde_json::to_value(&act).unwrap_or_default());
-            return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "activity": act }))));
-        }
+
         _ => {}
     }
 
@@ -2016,6 +1996,9 @@ async fn dispatch_v05(
         return Ok(Some(resp));
     }
     if let Some(resp) = displays_routes::dispatch_displays(state.clone(), method.clone(), path, body.clone(), &caller).await? {
+        return Ok(Some(resp));
+    }
+    if let Some(resp) = activities_routes::dispatch_activities(state.clone(), method.clone(), path, body.clone(), &caller).await? {
         return Ok(Some(resp));
     }
     if let Some(resp) = comms::dispatch_comms(state, method, path, body, &caller).await? {
@@ -2162,6 +2145,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         events: events_bus.clone(),
         browser_fetch: Arc::new(BrowserFetchHub::new()),
         displays: Arc::new(crate::displays::DisplayManager::new()),
+        recorder: Arc::new(crate::display_record::DisplayRecorder::new()),
         bridge_port,
         bridge_token,
     });

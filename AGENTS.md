@@ -19,7 +19,7 @@ Every change in this repo — human or agent — must satisfy these standards:
 3. **Bounded I/O & least privilege**: Every subprocess, HTTP call, and read/write must have explicit timeouts and size bounds. Preserve `--no-exec`, Tailscale owner-only auth, bridge token auth, and `HTTP 423 Locked` on human display takeover.
 4. **Mandatory UI screenshots & zero UI fluff**: **Anything that touches UI requires screenshots — no visual change is accepted without before/after screenshots, and do not add UI fluff.** This applies to every visual or layout change in `world-app/`, `world-ios/`, `site/`, and `browser-extension/`.
 5. **Decision Ledger & Evidence**: Disclose every non-obvious design decision, tradeoff, or assumption in your final report / PR — never leave silent intent drift. Back claims with raw command output, diffs, or screenshots, never prose alone.
-6. **Unhobbled harness & anti-bureaucracy**: Keep `AGENTS.md`, skills, and hooks minimal — enforce rules via `scripts/guardrails.sh` and tests, not prose walls. Do not add new rules, coordinator roles, or guardrails without human approval.
+6. **Shift left & prove empirically**: Whenever a mistake or rule is discovered, shift it up the deterministic stack (types/architecture → `scripts/guardrails.sh` with fix instructions → E2E/property tests) instead of adding prose to `AGENTS.md`. Prove every claim empirically with real command output or screenshots, never prose alone.
 7. **Skeptical self-audit before finishing**: Verify Scope (strictly owned files, no drive-by edits), Contracts (schemas/types/mirrors in sync), Trust boundaries (auth/SSRF/injection/no raw secrets in logs or traces), Failure modes (timeouts/cleanup), and Verification (real command output, never assumed).
 
 ## Repo layout

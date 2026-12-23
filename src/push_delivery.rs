@@ -143,7 +143,7 @@ pub fn unregister_push_device(token: &str) -> Result<bool> {
     Ok(false)
 }
 
-fn push_relay_url() -> String {
+pub(crate) fn push_relay_url() -> String {
     std::env::var("WORLD_PUSH_RELAY_URL")
         .ok()
         .map(|s| s.trim().to_string())

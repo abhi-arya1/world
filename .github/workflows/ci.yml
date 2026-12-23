@@ -4,11 +4,9 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - 'site/**'
       - '**.md'
   pull_request:
     paths-ignore:
-      - 'site/**'
       - '**.md'
 
 concurrency:
@@ -16,6 +14,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  site-and-worker:
+    name: Site build & Worker dry-run
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Install site dependencies
+        working-directory: site
+        run: bun install --frozen-lockfile
+      - name: Build Astro docs & homepage
+        working-directory: site
+        run: bun run build
+      - name: Cloudflare Worker bundle dry-run
+        working-directory: site
+        run: npx wrangler deploy --dry-run
+
   unit-and-macos-check:
     name: Unit tests & cross-checks
     runs-on: ubuntu-24.04
