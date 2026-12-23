@@ -548,7 +548,7 @@ ALL 16 TOOLS (call as tools.world.<name>(args) or tools.world__<name>(args); ins
 - run({ steps, coord_space?: "image"|"screen", coord_width?, coord_height?, expect_window?, expect_app?, yield_human_ms?, settle_ms?, see?, cursor?, format?, save_as?, region?, max_width?, continue_on_error?, host? }) — batched GUI steps (pass coord_space:"image" to use coordinates directly from the last screenshot; click/double_click/right_click; on CDP Chromium: web_fill, web_click, web_wait using unique CSS selectors from world.ax()).
 - events({ action: "watch"|"emit", kinds?, since?, max?, once?, timeout_sec?, kind?, data?, source?, host? }) — watch live OS/app/window/clipboard/idle/mod events or emit a custom event onto the World event bus.
 - mod({ action: "list"|"init"|"enable"|"disable"|"remove"|"export_extension"|"bridge_token", id?, surface?, name?, matches?, events?, app?, out_dir?, port?, host? }) — manage reversible personal OS/browser mods in ~/.world/mods/, export the MV3 Chrome/Arc extension to ~/.world/browser-extension/, or fetch the loopback bridge token.
-- Unified ~/.world/ root: config.js (World.app keybinds, theme, custom ⌘K commands via require("@world/config")), settings.json, apps/ (Spaces), state/, mods/, captures/. Use `world config path|show|init|theme|open` via sh() or edit ~/.world/config.js directly.
+- Unified ~/.world/ root: config.js (World.app keybinds, theme, custom ⌘K commands via require("@world/config")), settings.json, apps/ (Spaces), state/, mods/, captures/. Use \`world config path|show|init|theme|open\` via sh() or edit ~/.world/config.js directly.
 
 OPERATING RULES (SPEED & RELIABILITY):
 1. Start with ONE tools.world.status() call to get screen [W,H], active window, open_apps, accessibility.
