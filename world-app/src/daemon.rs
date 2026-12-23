@@ -118,6 +118,17 @@ impl DaemonSupervisor {
         self.spawn_child(tailscale);
     }
 
+    /// Restart the daemon with updated Tailscale mode only if it is currently running.
+    /// Never starts a stopped server.
+    pub fn restart_if_running(&self, tailscale: bool) {
+        let _guard = self.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if !local_server_alive() {
+            return;
+        }
+        self.stop_locked();
+        self.spawn_child(tailscale);
+    }
+
     pub fn stop(&self) {
         let _guard = self.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.stop_locked();

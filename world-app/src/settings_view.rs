@@ -5,7 +5,6 @@
 
 use rune::{Color, ColorScheme, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 
-use crate::daemon::DaemonSupervisor;
 use crate::design::{
     Palette, primary_button, quiet_button, rad, shortcut_badge, ty, ui_icon,
 };
@@ -383,10 +382,15 @@ fn server_pane(s: &HostState, p: Palette) -> El {
             if s.daemon_transition.is_some() {
                 return;
             }
+            let was_online = s.snap.online;
             let old_pid = s.snap.pid;
             s.settings.tailscale_enabled = !s.settings.tailscale_enabled;
             s.settings.save();
             let ts = s.settings.tailscale_enabled;
+            if !was_online {
+                // Server is stopped: persist the preference without starting the server.
+                return;
+            }
             s.daemon_transition = Some((
                 crate::DaemonTransition::SwitchingTailscale {
                     old_pid,
@@ -395,12 +399,7 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                 std::time::Instant::now(),
             ));
             if let Some(sup) = s.supervisor.clone() {
-                std::thread::spawn(move || sup.restart(ts));
-            } else {
-                std::thread::spawn(move || {
-                    let sup = DaemonSupervisor::start_if_needed(ts);
-                    sup.restart(ts);
-                });
+                std::thread::spawn(move || sup.restart_if_running(ts));
             }
         },
     ));

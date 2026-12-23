@@ -433,7 +433,7 @@ pub(crate) fn inspect_hud_view(s: &InspectHudState, cx: &mut Cx<InspectHudState>
             },
         ));
 
-    floating_panel(p, "inspect-pill", 24.0, content)
+    floating_panel(p, "inspect-pill", rad::FRAME, content)
 }
 
 pub(crate) fn clamp_hud_rect(

@@ -1012,7 +1012,7 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
             .pr(7.0)
             .center_y()
             .gap(8.0)
-            .radius(23.0)
+            .radius(rad::FRAME)
             .continuous_corners()
             .fill(p.surface)
             .border_gradient(0.5, p.rim_top, p.rim_bottom)
@@ -1578,7 +1578,7 @@ fn main() {
         };
 
         let inspect_options = if cfg!(target_os = "macos") {
-            WindowOptions::launcher_panel().macos(|m| m.corner_radius(24.0))
+            WindowOptions::launcher_panel().macos(|m| m.corner_radius(rad::FRAME))
         } else {
             WindowOptions::default()
                 .visible(false)
