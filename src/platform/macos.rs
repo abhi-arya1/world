@@ -265,6 +265,7 @@ unsafe extern "C" {
     fn CGEventGetLocation(event: CGEventRef) -> CGPoint;
     fn CGEventSetLocation(event: CGEventRef, location: CGPoint);
     fn CGWarpMouseCursorPosition(new_cursor_position: CGPoint) -> i32;
+    fn CGDisplayPixelsHigh(display: CGDirectDisplayID) -> usize;
     fn CGEventSourceSecondsSinceLastEventType(
         state_id: CGEventSourceStateID,
         event_type: CGEventType,
