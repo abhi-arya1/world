@@ -15,8 +15,81 @@ use crate::events::EventBus;
 use crate::types::{BrowserModBundle, ModInfo, ModManifest, ModMatch, ModSurface, WorldEvent};
 use anyhow::{Context, Result, ensure};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Clone, PartialEq, Eq)]
+struct ModsCacheKey {
+    root: PathBuf,
+    dir_mtime_ms: u64,
+    entry_mtimes: Vec<(String, u64)>,
+}
+
+struct ModsCache {
+    key: ModsCacheKey,
+    mods: Vec<ModInfo>,
+}
+
+static MODS_CACHE: OnceLock<Mutex<Option<ModsCache>>> = OnceLock::new();
+
+fn mods_cache() -> &'static Mutex<Option<ModsCache>> {
+    MODS_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn invalidate_mods_cache() {
+    if let Ok(mut g) = mods_cache().lock() {
+        *g = None;
+    }
+}
+
+fn path_mtime_ms(p: &Path) -> u64 {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn compute_mods_cache_key(root: &Path) -> ModsCacheKey {
+    let dir_mtime_ms = path_mtime_ms(root);
+    let mut entry_mtimes = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(root) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                let mt = path_mtime_ms(&p).max(path_mtime_ms(&p.join("mod.json")));
+                entry_mtimes.push((name.to_string(), mt));
+            }
+        }
+    }
+    entry_mtimes.sort();
+    ModsCacheKey { root: root.to_path_buf(), dir_mtime_ms, entry_mtimes }
+}
+
+/// Cached variant of `list_mods()` keyed by `mods_dir()` path + dir/entry mtimes.
+pub fn list_mods_cached() -> Result<Vec<ModInfo>> {
+    let root = mods_dir();
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let key = compute_mods_cache_key(&root);
+    if let Ok(g) = mods_cache().lock() {
+        if let Some(cached) = g.as_ref() {
+            if cached.key == key {
+                return Ok(cached.mods.clone());
+            }
+        }
+    }
+    let fresh = list_mods()?;
+    if let Ok(mut g) = mods_cache().lock() {
+        *g = Some(ModsCache { key, mods: fresh.clone() });
+    }
+    Ok(fresh)
+}
 
 pub fn mods_dir() -> PathBuf {
     if let Ok(custom) = std::env::var("WORLD_MODS_DIR") {
@@ -110,6 +183,7 @@ pub fn set_mod_enabled(id: &str, enabled: bool) -> Result<ModInfo> {
         .with_context(|| format!("invalid mod.json for '{id}'"))?;
     manifest.enabled = enabled;
     std::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)?;
+    invalidate_mods_cache();
     list_mods()?
         .into_iter()
         .find(|m| m.manifest.id == id)
@@ -122,6 +196,7 @@ pub fn remove_mod(id: &str) -> Result<bool> {
         return Ok(false);
     }
     std::fs::remove_dir_all(&dir)?;
+    invalidate_mods_cache();
     Ok(true)
 }
 
@@ -258,6 +333,7 @@ pub fn init_mod(
         cooldown_ms: Some(500),
     };
     std::fs::write(dir.join("mod.json"), serde_json::to_string_pretty(&manifest)?)?;
+    invalidate_mods_cache();
     list_mods()?
         .into_iter()
         .find(|m| m.manifest.id == id)
@@ -309,21 +385,26 @@ pub fn spawn_event_mod_runner(bus: Arc<EventBus>, exec_enabled: bool) -> tokio::
         if !exec_enabled {
             return;
         }
-        let mut rx = bus.subscribe();
+        let mut rx = bus.subscribe_internal();
         let mut last_fired: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
 
         let bus_sync = bus.clone();
         tokio::spawn(async move {
             loop {
-                let count = list_mods()
-                    .map(|ms| {
-                        ms.into_iter()
-                            .filter(|m| m.manifest.enabled && m.manifest.surface == ModSurface::Event)
-                            .count() as u64
-                    })
-                    .unwrap_or(0);
+                let exists = mods_dir().is_dir();
+                let count = if exists {
+                    list_mods_cached()
+                        .map(|ms| {
+                            ms.into_iter()
+                                .filter(|m| m.manifest.enabled && m.manifest.surface == ModSurface::Event)
+                                .count() as u64
+                        })
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
                 bus_sync.set_always_watch(count);
-                tokio::time::sleep(Duration::from_secs(2)).await;
+                tokio::time::sleep(Duration::from_secs(if exists { 2 } else { 5 })).await;
             }
         });
 
@@ -333,7 +414,7 @@ pub fn spawn_event_mod_runner(bus: Arc<EventBus>, exec_enabled: bool) -> tokio::
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(_) => break,
             };
-            let Ok(mods) = list_mods() else {
+            let Ok(mods) = list_mods_cached() else {
                 continue;
             };
             let now = SystemTime::now()

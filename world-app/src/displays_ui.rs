@@ -218,8 +218,10 @@ pub(crate) fn displays_panel_view(s: &crate::HostState, p: Palette) -> El {
 
     let create_btn = primary_button(p, "new-display-btn", "New Display", |s: &mut crate::HostState, _| {
         s.status_note = Some("Creating display…".to_string());
+        let pw = s.poll_waker.clone();
         std::thread::spawn(move || {
             let _ = daemon::create_display("Display", 1280, 800);
+            crate::wake_poll(&pw);
         });
     });
 
@@ -287,6 +289,8 @@ pub(crate) fn displays_panel_view(s: &crate::HostState, p: Palette) -> El {
                 .border(0.5, if active { p.hairline_strong } else { p.hairline })
                 .on_press(move |s: &mut crate::HostState, _tx: &mut Tx| {
                     s.selected_display = Some(id.clone());
+                    s.sync_stream_target();
+                    s.wake_poller();
                 })
                 .child(
                     el().size(6.0, 6.0)
@@ -343,6 +347,8 @@ pub(crate) fn displays_panel_view(s: &crate::HostState, p: Palette) -> El {
                     ov.hide();
                 }
             }
+            s.sync_stream_target();
+            s.wake_poller();
         },
     );
 
@@ -353,8 +359,11 @@ pub(crate) fn displays_panel_view(s: &crate::HostState, p: Palette) -> El {
         if s.selected_display.as_deref() == Some(id.as_str()) {
             s.selected_display = s.snap.displays.first().map(|d| d.id.clone());
         }
+        s.sync_stream_target();
+        let pw = s.poll_waker.clone();
         std::thread::spawn(move || {
             daemon::destroy_display(&id);
+            crate::wake_poll(&pw);
         });
     });
 

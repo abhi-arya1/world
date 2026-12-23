@@ -29,6 +29,43 @@ pub(super) async fn dispatch_comms(
     body: Bytes,
     caller: &str,
 ) -> Result<Option<Response<RespBody>>> {
+    // Consolidated desktop/client poll snapshot (replaces 4 sequential GETs)
+    if method == Method::GET && path == "/snapshot" {
+        let (ts_dns, ts_ip, ts_mode, ts_url, ts_auth_url) = state
+            .ts
+            .read()
+            .map(|g| {
+                (
+                    g.self_id.as_ref().map(|s| s.dns_name.clone()),
+                    g.self_id.as_ref().map(|s| s.ip.to_string()),
+                    g.mode.clone(),
+                    g.url.clone(),
+                    g.auth_url.clone(),
+                )
+            })
+            .unwrap_or((None, None, None, None, None));
+        let apps_list = apps::list_apps().unwrap_or_default();
+        let displays = state.displays.list();
+        let pending_approvals = apps::list_approvals(true).unwrap_or_default();
+        return Ok(Some(json_resp(
+            StatusCode::OK,
+            &serde_json::json!({
+                "ok": true,
+                "pid": std::process::id(),
+                "version": env!("CARGO_PKG_VERSION"),
+                "hostname": state.hostname,
+                "tailscale_dns": ts_dns,
+                "tailscale_ip": ts_ip,
+                "tailscale_mode": ts_mode,
+                "tailscale_url": ts_url,
+                "tailscale_auth_url": ts_auth_url,
+                "apps": apps_list,
+                "displays": displays,
+                "pending_approvals": pending_approvals,
+            }),
+        )));
+    }
+
     // Webhooks (/webhooks, DELETE /webhooks/:id)
     if method == Method::GET && path == "/webhooks" {
         let list = apps::list_webhooks()?;

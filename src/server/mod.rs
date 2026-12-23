@@ -857,6 +857,7 @@ async fn handle_bridge_request(
         || path == "/push/devices"
         || path.starts_with("/push/devices/")
         || path == "/me"
+        || path == "/snapshot"
         || path == "/events/emit"
     {
         let body_bytes = match Limited::new(body_stream, MAX_BODY_BYTES).collect().await {

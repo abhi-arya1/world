@@ -49,7 +49,7 @@ else
       fail "File-length cap exceeded: $rel is $loc LOC (max $MAX_LOC LOC; split into smaller modules)"
       loc_failures=1
     fi
-  done < <(find src -name '*.rs' -print0 | sort -z)
+  done < <(find src world-app/src -name '*.rs' -print0 | sort -z)
 
   # Ensure allowlist has no stale entries pointing to deleted files
   for rel in "${!ALLOWED_LOC[@]}"; do
@@ -60,7 +60,7 @@ else
   done
 
   if (( loc_failures == 0 )); then
-    pass "File-length caps & ratcheting allowlist (max ${MAX_LOC} LOC)"
+    pass "File-length caps & ratcheting allowlist (src + world-app/src, max ${MAX_LOC} LOC)"
   fi
 fi
 
@@ -249,6 +249,28 @@ if [[ -n "$argv_push_hits" ]]; then
   fail "Push curl must use --data-binary @- on stdin (never pass JSON/tokens in argv):"$'\n'"$argv_push_hits"
 else
   pass "Push & Live Activity curl calls use stdin (@-), never argv"
+fi
+
+# ---------------------------------------------------------------------------
+# 11. Performance & idle-resource hygiene invariants (shift-left)
+# ---------------------------------------------------------------------------
+perf_hits=""
+if [[ -f browser-extension/background.js ]]; then
+  submin_alarms="$(grep -nE 'periodInMinutes[[:space:]]*:[[:space:]]*(0?\.[0-9]+|0([[:space:]]*[,}]))' browser-extension/background.js || true)"
+  if [[ -n "$submin_alarms" ]]; then
+    perf_hits+="browser-extension/background.js must not use sub-minute chrome.alarms (use >= 1 min; MV3 clamps/thrashes otherwise):"$'\n'"$submin_alarms"$'\n'
+  fi
+fi
+if [[ -f src/mods.rs ]]; then
+  mods_sub="$(grep -nE 'bus\.subscribe\(' src/mods.rs || true)"
+  if [[ -n "$mods_sub" ]]; then
+    perf_hits+="src/mods.rs must use bus.subscribe_internal() instead of bus.subscribe() (avoid keeping the 120ms OS event watcher awake at 0 external listeners):"$'\n'"$mods_sub"$'\n'
+  fi
+fi
+if [[ -n "$perf_hits" ]]; then
+  fail "Performance & idle-resource hygiene violation:"$'\n'"$perf_hits"
+else
+  pass "Performance & idle-resource hygiene clean (no sub-minute alarms, mods uses subscribe_internal)"
 fi
 
 if (( FAIL != 0 )); then

@@ -4,8 +4,8 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime};
 
 use serde::Deserialize;
 
@@ -16,13 +16,31 @@ pub fn bridge_socket_path() -> PathBuf {
     crate::settings::world_home_dir().join("bridge.sock")
 }
 
-/// Read the local bridge bearer token from ~/.world/bridge.token (for TCP 127.0.0.1:47832 fallback).
+/// Read the local bridge bearer token from ~/.world/bridge.token, cached by file mtime.
 fn read_bridge_token() -> Option<String> {
+    static CACHE: OnceLock<Mutex<Option<(Option<SystemTime>, Option<String>)>>> = OnceLock::new();
     let path = crate::settings::world_home_dir().join("bridge.token");
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    let mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_mtime, cached_tok)) = guard.as_ref() {
+            if *cached_mtime == mtime {
+                return cached_tok.clone();
+            }
+        }
+    }
+    let tok = if mtime.is_some() {
+        std::fs::read_to_string(&path)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((mtime, tok.clone()));
+    }
+    tok
 }
 
 fn token_header_line() -> String {
@@ -32,7 +50,7 @@ fn token_header_line() -> String {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct WorldAppEntry {
     pub id: String,
     #[serde(default)]
@@ -44,7 +62,7 @@ pub struct WorldAppEntry {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ApprovalItem {
     pub id: String,
     #[serde(default)]
@@ -60,7 +78,7 @@ pub struct ApprovalItem {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct DisplayEntry {
     pub id: String,
     #[serde(default)]
@@ -79,7 +97,7 @@ pub struct DisplayEntry {
     pub last_action: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct DaemonSnapshot {
     pub online: bool,
     pub pid: u32,
@@ -314,139 +332,231 @@ pub fn apps_root_dir() -> PathBuf {
     crate::settings::world_home_dir().join("apps")
 }
 
+fn parse_me_fields(snap: &mut DaemonSnapshot, v: &serde_json::Value) {
+    snap.online = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+    snap.pid = v.get("pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    snap.version = v
+        .get("version")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    snap.hostname = v
+        .get("hostname")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    snap.tailscale_dns = v.get("tailscale_dns").and_then(|x| x.as_str()).map(|s| s.to_string());
+    snap.tailscale_ip = v.get("tailscale_ip").and_then(|x| x.as_str()).map(|s| s.to_string());
+    snap.tailscale_mode = v.get("tailscale_mode").and_then(|x| x.as_str()).map(|s| s.to_string());
+    snap.tailscale_url = v.get("tailscale_url").and_then(|x| x.as_str()).map(|s| s.to_string());
+    snap.tailscale_auth_url = v.get("tailscale_auth_url").and_then(|x| x.as_str()).map(|s| s.to_string());
+}
+
+fn parse_apps_array(arr: &[serde_json::Value]) -> Vec<WorldAppEntry> {
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let id = item
+            .get("id")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        if id.is_empty() {
+            continue;
+        }
+        let manifest = item.get("manifest").unwrap_or(item);
+        let title = manifest
+            .get("title")
+            .or_else(|| manifest.get("name"))
+            .and_then(|x| x.as_str())
+            .unwrap_or(&id)
+            .to_string();
+        let description = manifest
+            .get("description")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        let dir = item
+            .get("dir")
+            .and_then(|x| x.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| apps_root_dir().join(&id).display().to_string());
+        out.push(WorldAppEntry {
+            id,
+            title,
+            description,
+            dir,
+        });
+    }
+    out
+}
+
+fn parse_displays_array(arr: &[serde_json::Value]) -> Vec<DisplayEntry> {
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        if let Ok(d) = serde_json::from_value::<DisplayEntry>(item.clone()) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+fn parse_pending_approvals_array(arr: &[serde_json::Value]) -> Vec<ApprovalItem> {
+    let mut out = Vec::new();
+    for item in arr {
+        if let Ok(apr) = serde_json::from_value::<ApprovalItem>(item.clone()) {
+            if apr.status == "pending" {
+                out.push(apr);
+            }
+        }
+    }
+    out
+}
+
+/// Discover local native Rune apps (init.js / index.html) in apps_root_dir(), cached by directory mtime.
+fn scan_local_apps_cached() -> Vec<WorldAppEntry> {
+    static CACHE: OnceLock<Mutex<Option<(Option<SystemTime>, Vec<WorldAppEntry>)>>> = OnceLock::new();
+    let root = apps_root_dir();
+    let mtime = std::fs::metadata(&root).ok().and_then(|m| m.modified().ok());
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_mtime, cached_apps)) = guard.as_ref() {
+            if *cached_mtime == mtime {
+                return cached_apps.clone();
+            }
+        }
+    }
+    let mut discovered = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if !path.join("init.js").is_file() && !path.join("index.html").is_file() {
+                continue;
+            }
+            let Some(id) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+                continue;
+            };
+            let mut title = id
+                .split(['-', '_'])
+                .filter(|s| !s.is_empty())
+                .map(|part| {
+                    let mut c = part.chars();
+                    match c.next() {
+                        Some(f) => format!("{}{}", f.to_uppercase(), c.as_str()),
+                        None => String::new(),
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            let mut description = String::new();
+            if let Ok(raw) = std::fs::read_to_string(path.join("manifest.json")) {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(t) = v.get("title").and_then(|x| x.as_str()) {
+                        if !t.trim().is_empty() {
+                            title = t.to_string();
+                        }
+                    }
+                    if let Some(d) = v.get("description").and_then(|x| x.as_str()) {
+                        description = d.to_string();
+                    }
+                }
+            }
+            discovered.push(WorldAppEntry {
+                id,
+                title,
+                description,
+                dir: path.display().to_string(),
+            });
+        }
+    }
+    discovered.sort_by(|a, b| a.id.cmp(&b.id));
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((mtime, discovered.clone()));
+    }
+    discovered
+}
+
+fn merge_local_apps(snap: &mut DaemonSnapshot) {
+    for local in scan_local_apps_cached() {
+        if !snap.apps.iter().any(|a| a.id == local.id) {
+            snap.apps.push(local);
+        }
+    }
+}
+
+/// Try the combined GET /snapshot endpoint (single bridge round-trip).
+/// Returns None if the server is older and does not support /snapshot (404 / error).
+fn try_fetch_combined_snapshot() -> Option<DaemonSnapshot> {
+    let body = http_get("/snapshot")?;
+    let v: serde_json::Value = serde_json::from_str(&body).ok()?;
+    if !v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    // Verify it is actually a /snapshot payload (contains at least one expected section).
+    let has_sections = v.get("me").is_some()
+        || v.get("displays").is_some()
+        || v.get("apps").is_some()
+        || v.get("pending_approvals").is_some()
+        || v.get("approvals").is_some();
+    if !has_sections {
+        return None;
+    }
+    let mut snap = DaemonSnapshot::default();
+    if let Some(me) = v.get("me") {
+        parse_me_fields(&mut snap, me);
+        snap.online = true;
+    } else {
+        parse_me_fields(&mut snap, &v);
+    }
+    if let Some(arr) = v.get("apps").and_then(|x| x.as_array()) {
+        snap.apps = parse_apps_array(arr);
+    }
+    merge_local_apps(&mut snap);
+    if let Some(arr) = v.get("displays").and_then(|x| x.as_array()) {
+        snap.displays = parse_displays_array(arr);
+    }
+    if let Some(arr) = v
+        .get("pending_approvals")
+        .or_else(|| v.get("approvals"))
+        .and_then(|x| x.as_array())
+    {
+        snap.pending_approvals = parse_pending_approvals_array(arr);
+    }
+    Some(snap)
+}
+
 pub fn fetch_snapshot() -> DaemonSnapshot {
+    if let Some(snap) = try_fetch_combined_snapshot() {
+        return snap;
+    }
     let mut snap = DaemonSnapshot::default();
     if let Some(me_body) = http_get("/me") {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&me_body) {
-            snap.online = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
-            snap.pid = v.get("pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
-            snap.version = v
-                .get("version")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            snap.hostname = v
-                .get("hostname")
-                .and_then(|x| x.as_str())
-                .unwrap_or("")
-                .to_string();
-            snap.tailscale_dns = v.get("tailscale_dns").and_then(|x| x.as_str()).map(|s| s.to_string());
-            snap.tailscale_ip = v.get("tailscale_ip").and_then(|x| x.as_str()).map(|s| s.to_string());
-            snap.tailscale_mode = v.get("tailscale_mode").and_then(|x| x.as_str()).map(|s| s.to_string());
-            snap.tailscale_url = v.get("tailscale_url").and_then(|x| x.as_str()).map(|s| s.to_string());
-            snap.tailscale_auth_url = v.get("tailscale_auth_url").and_then(|x| x.as_str()).map(|s| s.to_string());
+            parse_me_fields(&mut snap, &v);
         }
     }
     if snap.online {
         if let Some(apps_body) = http_get("/apps") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&apps_body) {
                 if let Some(arr) = v.get("apps").and_then(|x| x.as_array()) {
-                    for item in arr {
-                        let id = item
-                            .get("id")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        if id.is_empty() {
-                            continue;
-                        }
-                        let manifest = item.get("manifest").unwrap_or(item);
-                        let title = manifest
-                            .get("title")
-                            .or_else(|| manifest.get("name"))
-                            .and_then(|x| x.as_str())
-                            .unwrap_or(&id)
-                            .to_string();
-                        let description = manifest
-                            .get("description")
-                            .and_then(|x| x.as_str())
-                            .unwrap_or("")
-                            .to_string();
-                        let dir = item
-                            .get("dir")
-                            .and_then(|x| x.as_str())
-                            .map(|s| s.to_string())
-                            .unwrap_or_else(|| apps_root_dir().join(&id).display().to_string());
-                        snap.apps.push(WorldAppEntry {
-                            id,
-                            title,
-                            description,
-                            dir,
-                        });
-                    }
+                    snap.apps = parse_apps_array(arr);
                 }
             }
         }
-        // Also discover local native Rune apps (init.js) in apps_root_dir()
-        if let Ok(entries) = std::fs::read_dir(apps_root_dir()) {
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if !path.is_dir() {
-                    continue;
-                }
-                if !path.join("init.js").is_file() && !path.join("index.html").is_file() {
-                    continue;
-                }
-                let Some(id) = path.file_name().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
-                    continue;
-                };
-                if snap.apps.iter().any(|a| a.id == id) {
-                    continue;
-                }
-                let mut title = id
-                    .split(['-', '_'])
-                    .filter(|s| !s.is_empty())
-                    .map(|part| {
-                        let mut c = part.chars();
-                        match c.next() {
-                            Some(f) => format!("{}{}", f.to_uppercase(), c.as_str()),
-                            None => String::new(),
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let mut description = String::new();
-                if let Ok(raw) = std::fs::read_to_string(path.join("manifest.json")) {
-                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                        if let Some(t) = v.get("title").and_then(|x| x.as_str()) {
-                            if !t.trim().is_empty() {
-                                title = t.to_string();
-                            }
-                        }
-                        if let Some(d) = v.get("description").and_then(|x| x.as_str()) {
-                            description = d.to_string();
-                        }
-                    }
-                }
-                snap.apps.push(WorldAppEntry {
-                    id,
-                    title,
-                    description,
-                    dir: path.display().to_string(),
-                });
-            }
-        }
+        merge_local_apps(&mut snap);
         if let Some(disp_body) = http_get("/displays") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&disp_body) {
                 if let Some(arr) = v.get("displays").and_then(|x| x.as_array()) {
-                    for item in arr {
-                        if let Ok(d) = serde_json::from_value::<DisplayEntry>(item.clone()) {
-                            snap.displays.push(d);
-                        }
-                    }
+                    snap.displays = parse_displays_array(arr);
                 }
             }
         }
         if let Some(apr_body) = http_get("/approvals?pending=1") {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&apr_body) {
                 if let Some(arr) = v.get("approvals").and_then(|x| x.as_array()) {
-                    for item in arr {
-                        if let Ok(apr) = serde_json::from_value::<ApprovalItem>(item.clone()) {
-                            if apr.status == "pending" {
-                                snap.pending_approvals.push(apr);
-                            }
-                        }
-                    }
+                    snap.pending_approvals = parse_pending_approvals_array(arr);
                 }
             }
         }

@@ -122,6 +122,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 async function flushCaptures(onlyHost = null) {
+  if (passiveCaptures.size === 0) return;
   for (const [host, bucket] of passiveCaptures.entries()) {
     if (onlyHost && host !== onlyHost) continue;
     if (!bucket.dirty || bucket.map.size === 0) continue;
@@ -372,9 +373,11 @@ async function runBrowserFetchJob(job) {
 async function startBrowserFetchLoop() {
   if (jobLoopRunning) return;
   jobLoopRunning = true;
+  let backoffMs = 2500;
   while (jobLoopRunning) {
     try {
       const resp = await bridgeFetch("/browser/jobs/next");
+      backoffMs = 2500;
       if (resp && resp.job && resp.job.id) {
         const result = await runBrowserFetchJob(resp.job);
         await bridgeFetch("/browser/jobs/" + encodeURIComponent(resp.job.id) + "/reply", {
@@ -383,7 +386,9 @@ async function startBrowserFetchLoop() {
         }).catch(() => {});
       }
     } catch (_) {
-      await new Promise((r) => setTimeout(r, 2500));
+      const waitMs = backoffMs;
+      backoffMs = Math.min(backoffMs * 2, 30000);
+      await new Promise((r) => setTimeout(r, waitMs));
     }
   }
 }
@@ -395,13 +400,25 @@ function emitDiag(kind, data) {
   }).catch(() => {});
 }
 
+const GLOB_REGEX_CACHE = new Map();
+const GLOB_REGEX_CACHE_MAX = 256;
+
 function globMatch(pattern, text) {
-  const escaped = pattern
-    .toLowerCase()
-    .replace(/[.+^$()|[\]\\]/g, "\\$&")
-    .replace(/\*/g, ".*")
-    .replace(/\?/g, ".");
-  return new RegExp("^" + escaped + "$").test((text || "").toLowerCase());
+  const key = String(pattern || "").toLowerCase();
+  let re = GLOB_REGEX_CACHE.get(key);
+  if (!re) {
+    const escaped = key
+      .replace(/[.+^$()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, ".*")
+      .replace(/\?/g, ".");
+    re = new RegExp("^" + escaped + "$");
+    if (GLOB_REGEX_CACHE.size >= GLOB_REGEX_CACHE_MAX) {
+      const oldest = GLOB_REGEX_CACHE.keys().next().value;
+      if (oldest !== undefined) GLOB_REGEX_CACHE.delete(oldest);
+    }
+    GLOB_REGEX_CACHE.set(key, re);
+  }
+  return re.test((text || "").toLowerCase());
 }
 
 function matchingModsForUrl(url, includeDisabled = false) {
@@ -680,7 +697,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   return true;
 });
 
-chrome.alarms.create("world-mod-sync", { periodInMinutes: 0.05 });
+chrome.alarms.create("world-mod-sync", { periodInMinutes: 1 });
 chrome.alarms.onAlarm.addListener((a) => {
   if (a.name === "world-mod-sync") {
     syncMods(false);

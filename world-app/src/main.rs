@@ -4,6 +4,7 @@ mod design;
 mod displays_ui;
 mod icons;
 mod inspector;
+mod loops;
 mod settings;
 mod settings_view;
 mod user_config;
@@ -12,8 +13,7 @@ mod tray;
 mod updater;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use bridge::{make_script_palette, open_url_detached, world_script_options};
@@ -45,6 +45,26 @@ pub(crate) enum DaemonTransition {
     SwitchingTailscale { old_pid: u32, target_enabled: bool },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct StreamTarget {
+    pub display_id: Option<String>,
+    pub send_to_host: bool,
+    pub send_to_pip: bool,
+}
+
+pub(crate) type SharedStreamTarget = Arc<(Mutex<StreamTarget>, Condvar)>;
+pub(crate) type PollWaker = Arc<(Mutex<u64>, Condvar)>;
+
+pub(crate) fn wake_poll(waker: &Option<PollWaker>) {
+    if let Some(pw) = waker {
+        let (lock, cv) = &**pw;
+        if let Ok(mut seq) = lock.lock() {
+            *seq = seq.wrapping_add(1);
+            cv.notify_all();
+        }
+    }
+}
+
 struct PopoutSlot {
     app_id: String,
     title: String,
@@ -65,6 +85,8 @@ pub(crate) struct HostState {
     display_frame: Option<Pixels>,
     pip_visible: bool,
     pip_overlay: Option<OverlayHandle<displays_ui::DisplayPipState>>,
+    stream_target: Option<SharedStreamTarget>,
+    poll_waker: Option<PollWaker>,
     settings_section: SettingsSection,
     active_app: Option<String>,
     script: Option<Script>,
@@ -84,6 +106,44 @@ pub(crate) struct HostState {
 impl HostState {
     pub(crate) fn set_status_note(&mut self, note: String) {
         self.status_note = Some(note);
+    }
+
+    pub(crate) fn resolved_display_id(&self) -> Option<String> {
+        if let Some(sel) = &self.selected_display {
+            if self.snap.displays.iter().any(|d| &d.id == sel) {
+                return Some(sel.clone());
+            }
+        }
+        self.snap.displays.first().map(|d| d.id.clone())
+    }
+
+    pub(crate) fn sync_stream_target(&self) {
+        let Some(shared) = &self.stream_target else {
+            return;
+        };
+        let send_to_host = self.show_displays && !self.show_settings;
+        let send_to_pip = self.pip_visible;
+        let display_id = if send_to_host || send_to_pip {
+            self.resolved_display_id()
+        } else {
+            None
+        };
+        let next = StreamTarget {
+            display_id,
+            send_to_host,
+            send_to_pip,
+        };
+        let (lock, cv) = &**shared;
+        if let Ok(mut guard) = lock.lock() {
+            if *guard != next {
+                *guard = next;
+                cv.notify_all();
+            }
+        }
+    }
+
+    pub(crate) fn wake_poller(&self) {
+        wake_poll(&self.poll_waker);
     }
 
     fn ask_workspace_context(&self, source: &'static str) -> AskWorkspaceContext {
@@ -152,6 +212,8 @@ impl HostState {
             display_frame: None,
             pip_visible: false,
             pip_overlay: None,
+            stream_target: None,
+            poll_waker: None,
             settings_section: SettingsSection::Themes,
             active_app: None,
             script: None,
@@ -238,7 +300,9 @@ impl HostState {
                 self.script_dir = Some(dir);
                 self.active_app = Some(entry.id);
                 self.show_settings = false;
+                self.show_displays = false;
                 self.status_note = None;
+                self.sync_stream_target();
                 return;
             }
         }
@@ -246,7 +310,9 @@ impl HostState {
         self.script_dir = Some(dir);
         self.active_app = Some(entry.id);
         self.show_settings = false;
+        self.show_displays = false;
         self.status_note = Some("This space runs in the browser.".to_string());
+        self.sync_stream_target();
     }
 
     fn open_app_window(&mut self, app_id: &str, tx: &mut Tx) {
@@ -639,6 +705,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
                 s.script_dir = None;
                 s.status_note = None;
                 s.home_prompt.focused = true;
+                s.sync_stream_target();
             })
             .child(ui_icon(&icons::HOME, if on_home { p.ink } else { p.ink_secondary }))
             .child(
@@ -673,6 +740,8 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             if s.selected_display.is_none() {
                 s.selected_display = s.snap.displays.first().map(|d| d.id.clone());
             }
+            s.sync_stream_target();
+            s.wake_poller();
         })
         .child(ui_icon(&icons::SCREEN, if on_displays { p.ink } else { p.ink_secondary }))
         .child(
@@ -848,6 +917,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .hover(if on_settings { p.press } else { p.hover })
             .on_press(|s: &mut HostState, _tx: &mut Tx| {
                 s.show_settings = true;
+                s.sync_stream_target();
             })
             .child(ui_icon(
                 &icons::SETTINGS,
@@ -1216,6 +1286,7 @@ fn main() {
                 }
                 if user_config::matches_key_event(ev, &s.settings.shortcut_settings) {
                     s.show_settings = !s.show_settings;
+                    s.sync_stream_target();
                     return true;
                 }
                 if user_config::matches_key_event(ev, &s.settings.shortcut_new_window) {
@@ -1372,17 +1443,26 @@ fn main() {
                 }
             });
 
+        let stream_target: SharedStreamTarget =
+            Arc::new((Mutex::new(StreamTarget::default()), Condvar::new()));
+        let poll_waker: PollWaker = Arc::new((Mutex::new(0u64), Condvar::new()));
+
         let pal_for_host = palette_handle.clone();
         let self_for_host = host_handle.clone();
         let sup_for_host = supervisor.clone();
         let rect_for_host = shared_host_rect.clone();
         let pip_for_host = pip_overlay.clone();
+        let stream_for_host = stream_target.clone();
+        let waker_for_host = poll_waker.clone();
         host_handle.update(move |h, _| {
             h.launcher = Some(pal_for_host);
             h.self_handle = Some(self_for_host);
             h.supervisor = sup_for_host;
             h.window_rect = rect_for_host;
             h.pip_overlay = Some(pip_for_host);
+            h.stream_target = Some(stream_for_host);
+            h.poll_waker = Some(waker_for_host);
+            h.sync_stream_target();
         });
 
         if !headless {
@@ -1456,118 +1536,21 @@ fn main() {
                 });
             });
 
-            let poll_host = host_handle.clone();
-            let poll_pal = palette_handle.clone();
-            let poll_overlay = approval_overlay.clone();
-            let poll_pip = pip_overlay.clone();
-            let poll_tray = tray_slot.clone();
-            let poll_insp = global_inspector.clone();
-            let active_display_id: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-            let stream_disp_id = active_display_id.clone();
-            let stream_host = host_handle.clone();
-            let stream_pip = pip_overlay.clone();
-            // Dedicated ~8 FPS display frame streamer (decoupled from the 1s snapshot/tray poll)
-            std::thread::spawn(move || loop {
-                let target_id = stream_disp_id.lock().ok().and_then(|g| g.clone());
-                if let Some(did) = target_id {
-                    let started = std::time::Instant::now();
-                    if let Some((w, h, rgba)) = daemon::fetch_display_frame_rgba(&did) {
-                        let px = Pixels::from_rgba(w, h, rgba);
-                        let px_pip = px.clone();
-                        stream_host.update(move |h, _| {
-                            h.display_frame = Some(px);
-                        });
-                        stream_pip.update(move |pip, _| {
-                            pip.frame = Some(px_pip);
-                        });
-                    }
-                    let elapsed = started.elapsed();
-                    if elapsed < Duration::from_millis(120) {
-                        std::thread::sleep(Duration::from_millis(120) - elapsed);
-                    }
-                } else {
-                    std::thread::sleep(Duration::from_millis(350));
-                }
-            });
-
-            let overlay_shown = Arc::new(AtomicBool::new(false));
-            std::thread::spawn(move || loop {
-                let snap = daemon::fetch_snapshot();
-                let perms = inspector::check_permissions();
-                let has_approvals = !snap.pending_approvals.is_empty();
-                let approvals = snap.pending_approvals.clone();
-                let apps_for_tray = snap.apps.clone();
-                let apps_for_pal = snap.apps.clone();
-                let active_display = snap.displays.first().cloned();
-                if let Ok(mut g) = active_display_id.lock() {
-                    *g = active_display.as_ref().map(|d| d.id.clone());
-                }
-
-                poll_host.update(move |h, _| {
-                    if let Some((kind, since)) = h.daemon_transition {
-                        let elapsed = since.elapsed().as_secs_f32();
-                        let ts_is_on = snap.tailscale_ip.is_some()
-                            || snap.tailscale_url.is_some()
-                            || snap.tailscale_auth_url.is_some()
-                            || snap.tailscale_mode.is_some();
-                        let done = match kind {
-                            DaemonTransition::Starting => snap.online || elapsed > 15.0,
-                            DaemonTransition::Stopping => !snap.online || elapsed > 8.0,
-                            DaemonTransition::SwitchingTailscale {
-                                old_pid,
-                                target_enabled,
-                            } => {
-                                let new_daemon = snap.online
-                                    && (old_pid == 0 || snap.pid != old_pid)
-                                    && (ts_is_on == target_enabled);
-                                new_daemon || elapsed > 15.0
-                            }
-                        };
-                        if done {
-                            h.daemon_transition = None;
-                        }
-                    }
-                    if h.selected_display.is_none() {
-                        h.selected_display = snap.displays.first().map(|d| d.id.clone());
-                    }
-                    if snap.displays.is_empty() {
-                        h.display_frame = None;
-                    }
-                    h.snap = snap;
-                    h.perms = perms;
-                });
-
-                poll_pip.update(move |pip, _| {
-                    let clear = active_display.is_none();
-                    pip.display = active_display;
-                    if clear {
-                        pip.frame = None;
-                    }
-                });
-
-                poll_pal.update(move |p, _| {
-                    p.apps = apps_for_pal;
-                });
-
-                poll_overlay.update(move |o, _| {
-                    o.items = approvals;
-                });
-
-                let was_shown = overlay_shown.swap(has_approvals, Ordering::Relaxed);
-                if has_approvals && !was_shown {
-                    poll_overlay.show();
-                } else if !has_approvals && was_shown {
-                    poll_overlay.hide();
-                }
-
-                if let Ok(guard) = poll_tray.lock() {
-                    if let Some(tray) = guard.as_ref() {
-                        tray.set_menu(build_tray_menu(&apps_for_tray, poll_insp.is_enabled()));
-                    }
-                }
-
-                std::thread::sleep(Duration::from_secs(1));
-            });
+            loops::spawn_frame_streamer(
+                stream_target.clone(),
+                host_handle.clone(),
+                pip_overlay.clone(),
+            );
+            loops::spawn_snapshot_poller(
+                host_handle.clone(),
+                palette_handle.clone(),
+                approval_overlay.clone(),
+                pip_overlay.clone(),
+                tray_slot.clone(),
+                global_inspector.clone(),
+                stream_target.clone(),
+                poll_waker.clone(),
+            );
 
             let tray_host = host_handle.clone();
             let tray_pal = palette_handle.clone();
@@ -1601,7 +1584,11 @@ fn main() {
                         if let Some(sup) = &tray_sup {
                             let sup = sup.clone();
                             let ts = AppSettings::load().tailscale_enabled;
-                            std::thread::spawn(move || sup.restart(ts));
+                            let pw = poll_waker.clone();
+                            std::thread::spawn(move || {
+                                sup.restart(ts);
+                                wake_poll(&Some(pw));
+                            });
                         }
                     }
                     "quit" => tray_host.quit(),

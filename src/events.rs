@@ -53,6 +53,9 @@ pub struct EventBus {
     ring: Mutex<VecDeque<WorldEvent>>,
     seq: AtomicU64,
     always_watch: AtomicU64,
+    /// Permanent daemon-internal subscribers (e.g. `spawn_event_mod_runner`) that live
+    /// for the server's lifetime and must not keep the OS watcher polling when idle.
+    internal_subscribers: AtomicU64,
 }
 
 impl EventBus {
@@ -63,6 +66,7 @@ impl EventBus {
             ring: Mutex::new(VecDeque::with_capacity(RING_CAP)),
             seq: AtomicU64::new(1),
             always_watch: AtomicU64::new(0),
+            internal_subscribers: AtomicU64::new(0),
         })
     }
 
@@ -71,10 +75,18 @@ impl EventBus {
     }
 
     pub fn has_listeners(&self) -> bool {
-        self.tx.receiver_count() > 0 || self.always_watch.load(Ordering::Relaxed) > 0
+        self.tx.receiver_count() > self.internal_subscribers.load(Ordering::Relaxed) as usize
+            || self.always_watch.load(Ordering::Relaxed) > 0
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<WorldEvent> {
+        self.tx.subscribe()
+    }
+
+    /// Subscribe a permanent daemon-internal consumer (lives for server lifetime) without
+    /// counting it as an external listener that wakes the idle OS watcher.
+    pub fn subscribe_internal(&self) -> broadcast::Receiver<WorldEvent> {
+        self.internal_subscribers.fetch_add(1, Ordering::Relaxed);
         self.tx.subscribe()
     }
 
@@ -449,6 +461,29 @@ mod tests {
         assert!(event_matches_filter(&e1, &["window_focused".to_string()]));
         assert!(!event_matches_filter(&e1, &["clipboard_changed".to_string()]));
         assert!(event_matches_filter(&e1, &["*".to_string()]));
+    }
+
+    #[test]
+    fn internal_subscriber_does_not_wake_idle_watcher() {
+        let bus = EventBus::new();
+        assert!(!bus.has_listeners());
+
+        // Internal daemon subscriber (like event-mod runner) must not flip has_listeners().
+        let _internal_rx = bus.subscribe_internal();
+        assert!(!bus.has_listeners());
+
+        // An external subscriber flips has_listeners() to true, and dropping it returns to idle.
+        {
+            let _ext_rx = bus.subscribe();
+            assert!(bus.has_listeners());
+        }
+        assert!(!bus.has_listeners());
+
+        // Enabling at least one event mod flips has_listeners() to true via always_watch.
+        bus.set_always_watch(1);
+        assert!(bus.has_listeners());
+        bus.set_always_watch(0);
+        assert!(!bus.has_listeners());
     }
 
     #[test]

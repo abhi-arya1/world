@@ -71,10 +71,24 @@ struct DisplaysTabView: View {
     }
 }
 
+/// Off-MainActor image decoding so JPEG/PNG decompression never stalls UI rendering.
+private enum DisplayImageDecoder {
+    nonisolated static func decode(_ data: Data) -> UIImage? {
+        UIImage(data: data)
+    }
+
+    static func decodeOffMain(_ data: Data) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) {
+            decode(data)
+        }.value
+    }
+}
+
 /// Live-preview card in the Displays tab — shows the actual screen thumbnail instead of a generic icon.
 struct DisplayPreviewCard: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.worldPalette) private var p
+    @Environment(\.scenePhase) private var scenePhase
     let display: DisplayInfo
 
     @State private var thumbnail: UIImage?
@@ -156,11 +170,12 @@ struct DisplayPreviewCard: View {
             border: human ? p.pending : nil,
             borderWidth: human ? 1.25 : 0.75
         )
-        .task(id: display.id) {
-            while !Task.isCancelled {
+        .task(id: "\(display.id)-\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled && scenePhase == .active {
                 if let client = state.activeClient,
                    let data = try? await client.fetchDisplayFrame(displayID: display.id),
-                   let img = UIImage(data: data) {
+                   let img = await DisplayImageDecoder.decodeOffMain(data) {
                     thumbnail = img
                 }
                 try? await Task.sleep(for: .seconds(3))
@@ -174,6 +189,7 @@ struct DisplayPreviewCard: View {
 struct DisplayDetailView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.worldPalette) private var p
+    @Environment(\.scenePhase) private var scenePhase
     @State var display: DisplayInfo
 
     @State private var frameImage: UIImage?
@@ -264,10 +280,20 @@ struct DisplayDetailView: View {
                 .disabled(isBusy)
             }
         }
-        .task {
-            while !Task.isCancelled {
-                await pollFrame()
-                try? await Task.sleep(for: .milliseconds(display.isHumanTakeover ? 200 : 450))
+        .task(id: "\(display.id)-\(scenePhase == .active)") {
+            guard scenePhase == .active else { return }
+            var consecutiveErrors = 0
+            while !Task.isCancelled && scenePhase == .active {
+                let ok = await pollFrame()
+                let delayMs: Int
+                if ok {
+                    consecutiveErrors = 0
+                    delayMs = display.isHumanTakeover ? 200 : 450
+                } else {
+                    consecutiveErrors = min(consecutiveErrors + 1, 4)
+                    delayMs = min(500 << (consecutiveErrors - 1), 4000)
+                }
+                try? await Task.sleep(for: .milliseconds(delayMs))
             }
         }
     }
@@ -460,16 +486,21 @@ struct DisplayDetailView: View {
         return (Int(rx * Double(display.width)), Int(ry * Double(display.height)))
     }
 
-    private func pollFrame() async {
-        guard let client = state.activeClient else { return }
+    @discardableResult
+    private func pollFrame() async -> Bool {
+        guard let client = state.activeClient else { return false }
         do {
             let data = try await client.fetchDisplayFrame(displayID: display.id)
-            if let img = UIImage(data: data) {
+            if let img = await DisplayImageDecoder.decodeOffMain(data) {
                 frameImage = img
                 errorMessage = nil
+                return true
             }
+            return false
         } catch {
+            if WorldAPIClient.isCancellation(error) || Task.isCancelled { return false }
             errorMessage = error.localizedDescription
+            return false
         }
     }
 

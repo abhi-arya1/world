@@ -117,8 +117,13 @@ struct ServerPickerToolbarMenu: View {
             .fixedSize(horizontal: true, vertical: false)
         }
         .task(id: state.servers.map(\.id)) {
-            for server in state.servers {
-                await state.refreshServerStatus(server)
+            let servers = state.servers
+            await withTaskGroup(of: Void.self) { group in
+                for server in servers {
+                    group.addTask {
+                        await state.refreshServerStatus(server)
+                    }
+                }
             }
         }
     }

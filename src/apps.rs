@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 pub fn world_home_dir() -> PathBuf {
@@ -182,35 +182,49 @@ fn title_case_id(id: &str) -> String {
         .join(" ")
 }
 
-/// List all valid apps in `apps/`, sorted by `order` then `title`.
-/// Returns an empty list if `apps/` does not exist yet (zero built-in apps).
+#[derive(Clone, PartialEq, Eq)]
+struct AppsCacheKey { dir: PathBuf, dir_mtime_ms: u64, entries: Vec<(String, u64)> }
+struct AppsCache { key: AppsCacheKey, apps: Vec<AppManifest> }
+static APPS_CACHE: OnceLock<Mutex<Option<AppsCache>>> = OnceLock::new();
+
+fn invalidate_apps_cache() {
+    if let Ok(mut g) = APPS_CACHE.get_or_init(|| Mutex::new(None)).lock() { *g = None; }
+}
+
+fn file_mtime_ms(p: &Path) -> u64 {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// List all valid apps in `apps/`, sorted by `order` then `title` (mtime-cached per `apps_dir()`).
 pub fn list_apps() -> Result<Vec<AppManifest>> {
     let dir = apps_dir();
-    if !dir.is_dir() {
-        return Ok(Vec::new());
-    }
-    let mut apps = Vec::new();
+    if !dir.is_dir() { return Ok(Vec::new()); }
+    let mut entries = Vec::new();
+    let mut subdirs = Vec::new();
     for entry in std::fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))? {
         let Ok(entry) = entry else { continue };
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if validate_id(name).is_err() {
-            continue;
-        }
-        if let Some(m) = load_manifest_for_dir(&path, name) {
-            apps.push(m);
-        }
+        if !path.is_dir() { continue; }
+        let Some(name) = path.file_name().and_then(|s| s.to_str()).map(str::to_string) else { continue };
+        if validate_id(&name).is_err() { continue; }
+        let mt = file_mtime_ms(&path).max(file_mtime_ms(&path.join("manifest.json")));
+        entries.push((name.clone(), mt));
+        subdirs.push((path, name));
     }
-    apps.sort_by(|a, b| {
-        a.order
-            .cmp(&b.order)
-            .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-    });
+    entries.sort();
+    let key = AppsCacheKey { dir: dir.clone(), dir_mtime_ms: file_mtime_ms(&dir), entries };
+    let cache = APPS_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(g) = cache.lock() {
+        if let Some(c) = g.as_ref().filter(|c| c.key == key) { return Ok(c.apps.clone()); }
+    }
+    let mut apps: Vec<AppManifest> = subdirs
+        .iter()
+        .filter_map(|(p, n)| load_manifest_for_dir(p, n))
+        .collect();
+    apps.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase())));
+    if let Ok(mut g) = cache.lock() { *g = Some(AppsCache { key, apps: apps.clone() }); }
     Ok(apps)
 }
 
@@ -297,6 +311,7 @@ r#"<!doctype html>
     }
 
     ensure_app_git(&dir);
+    invalidate_apps_cache();
     Ok((manifest, dir))
 }
 
@@ -306,6 +321,7 @@ pub fn remove_app(id: &str) -> Result<bool> {
         return Ok(false);
     }
     std::fs::remove_dir_all(&dir).with_context(|| format!("remove {}", dir.display()))?;
+    invalidate_apps_cache();
     Ok(true)
 }
 
@@ -1081,6 +1097,7 @@ pub fn fork_app(source: &str, new_id: &str, title: Option<&str>) -> Result<(AppM
     }
     std::fs::write(dst_dir.join("manifest.json"), serde_json::to_string_pretty(&manifest)?)?;
     ensure_app_git(&dst_dir);
+    invalidate_apps_cache();
     Ok((manifest, dst_dir))
 }
 
@@ -1131,34 +1148,6 @@ fn save_activities(items: &[LiveActivity]) -> Result<()> {
     Ok(())
 }
 
-#[allow(dead_code)] pub fn upsert_activity(
-    id: &str,
-    title: String,
-    subtitle: Option<String>,
-    app: Option<String>,
-    progress: Option<f64>,
-    tone: Option<String>,
-) -> Result<LiveActivity> {
-    let clean = validate_id(id)?;
-    let mut items = list_activities()?;
-    let act = LiveActivity {
-        id: clean.clone(),
-        title,
-        subtitle: subtitle.filter(|s| !s.trim().is_empty()),
-        app: app.filter(|s| !s.trim().is_empty()),
-        progress: progress.map(|p| p.clamp(0.0, 1.0)),
-        tone: tone.filter(|s| !s.trim().is_empty()).unwrap_or_else(default_activity_tone),
-        updated_at_ms: now_ms(),
-    };
-    if let Some(slot) = items.iter_mut().find(|a| a.id == clean) {
-        *slot = act.clone();
-    } else {
-        items.push(act.clone());
-    }
-    save_activities(&items)?;
-    Ok(act)
-}
-
 pub fn remove_activity(id: &str) -> Result<bool> {
     let mut items = list_activities()?;
     let before = items.len();
@@ -1196,29 +1185,40 @@ pub fn approvals_path() -> PathBuf {
     world_home_dir().join("approvals.json")
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct ApprovalsCacheKey { path: PathBuf, mtime_ms: u64, len: u64 }
+struct ApprovalsCache { key: ApprovalsCacheKey, items: Vec<ApprovalRecord> }
+static APPROVALS_CACHE: OnceLock<Mutex<Option<ApprovalsCache>>> = OnceLock::new();
+
 pub fn list_approvals(only_pending: bool) -> Result<Vec<ApprovalRecord>> {
     let path = approvals_path();
-    if !path.is_file() {
-        return Ok(Vec::new());
-    }
-    let raw = std::fs::read_to_string(&path)?;
-    let mut items: Vec<ApprovalRecord> = serde_json::from_str(&raw).unwrap_or_default();
-    if only_pending {
-        items.retain(|a| a.status == "pending");
-    }
+    let Ok(meta) = std::fs::metadata(&path) else { return Ok(Vec::new()); };
+    if !meta.is_file() { return Ok(Vec::new()); }
+    let mtime_ms = meta.modified().ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64).unwrap_or(0);
+    let key = ApprovalsCacheKey { path: path.clone(), mtime_ms, len: meta.len() };
+    let cache = APPROVALS_CACHE.get_or_init(|| Mutex::new(None));
+    let mut items = if let Ok(g) = cache.lock() {
+        g.as_ref().filter(|c| c.key == key).map(|c| c.items.clone())
+    } else { None }.unwrap_or_else(|| {
+        let parsed: Vec<ApprovalRecord> = std::fs::read_to_string(&path)
+            .ok().and_then(|raw| serde_json::from_str(&raw).ok()).unwrap_or_default();
+        if let Ok(mut g) = cache.lock() { *g = Some(ApprovalsCache { key, items: parsed.clone() }); }
+        parsed
+    });
+    if only_pending { items.retain(|a| a.status == "pending"); }
     Ok(items)
 }
 
 fn save_approvals(items: &[ApprovalRecord]) -> Result<()> {
     let path = approvals_path();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    // Keep at most last 100 approvals
+    if let Some(parent) = path.parent() { std::fs::create_dir_all(parent)?; }
     let slice = if items.len() > 100 { &items[items.len() - 100..] } else { items };
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     std::fs::write(&tmp, serde_json::to_string_pretty(slice)?)?;
     std::fs::rename(&tmp, &path)?;
+    if let Ok(mut g) = APPROVALS_CACHE.get_or_init(|| Mutex::new(None)).lock() { *g = None; }
     Ok(())
 }
 

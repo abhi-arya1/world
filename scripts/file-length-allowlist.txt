@@ -1,8 +1,8 @@
-# Ratcheting file-length allowlist for src/**/*.rs (default cap: 800 LOC).
+# Ratcheting file-length allowlist for src/**/*.rs and world-app/src/**/*.rs (default cap: 800 LOC).
 # Format: <relative_path> <max_loc>
 #
 # Rules enforced by scripts/guardrails.sh:
-# - Any src/**/*.rs file > 800 LOC MUST be listed here.
+# - Any src/**/*.rs or world-app/src/**/*.rs file > 800 LOC MUST be listed here.
 # - No allowlisted file may exceed its recorded <max_loc> ceiling.
 # - Ceilings may ONLY ratchet DOWN as files are split into cohesive modules.
 # - When a file drops to <= 800 LOC, remove its entry from this list.
@@ -24,3 +24,7 @@ src/web_ui.rs 915
 src/server/run_engine.rs 912
 src/update.rs 1021
 src/platform/linux_atspi.rs 854
+world-app/src/main.rs 1720
+world-app/src/settings_view.rs 1172
+world-app/src/inspector.rs 982
+world-app/src/overlays.rs 865
