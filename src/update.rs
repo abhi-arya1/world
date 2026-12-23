@@ -529,6 +529,20 @@ pub fn run_update(
                 format!("failed to replace {} atomically", install_path.display())
             });
         }
+        if let Some(extracted_tsnet) = find_binary_in_dir(&extract_dir, "world-tsnet") {
+            let tsnet_dest = parent_dir.join("world-tsnet");
+            let tsnet_staged = parent_dir.join(format!(".world-tsnet.new.{}", std::process::id()));
+            if std::fs::copy(&extracted_tsnet, &tsnet_staged).is_ok() {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&tsnet_staged, std::fs::Permissions::from_mode(0o755));
+                }
+                if std::fs::rename(&tsnet_staged, &tsnet_dest).is_err() {
+                    let _ = std::fs::remove_file(&tsnet_staged);
+                }
+            }
+        }
         installed_cli_path = Some(install_path);
     }
 
@@ -764,14 +778,18 @@ fn update_desktop_app(
 }
 
 fn find_world_binary(dir: &Path) -> Option<PathBuf> {
-    let direct = dir.join("world");
+    find_binary_in_dir(dir, "world")
+}
+
+fn find_binary_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    let direct = dir.join(name);
     if direct.is_file() {
         return Some(direct);
     }
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let p = entry.path();
         if p.is_dir() {
-            let candidate = p.join("world");
+            let candidate = p.join(name);
             if candidate.is_file() {
                 return Some(candidate);
             }

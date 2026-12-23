@@ -243,6 +243,10 @@ extract_and_install_tarball() {
     chmod 755 "$bin_path"
     if "$bin_path" --version >/dev/null 2>&1; then
       install -m 755 "$bin_path" "$BIN_DIR/world"
+      tsnet_path="$(find "$extract_dir" -maxdepth 3 -type f -name world-tsnet | head -n 1 || true)"
+      if [ -n "$tsnet_path" ] && [ -s "$tsnet_path" ]; then
+        install -m 755 "$tsnet_path" "$BIN_DIR/world-tsnet"
+      fi
       return 0
     fi
     echo "Warning: downloaded prebuilt binary cannot execute on this host; will try fallback..." >&2
@@ -304,6 +308,12 @@ install_from_source() {
   tar -xzf "$TMP_DIR/source.tar.gz" --strip-components=1 -C "$TMP_DIR/src"
   (cd "$TMP_DIR/src" && cargo build --release --locked 2>/dev/null || cargo build --release)
   install -m 755 "$TMP_DIR/src/target/release/world" "$BIN_DIR/world"
+  if command -v go >/dev/null 2>&1 && [ -f "$TMP_DIR/src/tsnet-helper/go.mod" ]; then
+    echo "Building world-tsnet helper from source via go..."
+    if (cd "$TMP_DIR/src/tsnet-helper" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$TMP_DIR/src/target/world-tsnet" .); then
+      install -m 755 "$TMP_DIR/src/target/world-tsnet" "$BIN_DIR/world-tsnet"
+    fi
+  fi
   if [ "$OS_SLUG" = "linux" ] && [ "$INSTALL_APP" -eq 1 ] && [ -f "$TMP_DIR/src/world-app/Cargo.toml" ]; then
     echo "Building world-desktop from source via cargo..."
     if (cd "$TMP_DIR/src" && cargo build --manifest-path world-app/Cargo.toml --release --locked 2>/dev/null || cargo build --manifest-path world-app/Cargo.toml --release); then

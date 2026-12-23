@@ -46,8 +46,21 @@ jobs:
       - name: Install musl tools
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
+      - name: Install Go toolchain (for world-tsnet)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: tsnet-helper/go.mod
+          cache-dependency-path: tsnet-helper/go.sum
+
       - name: Build release binary
         run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Build world-tsnet helper
+        shell: bash
+        run: |
+          GOARCH="${{ matrix.arch_slug }}"
+          if [ "$GOARCH" = "x86_64" ]; then GOARCH="amd64"; fi
+          (cd tsnet-helper && CGO_ENABLED=0 GOOS=linux GOARCH="$GOARCH" go build -trimpath -ldflags="-s -w" -o ../target/world-tsnet .)
 
       - name: Package tarball
         shell: bash
@@ -57,8 +70,9 @@ jobs:
           LATEST_NAME="world-linux-${{ matrix.arch_slug }}"
           mkdir -p "dist/${NAME}"
           cp "target/${{ matrix.target }}/release/world" "dist/${NAME}/world"
+          cp "target/world-tsnet" "dist/${NAME}/world-tsnet"
           cp LICENSE README.md "dist/${NAME}/"
-          chmod 755 "dist/${NAME}/world"
+          chmod 755 "dist/${NAME}/world" "dist/${NAME}/world-tsnet"
           tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
           cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
           shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
@@ -87,10 +101,18 @@ jobs:
         with:
           key: release-cli-darwin-universal
 
+      - name: Install Go toolchain (for world-tsnet)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: tsnet-helper/go.mod
+          cache-dependency-path: tsnet-helper/go.sum
+
       - name: Build release binaries (arm64 + x86_64)
         run: |
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
+          (cd tsnet-helper && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../target/aarch64-apple-darwin/release/world-tsnet .)
+          (cd tsnet-helper && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../target/x86_64-apple-darwin/release/world-tsnet .)
 
       - name: Sign & notarize macOS binaries (when Developer ID secrets are configured)
         shell: bash
@@ -131,6 +153,8 @@ jobs:
           chmod +x scripts/sign-macos.sh
           ./scripts/sign-macos.sh "target/aarch64-apple-darwin/release/world" "dev.abhia.world.cli"
           ./scripts/sign-macos.sh "target/x86_64-apple-darwin/release/world" "dev.abhia.world.cli"
+          ./scripts/sign-macos.sh "target/aarch64-apple-darwin/release/world-tsnet" "dev.abhia.world.tsnet"
+          ./scripts/sign-macos.sh "target/x86_64-apple-darwin/release/world-tsnet" "dev.abhia.world.tsnet"
 
       - name: Package tarballs & browser extension
         shell: bash
@@ -143,8 +167,9 @@ jobs:
             LATEST_NAME="world-darwin-${ARCH_SLUG}"
             mkdir -p "dist/${NAME}"
             cp "target/${TARGET}/release/world" "dist/${NAME}/world"
+            cp "target/${TARGET}/release/world-tsnet" "dist/${NAME}/world-tsnet"
             cp LICENSE README.md "dist/${NAME}/"
-            chmod 755 "dist/${NAME}/world"
+            chmod 755 "dist/${NAME}/world" "dist/${NAME}/world-tsnet"
             tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
             cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
             shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
