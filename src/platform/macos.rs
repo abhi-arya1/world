@@ -1687,9 +1687,8 @@ fn ensure_ax_enhanced_ui(pid: u32) {
     let Some(app_el) = CfOwned::new(unsafe { AXUIElementCreateApplication(pid as i32) }) else {
         return;
     };
-    if let Some(attr) = cf_string("AXEnhancedUserInterface") {
-        let _ = unsafe { AXUIElementSetAttributeValue(app_el.as_ptr(), attr.as_ptr(), kCFBooleanTrue) };
-    }
+    let attr = cf_string("AXEnhancedUserInterface");
+    let _ = unsafe { AXUIElementSetAttributeValue(app_el.as_ptr(), attr.as_ptr(), kCFBooleanTrue) };
 }
 
 fn is_interactive_role(role: &str) -> bool {
