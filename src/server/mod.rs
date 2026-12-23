@@ -1512,6 +1512,7 @@ async fn dispatch_v05(
                 StatusCode::OK,
                 &serde_json::json!({
                     "ok": true,
+                    "pid": std::process::id(),
                     "caller": caller,
                     "hostname": state.hostname,
                     "version": env!("CARGO_PKG_VERSION"),

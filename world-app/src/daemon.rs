@@ -66,6 +66,7 @@ pub struct DisplayEntry {
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct DaemonSnapshot {
     pub online: bool,
+    pub pid: u32,
     pub version: String,
     pub hostname: String,
     pub tailscale_dns: Option<String>,
@@ -79,18 +80,24 @@ pub struct DaemonSnapshot {
 }
 
 pub struct DaemonSupervisor {
+    op_lock: Arc<Mutex<()>>,
     child: Arc<Mutex<Option<Child>>>,
 }
 
 impl DaemonSupervisor {
     pub fn start_if_needed(tailscale: bool) -> Self {
         let sup = Self {
+            op_lock: Arc::new(Mutex::new(())),
             child: Arc::new(Mutex::new(None)),
         };
         let snap = fetch_snapshot();
         if !snap.online {
-            sup.spawn_child(tailscale);
-        } else if tailscale && snap.tailscale_mode.is_none() && snap.tailscale_ip.is_none() && snap.tailscale_auth_url.is_none() {
+            sup.start(tailscale);
+        } else if tailscale
+            && snap.tailscale_mode.is_none()
+            && snap.tailscale_ip.is_none()
+            && snap.tailscale_auth_url.is_none()
+        {
             // Existing daemon was started without --tailscale (e.g. from an older login service); restart with Tailscale.
             sup.restart(true);
         }
@@ -98,6 +105,7 @@ impl DaemonSupervisor {
     }
 
     pub fn start(&self, tailscale: bool) {
+        let _guard = self.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         if local_server_alive() {
             return;
         }
@@ -105,18 +113,17 @@ impl DaemonSupervisor {
     }
 
     pub fn restart(&self, tailscale: bool) {
-        self.stop();
-        // Wait up to 2s for the old bridge socket to release before spawning
-        for _ in 0..20 {
-            if !local_server_alive() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        let _guard = self.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.stop_locked();
         self.spawn_child(tailscale);
     }
 
     pub fn stop(&self) {
+        let _guard = self.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.stop_locked();
+    }
+
+    fn stop_locked(&self) {
         // Stop any OS-managed login service first so launchd/systemd doesn't immediately respawn the daemon
         #[cfg(target_os = "macos")]
         {
@@ -150,10 +157,44 @@ impl DaemonSupervisor {
                 let _ = c.wait();
             }
         }
+
+        // Cleanly SIGTERM the PID recorded in ~/.world/server.pid first
+        #[cfg(unix)]
+        {
+            let pid_path = crate::settings::world_home_dir().join("server.pid");
+            if let Ok(raw) = std::fs::read_to_string(&pid_path) {
+                if let Ok(pid) = raw.trim().parse::<i32>() {
+                    if pid > 1 {
+                        unsafe extern "C" {
+                            fn kill(pid: i32, sig: i32) -> i32;
+                        }
+                        unsafe {
+                            let _ = kill(pid, 15);
+                        }
+                    }
+                }
+            }
+        }
+
         // Also stop any detached daemon & bundled world-tsnet helper
         let _ = Command::new("pkill").args(["-f", "world server run"]).status();
         let _ = Command::new("pkill").args(["-f", "world-tsnet"]).status();
-        std::thread::sleep(Duration::from_millis(220));
+
+        // Wait up to 3s for the old daemon and bridge socket to actually go away
+        for _ in 0..30 {
+            if !local_server_alive() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+
+        // Clean up any stale bridge.sock if the server is no longer answering
+        if !local_server_alive() {
+            let sock = bridge_socket_path();
+            if sock.exists() {
+                let _ = std::fs::remove_file(&sock);
+            }
+        }
     }
 
     fn spawn_child(&self, tailscale: bool) {
@@ -165,13 +206,41 @@ impl DaemonSupervisor {
         if tailscale {
             args.push("--tailscale");
         }
-        match Command::new(&bin)
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        let log_path = crate::settings::world_home_dir().join("server.log");
+        if let Some(p) = log_path.parent() {
+            let _ = std::fs::create_dir_all(p);
+        }
+        let (out_io, err_io) = match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)
         {
+            Ok(f) => {
+                let err = f.try_clone().map(Stdio::from).unwrap_or_else(|_| Stdio::null());
+                (Stdio::from(f), err)
+            }
+            Err(_) => (Stdio::null(), Stdio::null()),
+        };
+
+        let mut cmd = Command::new(&bin);
+        cmd.args(&args)
+            .stdin(Stdio::null())
+            .stdout(out_io)
+            .stderr(err_io);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            unsafe extern "C" {
+                fn setsid() -> i32;
+            }
+            unsafe {
+                cmd.pre_exec(|| {
+                    let _ = setsid();
+                    Ok(())
+                });
+            }
+        }
+        match cmd.spawn() {
             Ok(child) => {
                 if let Ok(mut guard) = self.child.lock() {
                     *guard = Some(child);
@@ -184,7 +253,8 @@ impl DaemonSupervisor {
 
 impl Drop for DaemonSupervisor {
     fn drop(&mut self) {
-        self.stop();
+        // Leave the background world server running when World.app quits (it stays reachable
+        // over local socket / Tailscale until explicitly stopped via Settings -> Stop or world server stop).
     }
 }
 
@@ -220,6 +290,7 @@ pub fn fetch_snapshot() -> DaemonSnapshot {
     if let Some(me_body) = http_get("/me") {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&me_body) {
             snap.online = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+            snap.pid = v.get("pid").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
             snap.version = v
                 .get("version")
                 .and_then(|x| x.as_str())

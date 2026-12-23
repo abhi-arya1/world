@@ -42,7 +42,7 @@ use rune_psychoscript::{Data, Script, Sources};
 pub(crate) enum DaemonTransition {
     Starting,
     Stopping,
-    SwitchingTailscale,
+    SwitchingTailscale { old_pid: u32, target_enabled: bool },
 }
 
 struct PopoutSlot {
@@ -1450,11 +1450,21 @@ fn main() {
                 poll_host.update(move |h, _| {
                     if let Some((kind, since)) = h.daemon_transition {
                         let elapsed = since.elapsed().as_secs_f32();
+                        let ts_is_on = snap.tailscale_ip.is_some()
+                            || snap.tailscale_url.is_some()
+                            || snap.tailscale_auth_url.is_some()
+                            || snap.tailscale_mode.is_some();
                         let done = match kind {
-                            DaemonTransition::Starting => snap.online || elapsed > 12.0,
-                            DaemonTransition::Stopping => !snap.online || elapsed > 6.0,
-                            DaemonTransition::SwitchingTailscale => {
-                                (snap.online && elapsed > 0.8) || elapsed > 12.0
+                            DaemonTransition::Starting => snap.online || elapsed > 15.0,
+                            DaemonTransition::Stopping => !snap.online || elapsed > 8.0,
+                            DaemonTransition::SwitchingTailscale {
+                                old_pid,
+                                target_enabled,
+                            } => {
+                                let new_daemon = snap.online
+                                    && (old_pid == 0 || snap.pid != old_pid)
+                                    && (ts_is_on == target_enabled);
+                                new_daemon || elapsed > 15.0
                             }
                         };
                         if done {

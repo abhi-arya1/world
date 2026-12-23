@@ -303,11 +303,16 @@ fn server_pane(s: &HostState, p: Palette) -> El {
     let ts_connected = s.snap.tailscale_ip.is_some() || s.snap.tailscale_url.is_some();
     let ts_needs_auth = s.snap.tailscale_auth_url.is_some() && !ts_connected;
     let ts_enabled = s.settings.tailscale_enabled;
+    let is_switching_ts = matches!(
+        transition,
+        Some(crate::DaemonTransition::SwitchingTailscale { .. })
+    );
     let ts_connecting = ts_enabled
         && !ts_connected
         && !ts_needs_auth
         && (s.snap.tailscale_mode.is_some()
-            || matches!(transition, Some(crate::DaemonTransition::SwitchingTailscale | crate::DaemonTransition::Starting)));
+            || is_switching_ts
+            || matches!(transition, Some(crate::DaemonTransition::Starting)));
     let auth_url = s.snap.tailscale_auth_url.clone();
     let has_node_info = s.snap.tailscale_url.is_some()
         || s.snap.tailscale_dns.is_some()
@@ -365,7 +370,7 @@ fn server_pane(s: &HostState, p: Palette) -> El {
     ts_actions = ts_actions.child(quiet_button(
         p,
         "ts-toggle-btn",
-        if matches!(transition, Some(crate::DaemonTransition::SwitchingTailscale)) {
+        if is_switching_ts {
             "Applying…"
         } else if ts_enabled {
             "Turn Off"
@@ -376,11 +381,15 @@ fn server_pane(s: &HostState, p: Palette) -> El {
             if s.daemon_transition.is_some() {
                 return;
             }
+            let old_pid = s.snap.pid;
             s.settings.tailscale_enabled = !s.settings.tailscale_enabled;
             s.settings.save();
             let ts = s.settings.tailscale_enabled;
             s.daemon_transition = Some((
-                crate::DaemonTransition::SwitchingTailscale,
+                crate::DaemonTransition::SwitchingTailscale {
+                    old_pid,
+                    target_enabled: ts,
+                },
                 std::time::Instant::now(),
             ));
             if let Some(sup) = s.supervisor.clone() {

@@ -166,6 +166,9 @@ if [ -n "$DMG_OUT" ]; then
     if [ "${WORLD_NOTARIZE:-0}" = "1" ]; then
       if [ -n "${APPLE_NOTARY_PROFILE:-}" ]; then
         xcrun notarytool submit "$DMG_OUT" --keychain-profile "$APPLE_NOTARY_PROFILE" --wait
+      elif [ -n "${ASC_KEY_PATH:-}" ] && [ -n "${ASC_KEY_ID:-}" ] && [ -n "${ASC_ISSUER_ID:-}" ]; then
+        xcrun notarytool submit "$DMG_OUT" \
+          --key "$ASC_KEY_PATH" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait
       elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
         xcrun notarytool submit "$DMG_OUT" \
           --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --wait
