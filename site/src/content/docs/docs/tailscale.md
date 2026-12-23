@@ -3,7 +3,7 @@ title: "Tailscale & Remote Macs"
 description: "Control your Mac from a Linux dev box or cloud agent over your private Tailnet."
 ---
 
-World has Tailscale built in so you never have to open ports, set up SSH tunnels, or send traffic through a third-party cloud.
+World has [Tailscale](https://tailscale.com) built in (via `tsnet`) so you never have to open ports, set up SSH tunnels, or send traffic through a third-party cloud.
 
 ## Turn it on
 

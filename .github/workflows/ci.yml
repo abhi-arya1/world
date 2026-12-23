@@ -17,7 +17,7 @@ jobs:
       - name: Shell syntax & install.sh sync check
         run: |
           sh -n install.sh
-          diff -u install.sh docs/install.sh
+          diff -u install.sh site/public/install.sh
       - name: Node web_probe tests
         run: node --test scripts/web-probe.test.mjs
       - name: Rust unit tests

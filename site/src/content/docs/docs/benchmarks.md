@@ -3,7 +3,7 @@ title: Benchmarks
 description: World vs computer-use-linux and cua-driver across 10 public CUA Driver Bench desktop tasks.
 ---
 
-We ran World against `computer-use-linux` and `cua-driver` on 10 public [CUA Driver Bench](https://github.com/trycua/cua/tree/main/libs/cua-driver-bench) desktop tasks on Linux X11, using the same model (`claude-haiku-5.5`, low thinking) and identical prompts.
+We ran World against [`computer-use-linux`](https://github.com/agent-sh/computer-use-linux) and [`cua-driver`](https://github.com/trycua/cua) on 10 public [CUA Driver Bench](https://github.com/trycua/cua/tree/main/libs/cua-driver-bench) desktop tasks on Linux X11, using the same model (`claude-haiku-5.5`, low thinking) and identical prompts.
 
 ## Summary
 
@@ -17,7 +17,7 @@ We ran World against `computer-use-linux` and `cua-driver` on 10 public [CUA Dri
 - **1.5x faster** than `cua-driver` and **19% faster** than `computer-use-linux`, with about half as many tool calls (107 vs 208).
 - **Zero tool errors** across all 10 tasks (vs 9 and 58).
 
-On the two web-form tasks (`WEB-01` and `WEB-02`), World matched `agent-browser` (2/2 passed; $0.0049 vs $0.0051).
+On the two web-form tasks (`WEB-01` and `WEB-02`), World matched [`agent-browser`](https://github.com/vercel-labs/agent-browser) (2/2 passed; $0.0049 vs $0.0051).
 
 ## Per-task breakdown
 

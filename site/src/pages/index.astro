@@ -461,6 +461,19 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
         right: 10px;
       }
 
+      .inline-link {
+        color: inherit;
+        text-decoration: underline;
+        text-decoration-color: var(--line-strong);
+        text-underline-offset: 3px;
+        transition: color 120ms ease, text-decoration-color 120ms ease;
+      }
+
+      .inline-link:hover {
+        color: var(--ink);
+        text-decoration-color: var(--ink);
+      }
+
       /* Benchmark preview */
       .bench-lead {
         font-size: 14px;
@@ -637,7 +650,14 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
           </div>
           <a class="btn-primary" href={`${base}/docs/getting-started/`}>Read the docs</a>
         </div>
-        <p class="meta-line">macOS &amp; Linux · Works with Claude Code, Codex, Pi, and any CLI agent · MIT License</p>
+        <p class="meta-line">
+          macOS &amp; Linux · Works with
+          <a class="inline-link" href="https://claude.com/product/claude-code" target="_blank" rel="noreferrer">Claude Code</a>,
+          <a class="inline-link" href="https://github.com/openai/codex" target="_blank" rel="noreferrer">Codex</a>,
+          <a class="inline-link" href="https://pi.dev" target="_blank" rel="noreferrer">Pi</a>,
+          and any CLI/<a class="inline-link" href="https://modelcontextprotocol.io" target="_blank" rel="noreferrer">MCP</a> agent · Built with
+          <a class="inline-link" href="https://github.com/anomalyco/rune" target="_blank" rel="noreferrer">Rune</a>
+        </p>
 
         <div class="shot-wrap">
           <div class="shot-tabs" role="tablist" aria-label="World.app views">
@@ -685,7 +705,7 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
           </div>
           <div class="item">
             <h3>Private over Tailscale</h3>
-            <p>Run your agent on a Linux dev box or cloud VM and let it reach your Mac directly over your own Tailnet. Nothing goes through a third-party cloud.</p>
+            <p>Run your agent on a Linux dev box or cloud VM and let it reach your Mac directly over your own <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a> network. Nothing goes through a third-party cloud.</p>
           </div>
         </div>
       </section>
@@ -711,7 +731,7 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
           <a class="sec-link" href={`${base}/docs/benchmarks/`}>Full breakdown <ArrowRight size={14} stroke-width={1.75} aria-hidden="true" /></a>
         </div>
         <p class="bench-lead">
-          10 public CUA Driver Bench desktop tasks on Linux X11 with the same model and prompts. World passes 10/10 at 6.6× lower cost than computer-use-linux.
+          10 public <a class="inline-link" href="https://github.com/trycua/cua/tree/main/libs/cua-driver-bench" target="_blank" rel="noreferrer">CUA Driver Bench</a> desktop tasks on Linux X11 with the same model and prompts. World passes 10/10 at 6.6× lower cost than <a class="inline-link" href="https://github.com/agent-sh/computer-use-linux" target="_blank" rel="noreferrer">computer-use-linux</a>.
         </p>
         <div class="bench-card">
           <div class="bench-row">
@@ -720,12 +740,12 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
             <span class="bench-val"><strong>$0.060</strong> · 10/10</span>
           </div>
           <div class="bench-row">
-            <span>cua-driver</span>
+            <a class="inline-link" href="https://github.com/trycua/cua" target="_blank" rel="noreferrer">cua-driver</a>
             <div class="bench-bar-track"><div class="bench-bar" style="width: 61.9%;"></div></div>
             <span class="bench-val">$0.243 · 8/10</span>
           </div>
           <div class="bench-row">
-            <span>computer-use-linux</span>
+            <a class="inline-link" href="https://github.com/agent-sh/computer-use-linux" target="_blank" rel="noreferrer">computer-use-linux</a>
             <div class="bench-bar-track"><div class="bench-bar" style="width: 100%;"></div></div>
             <span class="bench-val">$0.392 · 10/10</span>
           </div>

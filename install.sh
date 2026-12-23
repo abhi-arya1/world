@@ -2,11 +2,11 @@
 # Standalone installer for world (macOS & Linux).
 #
 # Usage:
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | WORLD_VERSION=v0.3.0 sh
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --version v0.3.0
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --bin-dir /usr/local/bin
-#   curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh -s -- --source
+#   curl -fsSL https://world.abhia.dev/install.sh | sh
+#   curl -fsSL https://world.abhia.dev/install.sh | WORLD_VERSION=v0.3.0 sh
+#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --version v0.3.0
+#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --bin-dir /usr/local/bin
+#   curl -fsSL https://world.abhia.dev/install.sh | sh -s -- --source
 
 set -eu
 unset CDPATH

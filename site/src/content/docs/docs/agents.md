@@ -7,7 +7,7 @@ World works with any AI agent that can run terminal commands or talk to a local 
 
 ## Using the CLI directly
 
-Most coding agents (Claude Code, Codex, Pi) can call `world` directly in bash with `--json` for structured output:
+Most coding agents ([Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), [Pi](https://pi.dev), [Cursor](https://cursor.com)) can call `world` directly in bash with `--json` for structured output, or connect via [MCP](https://modelcontextprotocol.io) (`world mcp`):
 
 ```bash
 world status --json
@@ -27,7 +27,7 @@ Instead of guessing from raw screenshots alone, World gives agents:
 
 ## Remote machines
 
-Pass `-S <host>` (or set `WORLD_SERVER`) to let an agent running on a Linux server or cloud VM control your Mac over Tailscale:
+Pass `-S <host>` (or set `WORLD_SERVER`) to let an agent running on a Linux server or cloud VM control your Mac over [Tailscale](https://tailscale.com):
 
 ```bash
 world -S my-mac status

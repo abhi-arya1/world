@@ -182,11 +182,11 @@ def test_install_sh_zero_api_and_path_pick(repo_root: Path) -> None:
     content = install_sh.read_text()
     non_comment = "\n".join(l for l in content.splitlines() if not l.lstrip().startswith("#"))
     assert "api.github.com" not in non_comment, "install.sh must not hit api.github.com"
-    # Verify install.sh and docs/install.sh are byte-identical and valid POSIX sh (without executing installer!)
-    docs_sh = repo_root / "docs" / "install.sh"
-    assert content == docs_sh.read_text(), "install.sh and docs/install.sh are out of sync"
+    # Verify install.sh and site/public/install.sh are byte-identical and valid POSIX sh (without executing installer!)
+    site_sh = repo_root / "site" / "public" / "install.sh"
+    assert content == site_sh.read_text(), "install.sh and site/public/install.sh are out of sync"
     subprocess.run(["sh", "-n", str(install_sh)], check=True)
-    print("  [PASS] zero-API install.sh + docs/install.sh sync + POSIX sh -n")
+    print("  [PASS] zero-API install.sh + site/public/install.sh sync + POSIX sh -n")
 
 
 def test_mcp_stdio(bin_path: str, sock: str) -> None:

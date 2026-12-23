@@ -6,7 +6,7 @@ license = "MIT"
 authors = ["Abhi Arya"]
 description = "Native pure-Rust computer-use CLI and daemon for macOS and Linux"
 repository = "https://github.com/abhi-arya1/world"
-homepage = "https://abhi-arya1.github.io/world"
+homepage = "https://world.abhia.dev"
 
 [[bin]]
 name = "world"

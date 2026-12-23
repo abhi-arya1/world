@@ -2,81 +2,58 @@
 
 **Give your AI agents a real computer — and stay in control.**
 
-World is a fast, local desktop app and CLI for macOS and Linux. It lets AI agents see the screen, click, type, run commands, and work inside their own private virtual displays while you keep using yours — locally or across your own machines over Tailscale.
+World is a fast, local desktop app and CLI for macOS and Linux. It lets AI agents see the screen, click, type, run commands, and work inside their own private virtual displays while you keep using yours — locally or across your own machines over [Tailscale](https://tailscale.com).
 
-[**Website**](https://abhi-arya1.github.io/world) · [**Docs**](docs/README.md) · [**Quick Start**](docs/getting-started.md) · [**Releases**](https://github.com/abhi-arya1/world/releases)
-
----
-
-## Why World
-
-### Isolated Displays & Live Takeover
-Give an agent its own virtual screen so it never steals your mouse or interrupts your work. Watch what it's doing live inside **World.app**, pop it out into a floating picture-in-picture window, click **Take Over** whenever you need to sign in or step in, and click **Hand Back** when you're done.
-
-### Fast Computer Control in One Tool
-Instead of juggling separate scripts for screenshots, clicks, files, and shell commands, World puts everything behind one fast interface. Agents can inspect real UI buttons, run multi-step actions in a single round trip, and read or write files without escaping headaches.
-
-### World.app & Custom Workspaces
-World comes with a fast native desktop app where your agents can build custom tools and workspaces (**Spaces**). Press **`⌘K`** to jump anywhere or ask an agent to do something, or hold **`⌥⇧`** and click any button on your screen to point an agent right at it.
-
-### Private by Default, Yours to Customize
-Everything stays on your own machines — no cloud relay, no third-party servers, and no API keys to rotate. Connect your Mac and Linux machines over Tailscale so only your own account can reach them. Customize themes, shortcuts, and custom commands in a single file: `~/.world/config.js`.
-
----
+[**Website**](https://world.abhia.dev) · [**Docs**](https://world.abhia.dev/docs/) · [**Benchmarks**](https://world.abhia.dev/docs/benchmarks/) · [**Releases**](https://github.com/abhi-arya1/world/releases)
 
 ## Install
 
 ```bash
-curl -fsSL https://abhi-arya1.github.io/world/install.sh | sh
+curl -fsSL https://world.abhia.dev/install.sh | sh
 ```
 
 Works on **macOS** (Apple Silicon & Intel) and **Linux** (x86_64 & arm64).
 
----
+## What World does
+
+- **Isolated Displays & Live Takeover** — Give an agent its own virtual screen so it never steals your mouse or interrupts your work. Watch it live in **World.app** (built with [Rune](https://github.com/anomalyco/rune)), float a picture-in-picture window, click **Take Over** whenever you need to sign in or handle 2FA, and click **Hand Back** when you're done.
+- **Fast computer control** — Reads native macOS and Linux accessibility trees and batches multi-step clicks and keystrokes into single calls instead of looping on raw screenshots.
+- **Private over Tailscale** — Connect your Mac and Linux machines directly over your own [Tailscale](https://tailscale.com) network. No cloud relay, no third-party servers.
+- **Works with any agent** — Plain CLI (`--json`) and [MCP](https://modelcontextprotocol.io) (`world mcp`) out of the box for [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), [Pi](https://pi.dev), [Cursor](https://cursor.com), and any CLI agent.
 
 ## Quick Start
 
-### 1. Start World on the machine you want to control
-
 ```bash
-world server start --tailscale
-```
+# 1. Start the local daemon (add --tailscale to reach it from other machines)
+world server start
 
-On macOS, World will prompt you to grant **Screen Recording** and **Accessibility** permissions. On Linux, it works out of the box.
-
-### 2. Give an agent its own display
-
-```bash
+# 2. Give an agent its own display
 world displays create --name "Browser" --width 1280 --height 800
 world displays open <display-id> https://example.com
 world displays see <display-id> -o preview.jpg
-```
 
-Open **World.app → Displays** to watch it live, float it as a picture-in-picture window, or take over directly.
-
-### 3. Connect your AI agent
-
-```bash
+# 3. Connect an MCP agent
 world mcp
 ```
 
-Works out of the box with **Devin**, **Claude Code**, **Codex**, **Cursor**, **Windsurf**, and **Pi**. See the [Agent Integrations guide](docs/agents.md) for copy-paste configs.
+## Benchmarks
 
----
+On 10 public [CUA Driver Bench](https://github.com/trycua/cua/tree/main/libs/cua-driver-bench) desktop tasks (Linux X11, same model and prompts), World passed **10/10** at **$0.060** total cost — **6.6× cheaper** than [`computer-use-linux`](https://github.com/agent-sh/computer-use-linux) ($0.392, 10/10) and **4.1× cheaper** than [`cua-driver`](https://github.com/trycua/cua) ($0.243, 8/10), with zero tool errors.
+
+See the [full benchmark breakdown](https://world.abhia.dev/docs/benchmarks/).
 
 ## Documentation
 
-| Guide | What it covers |
-| --- | --- |
-| [**Getting Started**](docs/getting-started.md) | Installation, macOS/Linux permissions, and running your first commands |
-| [**Isolated Displays**](docs/displays.md) | Creating virtual screens, live picture-in-picture, and Take Over / Hand Back |
-| [**World.app**](docs/world-app.md) | Spaces, `⌘K` Command Palette, `⌥⇧+Click` Inspector, and Settings |
-| [**Agent Integrations**](docs/agents.md) | Connecting Devin, Claude Code, Codex, Cursor, Pi, and MCP |
-| [**Multi-Machine & Tailscale**](docs/tailscale.md) | Controlling your Mac or Linux machines securely over Tailscale |
-| [**Customization & `~/.world/`**](docs/customization.md) | Themes, shortcuts, `~/.world/config.js`, and browser extensions |
-| [**CLI Reference**](docs/cli-reference.md) | Complete command list, batched actions, and browser automation |
+Full docs live at **[world.abhia.dev/docs](https://world.abhia.dev/docs/)** (source in `site/src/content/docs/docs/`):
 
----
+- [Getting Started](https://world.abhia.dev/docs/getting-started/)
+- [Isolated Displays](https://world.abhia.dev/docs/displays/)
+- [World.app](https://world.abhia.dev/docs/world-app/)
+- [Connect Your AI](https://world.abhia.dev/docs/agents/)
+- [Tailscale & Remote Macs](https://world.abhia.dev/docs/tailscale/)
+- [Customize `~/.world`](https://world.abhia.dev/docs/customization/)
+- [Benchmarks](https://world.abhia.dev/docs/benchmarks/)
+- [CLI Reference](https://world.abhia.dev/docs/cli-reference/)
 
 ## Building from Source
 
@@ -89,4 +66,4 @@ install -m 755 target/release/world ~/.local/bin/world
 
 ## License
 
-MIT
+[MIT](LICENSE)
