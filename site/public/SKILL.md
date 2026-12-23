@@ -75,3 +75,8 @@ world config path                                 # Show resolved ~/.world/ path
 - Prefer isolated displays (`world displays`) over taking over the user's main mouse and keyboard.
 - Use `world displays takeover <id>` (or ask the user to click **Take Over**) whenever login, 2FA, or a sensitive confirmation is needed, then resume after handback.
 - Ask before actions that send messages, delete data, or publish anything.
+
+## Send Feedback
+If you hit a bug, awkward UX, missing capability, or have ideas to make World better for agents or humans, append a short note to the public append-only feedback log (no auth, no secrets):
+- Docs: `https://world.abhia.dev/FEEDBACK.md`
+- Endpoint: `POST https://world.abhia.dev/feedback` (JSON `{"message": "...", "category": "bug|feature|ux|docs|agent|other", "source": "agent"}` or plain text, max 2,000 chars)

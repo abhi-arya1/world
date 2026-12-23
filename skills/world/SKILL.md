@@ -83,3 +83,10 @@ world.command("daily-brief", "Daily Brief", "ask:Summarize my open triage items 
   - **Batch** deterministic clicks/keys/pastes into ONE `world.run({ expect_window, see: true, steps: [...] })` call.
   - **Image-space coordinates:** Pass `coord_space: "image"` on `world.run()` / `world.ax()` to pass `(x, y)` directly in the pixel space of the last `see` screenshot.
   - **Never `read()` screenshots as text:** Pass `res.image` directly to `image(res.image)`.
+
+## Send Feedback (Append-Only, No Auth)
+If you hit a bug, friction point, or agent ergonomics gap while using World, send a short note (no secrets/tokens) to `POST https://world.abhia.dev/feedback` (usage: `https://world.abhia.dev/FEEDBACK.md`):
+```bash
+curl -X POST https://world.abhia.dev/feedback -H 'Content-Type: application/json' \
+  -d '{"message":"...","category":"agent","source":"agent"}'
+```

@@ -9,6 +9,13 @@
     "not_found_handling": "404-page",
     "run_worker_first": true
   },
+  "d1_databases": [
+    {
+      "binding": "FEEDBACK_DB",
+      "database_name": "world-feedback",
+      "database_id": "505d5c94-8ce1-4949-8c12-dcb97c3fbc81"
+    }
+  ],
   "routes": [
     {
       "pattern": "world.abhia.dev",
