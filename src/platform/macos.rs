@@ -2393,6 +2393,8 @@ impl Drop for MainScreenGuard {
             }
         }
         if let Some(pid) = self.prev_front_pid {
+            // Give WindowServer a beat to process the click activation, then hand focus back.
+            thread::sleep(Duration::from_millis(30));
             if frontmost_app_pid() != Some(pid) {
                 let _ = activate_pid(pid);
             }
