@@ -53,7 +53,7 @@ BIN="${WORLD_APP_BIN:-}"
 if [ -z "$BIN" ]; then
   if [ "$NO_BUILD" = "0" ]; then
     echo "Building World (Rune) release binary..."
-    (cd "$APP_DIR" && if [ -n "${CARGO_TARGET:-}" ]; then cargo build --release --locked --target "$CARGO_TARGET"; else cargo build --release --locked; fi)
+    (cd "$APP_DIR" && if [ -n "${CARGO_TARGET:-}" ]; then rustup target add "$CARGO_TARGET" >/dev/null 2>&1 || true; cargo build --release --locked --target "$CARGO_TARGET"; else cargo build --release --locked; fi)
     if [ -n "${CARGO_TARGET:-}" ]; then
       BIN="$APP_DIR/target/$CARGO_TARGET/release/World"
     else
