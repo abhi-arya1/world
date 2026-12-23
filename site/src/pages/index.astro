@@ -21,7 +21,7 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>World — Give your AI agent its own screen</title>
+    <title>World — Give your agent your computer</title>
     <meta
       name="description"
       content="Let AI agents use apps and browsers on your Mac or Linux machine without taking over your mouse. Watch live, take over in one click. Open source (MIT)."
@@ -32,7 +32,7 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Permanent+Marker&display=swap"
       rel="stylesheet"
     />
     <script is:inline>
@@ -193,15 +193,56 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
 
       /* Hero */
       .hero {
-        padding: 68px 0 24px;
+        padding: 78px 0 24px;
       }
 
       h1 {
         font-size: clamp(30px, 5.2vw, 44px);
-        line-height: 1.12;
+        line-height: 1.28;
         letter-spacing: -0.03em;
         font-weight: 600;
-        max-width: 18ch;
+        max-width: 28ch;
+      }
+
+      .graffiti-swap {
+        position: relative;
+        display: inline-block;
+        padding: 0 0.06em;
+      }
+
+      .graffiti-swap .struck {
+        position: relative;
+        display: inline-block;
+        color: var(--faint);
+      }
+
+      .graffiti-swap .strike-svg {
+        position: absolute;
+        left: -0.14em;
+        right: -0.14em;
+        top: 50%;
+        width: calc(100% + 0.28em);
+        height: 0.72em;
+        transform: translateY(-48%);
+        color: var(--accent);
+        pointer-events: none;
+        overflow: visible;
+      }
+
+      .graffiti-swap .graffiti-tag {
+        position: absolute;
+        left: 50%;
+        bottom: 0.78em;
+        transform: translateX(-46%) rotate(-9deg);
+        font-family: 'Permanent Marker', cursive;
+        font-size: 0.68em;
+        font-weight: 400;
+        line-height: 1;
+        letter-spacing: 0.01em;
+        color: var(--accent);
+        white-space: nowrap;
+        pointer-events: none;
+        user-select: none;
       }
 
       .lead {
@@ -634,7 +675,13 @@ const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
 
     <main class="wrap">
       <div class="hero">
-        <h1>Give your AI agent its own screen.</h1>
+        <h1>
+          Give your agent
+          <span class="graffiti-swap">
+            <span class="struck" aria-hidden="true">a<svg class="strike-svg" viewBox="0 0 36 28" fill="none" aria-hidden="true"><path d="M2 23 C11 16, 22 10, 34 4" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" /></svg></span><span class="graffiti-tag">your</span>
+          </span>
+          computer.
+        </h1>
         <p class="lead">
           World lets AI agents use apps and browsers on your Mac or Linux machine without touching your mouse or keyboard. Watch live, click Take Over when you need to sign in, and hand control right back.
         </p>
