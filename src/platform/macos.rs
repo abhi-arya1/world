@@ -2916,7 +2916,7 @@ pub(crate) fn open_real_chrome_window_on_rect(
     h: u32,
 ) -> Result<(String, Option<u32>, bool)> {
     let prev_front = frontmost_app_pid();
-    let esc_url = url.replace('\\', "\\\\").replace('"', "\\"");
+    let esc_url = url.replace('\\', r"\\").replace('"', r#"\""#);
     let x2 = x + w as i32;
     let y2 = y + h as i32;
     // Create a brand-new window in the user's real Chrome without calling `activate`,
