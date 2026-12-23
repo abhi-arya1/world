@@ -35,7 +35,7 @@ Every event is a tiny JSON payload (under 1 KB) sent fire-and-forget in the back
 
 The server strictly rejects any event name outside this list:
 
-- `install` — `install.sh` completed
+- `install` — [`install.sh`](https://github.com/abhi-arya1/world/blob/main/install.sh) completed
 - `daemon_start` — `world server run` started (with `tailscale: true/false`, `mcp_http: true/false`)
 - `app_open` — World desktop app launched
 - `display_create` — an isolated display was created
@@ -57,7 +57,7 @@ The server strictly rejects any event name outside this list:
 - **No usernames, emails, hostnames, or Tailscale tailnet names**.
 - **No crash dumps or environment variables**.
 
-The telemetry endpoint is **append-only** and has no public read routes. You can inspect the exact client implementation in `src/telemetry.rs` and the exact server code in `site/worker.ts`.
+The telemetry endpoint is **append-only** and has no public read routes. You can inspect the exact client implementation in [`src/telemetry.rs`](https://github.com/abhi-arya1/world/blob/main/src/telemetry.rs) and the exact server code in [`site/worker.ts`](https://github.com/abhi-arya1/world/blob/main/site/worker.ts).
 
 ## How to opt out
 

@@ -19,7 +19,7 @@ World works with any AI agent that can run terminal commands, call MCP tools, or
   </TabItem>
 
   <TabItem label="MCP (world mcp)">
-    Connect any [MCP](https://modelcontextprotocol.io) client to `world mcp` over stdio. World exposes a compact 5-tool surface (`world_see`, `world_run`, `world_ax`, `world_windows`, `world_clipboard`), each accepting an optional `display` parameter:
+    Connect any [MCP](https://modelcontextprotocol.io) client to `world mcp` over stdio (source: [`src/mcp.rs`](https://github.com/abhi-arya1/world/blob/main/src/mcp.rs)). World exposes a compact 5-tool surface (`world_see`, `world_run`, `world_ax`, `world_windows`, `world_clipboard`), each accepting an optional `display` parameter:
 
     ```json
     {
@@ -50,3 +50,5 @@ Pass `-S <host>` (or set `WORLD_SERVER`) to let an agent running on another mach
 world -S workbox status
 world -S workbox displays create --name "Safari"
 ```
+
+You can also enable **HTTP MCP (`/mcp`)** in **World app → Settings → Tailscale** to connect remote MCP clients directly to `https://world-<device>.tailXXXX.ts.net/mcp` using your Tailscale identity (implementation: [`src/server/mod.rs`](https://github.com/abhi-arya1/world/blob/main/src/server/mod.rs)).

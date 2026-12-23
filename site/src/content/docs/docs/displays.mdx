@@ -10,6 +10,8 @@ When an AI agent shares your real desktop, it steals your mouse, fights your win
 - **macOS:** creates a real hardware-backed virtual monitor via CoreGraphics (`CGVirtualDisplay`).
 - **Linux:** spins up a clean offscreen `Xvfb` display per agent.
 
+Source: [`src/displays.rs`](https://github.com/abhi-arya1/world/blob/main/src/displays.rs) (virtual display backends & `DisplayDriver`) and [`world-app/src/displays_ui.rs`](https://github.com/abhi-arya1/world/blob/main/world-app/src/displays_ui.rs) (live viewer & PiP overlay).
+
 ## Watch, take over, hand back
 
 In **World app → Displays**, every active display renders a live feed:
