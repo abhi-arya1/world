@@ -10,6 +10,8 @@ use crate::design::{
     Palette, primary_button, quiet_button, rad, shortcut_badge, ty, ui_icon,
 };
 use crate::icons;
+#[cfg(target_os = "macos")]
+use crate::inspector;
 use crate::settings::{AppearanceMode, ThemePreset};
 use crate::HostState;
 
@@ -573,7 +575,8 @@ fn server_pane(s: &HostState, p: Palette) -> El {
             );
     }
 
-    col()
+    #[allow(unused_mut)]
+    let mut pane = col()
         .key("settings-server-pane")
         .w_full()
         .gap(20.0)
@@ -646,7 +649,12 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                 .gap(8.0)
                 .child(text("Tailscale").font(ty::TITLE).color(p.ink))
                 .child(section_card(p, "tailscale-card", ts_card_body)),
-        )
+        );
+    #[cfg(target_os = "macos")]
+    {
+        pane = pane.child(permissions_card(s, p));
+    }
+    pane
         .child(
             col()
                 .w_full()
@@ -699,6 +707,100 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                 )),
         )
         .child(updates_card(s, p))
+}
+
+#[cfg(target_os = "macos")]
+fn permissions_card(s: &HostState, p: Palette) -> El {
+    let ax_ok = s.perms.accessibility;
+    let sr_ok = s.perms.screen_recording;
+
+    let perm_row = |key: &'static str,
+                    ic: &'static Icon,
+                    title: &'static str,
+                    desc: &'static str,
+                    granted: bool,
+                    on_allow: fn(&mut HostState, &mut Tx)| {
+        let control = if granted {
+            row()
+                .key(format!("{key}-granted"))
+                .h(28.0)
+                .px(6.0)
+                .gap(5.0)
+                .center_y()
+                .child(ui_icon(&icons::CHECK, p.live))
+                .child(text("Allowed").font(ty::CONTROL).color(p.ink_secondary))
+        } else {
+            primary_button(p, &format!("{key}-allow"), "Allow", on_allow)
+        };
+
+        row()
+            .key(key)
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(12.0)
+            .center_y()
+            .child(ui_icon(ic, if granted { p.ink_secondary } else { p.pending }))
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(text(title).font(ty::CONTROL).color(p.ink))
+                    .child(text(desc).font(ty::LABEL).color(p.ink_tertiary).wrap()),
+            )
+            .child(control)
+    };
+
+    let mut header = row().w_full().center_y().justify_between().child(
+        text("Permissions").font(ty::TITLE).color(p.ink),
+    );
+    if !ax_ok || !sr_ok {
+        header = header.child(
+            row()
+                .gap(6.0)
+                .center_y()
+                .child(el().w(7.0).h(7.0).radius(rad::PILL).fill(p.pending))
+                .child(
+                    text("Action needed")
+                        .font(ty::LABEL)
+                        .color(p.pending),
+                ),
+        );
+    }
+
+    let body = col()
+        .w_full()
+        .child(perm_row(
+            "settings-perm-ax",
+            &icons::POINTER,
+            "Accessibility",
+            "Inspect elements and act across your apps.",
+            ax_ok,
+            |s: &mut HostState, _tx: &mut Tx| {
+                inspector::open_accessibility_settings();
+                s.perms = inspector::check_permissions();
+            },
+        ))
+        .child(el().w_full().h(1.0).fill(p.hairline))
+        .child(perm_row(
+            "settings-perm-sr",
+            &icons::SCREEN,
+            "Screen Recording",
+            "See windows and displays when you ask for help.",
+            sr_ok,
+            |s: &mut HostState, _tx: &mut Tx| {
+                inspector::request_screen_recording_prompt();
+                inspector::open_screen_recording_settings();
+                s.perms = inspector::check_permissions();
+            },
+        ));
+
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(header)
+        .child(section_card(p, "permissions-card", body))
 }
 
 fn updates_card(s: &HostState, p: Palette) -> El {
