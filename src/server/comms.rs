@@ -274,21 +274,34 @@ async fn handle_widget_action(
             dispatched.insert("ask".into(), ask_val);
         }
         if let Some(target) = act.open.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let driver = state.driver.clone();
-            let t = target.to_string();
-            let open_res = tokio::task::spawn_blocking(move || driver.open(&t)).await?;
-            match open_res {
-                Ok(_) => {
-                    dispatched.insert(
-                        "open".into(),
-                        serde_json::json!({ "ok": true, "target": target }),
-                    );
-                }
-                Err(e) => {
-                    dispatched.insert(
-                        "open".into(),
-                        serde_json::json!({ "ok": false, "target": target, "error": format!("{e:#}") }),
-                    );
+            if !state.exec_enabled
+                && !(target.starts_with("http://") || target.starts_with("https://"))
+            {
+                dispatched.insert(
+                    "open".into(),
+                    serde_json::json!({
+                        "ok": false,
+                        "target": target,
+                        "error": "exec is disabled on this server: widget open actions only permit http:// or https:// URLs",
+                    }),
+                );
+            } else {
+                let driver = state.driver.clone();
+                let t = target.to_string();
+                let open_res = tokio::task::spawn_blocking(move || driver.open(&t)).await?;
+                match open_res {
+                    Ok(_) => {
+                        dispatched.insert(
+                            "open".into(),
+                            serde_json::json!({ "ok": true, "target": target }),
+                        );
+                    }
+                    Err(e) => {
+                        dispatched.insert(
+                            "open".into(),
+                            serde_json::json!({ "ok": false, "target": target, "error": format!("{e:#}") }),
+                        );
+                    }
                 }
             }
         }

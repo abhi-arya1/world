@@ -112,25 +112,31 @@
     }
   });
 
-  window.addEventListener("message", (ev) => {
-    if (ev.source !== window || !ev.data?.__worldModBridge) return;
-    chrome.runtime.sendMessage({
-      type: "WORLD_PAGE_BRIDGE",
-      op: ev.data.op,
-      kind: ev.data.kind,
-      data: ev.data.data,
-      text: ev.data.text,
-      opts: ev.data.opts,
-    });
+  // Per-tab random nonce for authenticated World mod bridge messages.
+  // Arbitrary web pages cannot forge this nonce, preventing untrusted sites from
+  // emitting daemon events or writing to the OS clipboard via postMessage.
+  let activeModNonce = null;
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === "WORLD_SET_MOD_NONCE" && typeof msg.nonce === "string" && msg.nonce.length >= 16) {
+      activeModNonce = msg.nonce;
+      sendResponse({ ok: true });
+      return;
+    }
   });
 
-  window.addEventListener("world:emit", (ev) => {
-    const detail = ev.detail || {};
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== window || !ev.data?.__worldModBridge) return;
+    if (!activeModNonce || ev.data.nonce !== activeModNonce) return;
+    // Never allow page-originated messages to trigger OS clipboard writes or pi_agent_request.
+    if (ev.data.op !== "emit") return;
+    const kind = typeof ev.data.kind === "string" ? ev.data.kind : "browser_action";
+    if (kind === "pi_agent_request") return;
     chrome.runtime.sendMessage({
       type: "WORLD_PAGE_BRIDGE",
       op: "emit",
-      kind: detail.kind || "browser_action",
-      data: detail.data || {},
+      kind,
+      data: ev.data.data && typeof ev.data.data === "object" ? ev.data.data : {},
     });
   });
 

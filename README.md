@@ -1,8 +1,8 @@
 # World
 
-**Give your agent your computer.**
+**Give your AI its own screen.**
 
-Your real apps, your real logins, on your own Mac and Linux machines. World is the malleable OS layer built for agents.
+Private virtual displays on your Mac and Linux machines, with 1-tap takeover from your desktop or iPhone. 6.6× cheaper than screenshot bots. Works with Claude Code, Pi, Codex, OpenCode, and Cursor.
 
 [**Website**](https://world.abhia.dev) · [**Docs**](https://world.abhia.dev/docs/) · [**Benchmarks**](https://world.abhia.dev/docs/benchmarks/) · [**Releases**](https://github.com/abhi-arya1/world/releases)
 
@@ -16,24 +16,25 @@ Works on **macOS** (Apple Silicon & Intel) and **Linux** (x86_64 & arm64).
 
 ## What World does
 
-- **Isolated Displays & Live Takeover** — Give an agent its own virtual screen so it never steals your mouse or interrupts your work. Watch it live in the **World app** (built with [Rune](https://github.com/anomalyco/rune)), float a picture-in-picture window, click **Take Over** whenever you need to sign in or handle 2FA, and click **Hand Back** when you're done.
-- **Fast computer control** — Reads native macOS and Linux accessibility trees and batches multi-step clicks and keystrokes into single calls instead of looping on raw screenshots.
-- **Private over Tailscale** — Connect your Mac and Linux machines directly over your own [Tailscale](https://tailscale.com) network. No cloud relay, no third-party servers.
-- **Works with any agent** — Plain CLI (`--json`) and [MCP](https://modelcontextprotocol.io) (`world mcp`) out of the box for [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), [Pi](https://pi.dev), [Cursor](https://cursor.com), and any CLI agent.
+- **Never steals your mouse** — Every agent gets its own hidden screen on your Mac or Linux computer. Keep coding, browsing, or gaming while it uses real apps in the background.
+- **Jump in anytime — even from your iPhone** — Hit a login, 2FA code, or sensitive button? World pings your Mac or iPhone. Tap **Take Over** on the live stream, handle it yourself, and tap **Hand Back**.
+- **6.6× cheaper & faster than screenshot bots** — Reads native macOS and Linux accessibility trees and batches multi-step clicks and keystrokes into single calls instead of looping on raw screenshots.
+- **Your computers. Any AI. Zero cloud.** — Works with [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), [Pi](https://pi.dev), [OpenCode](https://opencode.ai), and [Cursor](https://cursor.com) via plain CLI (`--json`) or [MCP](https://modelcontextprotocol.io). Connects your Mac, Linux, and iPhone privately over your own [Tailscale](https://tailscale.com) network.
 
 ## Quick Start
 
 ```bash
-# 1. Start the local daemon (add --tailscale to reach it from other machines)
-world server start
+# 1. Verify setup & connect your installed agents
+world setup --connect-all
 
-# 2. Give an agent its own display
-world displays create --name "Browser" --width 1280 --height 800
-world displays open <display-id> https://example.com
-world displays see <display-id> -o preview.jpg
+# 2. Give an agent its own private screen
+world display new --name "Browser" --width 1280 --height 800
+world -D <display-id> open https://example.com
+world -D <display-id> see --ax
 
-# 3. Connect an MCP agent
-world mcp
+# 3. Pause the agent whenever you want to step in
+world display takeover <display-id>
+world display handback <display-id>
 ```
 
 ## Benchmarks

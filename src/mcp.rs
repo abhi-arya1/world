@@ -969,10 +969,12 @@ async fn call_tool(
                 .trim()
                 .to_ascii_lowercase();
             let (see, ax) = match then_mode.as_str() {
-                "see" => (true, AxMode::Diff),
+                "see" | "screenshot" => (true, AxMode::Diff),
+                "both" | "see+ax" => (true, AxMode::Full),
                 "none" => (false, AxMode::None),
-                "ax" | "" => (false, AxMode::Diff),
-                other => return Err(anyhow!("invalid 'then' mode {other:?}; expected 'ax', 'see', or 'none'")),
+                "diff" | "ax-diff" => (false, AxMode::Diff),
+                "ax" | "full" | "" => (false, AxMode::Diff),
+                other => return Err(anyhow!("invalid 'then' mode {other:?}; expected 'ax', 'diff', 'see', 'both', or 'none'")),
             };
             let req = RunRequest {
                 steps,
@@ -1058,7 +1060,7 @@ async fn call_tool(
                 .trim()
                 .to_ascii_lowercase();
             if action == "schema" {
-                return Ok(ToolOutput::text(serde_json::to_string(&widget_schema_json())?));
+                return Ok(ToolOutput::text(serde_json::to_string(&crate::widgets::widget_schema_json())?));
             }
             let c = Client::resolve(host_arg, timeout, autostart).await?;
             let resp = match action.as_str() {
@@ -1495,47 +1497,6 @@ fn event_matches_where(ev: &WorldEvent, filters: &[(String, char, String)]) -> b
     })
 }
 
-fn widget_schema_json() -> Value {
-    json!({
-        "ok": true,
-        "schema": {
-            "id": "slug (1..=64 ASCII alphanumeric, '-', '_')",
-            "title": "string (required)",
-            "subtitle": "string (optional)",
-            "icon": "SF Symbol name (optional, e.g. 'bolt.fill')",
-            "accent": "hex or semantic tone (optional)",
-            "size": ["small", "medium", "large"],
-            "size_limits": {
-                "small": { "max_items": 2, "max_actions": 1 },
-                "medium": { "max_items": 4, "max_actions": 2 },
-                "large": { "max_items": 8, "max_actions": 3 }
-            },
-            "items": [
-                { "kind": "stat", "label": "string", "value": "string", "delta": "string?", "tone": "string?" },
-                { "kind": "row", "label": "string", "value": "string?", "badge": "string?", "tone": "string?" },
-                { "kind": "list", "heading": "string?", "items": ["string"] },
-                { "kind": "status", "label": "string", "state": "string", "detail": "string?", "tone": "string?" },
-                { "kind": "progress", "label": "string", "value": "0.0..=1.0", "detail": "string?" },
-                { "kind": "text", "text": "string", "muted": "bool?" }
-            ],
-            "actions": [
-                {
-                    "id": "string",
-                    "label": "string",
-                    "icon": "SF Symbol?",
-                    "style": "primary|secondary|destructive",
-                    "ask": "agent prompt string?",
-                    "open": "URL/app target?",
-                    "sh": "shell command?",
-                    "payload": "any JSON?"
-                }
-            ],
-            "refresh_secs": "integer (optional)",
-            "notify": "optional notification body string"
-        }
-    })
-}
-
 fn event_kinds_json() -> Value {
     json!({
         "ok": true,
@@ -1719,8 +1680,10 @@ mod tests {
         assert_eq!(resp["result"]["isError"], json!(false));
         let txt = resp["result"]["content"][0]["text"].as_str().unwrap();
         let parsed: Value = serde_json::from_str(txt).unwrap();
-        assert_eq!(parsed["ok"], json!(true));
-        assert!(parsed["schema"]["size_limits"]["small"].is_object());
+        assert_eq!(parsed["title"], json!("World WidgetSpec"));
+        assert!(parsed["size_budgets"]["small"].is_object());
+        assert!(parsed["size_budgets"]["medium"].is_object());
+        assert!(parsed["size_budgets"]["large"].is_object());
 
         let ev_req = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"world_event","arguments":{"action":"kinds"}}});
         let ev_resp = handle_jsonrpc_request(&ev_req, None, Duration::from_secs(5), false, false).await.unwrap();

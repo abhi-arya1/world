@@ -127,7 +127,7 @@ enum Command {
     Do {
         /// One or more step DSL strings (or JSON step objects)
         steps: Vec<String>,
-        /// What to return after steps finish: ax | diff | see | none
+        /// What to return after steps finish: ax | diff | see | both | none
         #[arg(long, default_value = "none")]
         then: String,
         /// Coordinate space for raw x y clicks: screen (default) or image
@@ -541,6 +541,19 @@ enum Command {
 
     /// Show identity, permissions, and server connection info (like `rex whoami`)
     Status,
+
+    /// Run a fast diagnostic self-test (binary, daemon, OS deps/permissions, agents, push devices)
+    Doctor,
+
+    /// Bootstrap World: verify ~/.local/bin symlink, install skills for detected agents, run doctor
+    Setup {
+        /// Install World's built-in skill for all detected agents without prompting
+        #[arg(long)]
+        connect_all: bool,
+        /// Non-interactive confirmation (equivalent to --connect-all)
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
 
     /// Check for or install the latest release of world (disable auto-check with WORLD_AUTO_UPDATE=0)
     Update {
@@ -1224,6 +1237,10 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             update::run_update(check, version, force, !no_app, app_only, cli.json)
         }
         Command::Skill { cmd } => skill::handle_skill(cmd, cli.json),
+        Command::Doctor => cli::doctor_cmd::handle_doctor(cli.server.as_deref(), cli.json).await,
+        Command::Setup { connect_all, yes } => {
+            cli::doctor_cmd::handle_setup(connect_all, yes, cli.server.as_deref(), cli.json).await
+        }
         Command::Mcp { with_fs } => mcp::run_stdio(cli.server, timeout, autostart, with_fs).await,
         Command::Server { cmd } => handle_server(cmd, cli.server.as_deref(), timeout, cli.json).await,
         Command::Hosts { cmd } => handle_hosts(cmd.unwrap_or(HostsCmd::List), cli.json).await,

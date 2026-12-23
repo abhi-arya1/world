@@ -5,14 +5,14 @@ import { ArrowRight, Check, Copy, Monitor, Moon, Star, Sun } from '@lucide/astro
 const repo = 'abhi-arya1/world';
 const base = '';
 
-const cliExample = `# Create a private screen for your agent
-world displays create --name "Browser"
+const cliExample = `# Give an agent its own private screen
+world display new --name "Browser"
 
 # Open a site or app inside it
-world displays open disp-8f2a1c "https://github.com"
+world -D disp-8f2a1c open "https://github.com"
 
 # Pause the agent whenever you want to step in
-world displays takeover disp-8f2a1c`;
+world display takeover disp-8f2a1c`;
 
 const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
 
@@ -25,10 +25,10 @@ World gives you your own isolated screen and native access to my apps on macOS o
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>World — Give your agent your computer</title>
+    <title>World — Give your AI its own screen</title>
     <meta
       name="description"
-      content="Your real apps, your real logins, on your own Mac and Linux machines. World is the malleable OS layer built for agents."
+      content="Run Claude Code, Codex, Pi, or Cursor on your Mac or Linux without giving up your mouse. Watch live, jump in for logins or approvals, and steer everything from your iPhone."
     />
     <link rel="icon" href={`${base}/favicon.ico`} sizes="any" />
     <link rel="icon" type="image/png" href={`${base}/favicon-32.png`} sizes="32x32" />
@@ -774,9 +774,9 @@ World gives you your own isolated screen and native access to my apps on macOS o
 
     <main class="wrap">
       <div class="hero">
-        <h1>Give your agent <span class="graffiti-swap"><span class="struck" aria-hidden="true">a<svg class="strike-svg" viewBox="0 0 36 28" fill="none" aria-hidden="true"><path d="M2 23 C11 16, 22 10, 34 4" stroke="currentColor" stroke-width="4" stroke-linecap="round" /></svg></span><span class="graffiti-tag">your</span></span> computer.</h1>
+        <h1>Give your AI its own screen.</h1>
         <p class="lead">
-          Your real apps, your real logins, on your own Mac and Linux machines. World is the malleable OS layer built for agents.
+          Run Claude Code, Codex, Pi, or Cursor on your Mac or Linux without giving up your mouse. Watch live, jump in for logins or approvals, and steer everything from your iPhone.
         </p>
 
         <div class="install-row">
@@ -838,20 +838,20 @@ World gives you your own isolated screen and native access to my apps on macOS o
         </div>
         <div class="grid">
           <div class="item">
-            <h3>Private screens for agents</h3>
-            <p>Spins up a virtual monitor on macOS or an offscreen display on Linux. Agents click and type in their own space without stealing your focus.</p>
+            <h3>Never steals your mouse</h3>
+            <p>Every agent gets its own hidden screen on your Mac or Linux computer. Keep coding, browsing, or gaming while it uses real apps in the background.</p>
           </div>
           <div class="item">
-            <h3>One-click Take Over</h3>
-            <p>Hit a login wall, 2FA prompt, or CAPTCHA? Click Take Over to pause the agent, handle it inside the preview, and click Hand Back.</p>
+            <h3>Jump in anytime — even from your iPhone</h3>
+            <p>Hit a login, 2FA code, or sensitive button? World pings your phone or Mac. Tap Take Over on the live stream, handle it yourself, and tap Hand Back.</p>
           </div>
           <div class="item">
-            <h3>Fast computer control</h3>
-            <p>Reads real macOS and Linux accessibility trees and batches clicks and keystrokes into single calls instead of looping on raw screenshots.</p>
+            <h3>6.6× cheaper than screenshot bots</h3>
+            <p>Reads native macOS and Linux accessibility trees and batches multi-step clicks and keystrokes into single calls instead of looping on raw screenshots.</p>
           </div>
           <div class="item">
-            <h3>Private over Tailscale</h3>
-            <p>Run your agent on a dev box or cloud VM and let it reach any Mac or Linux desktop directly over your own <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a> network. Nothing goes through a third-party cloud.</p>
+            <h3>Your computers. Any AI. Zero cloud.</h3>
+            <p>Works with Claude Code, Codex, Pi, OpenCode, and Cursor out of the box. Connect your own Mac, Linux, and iPhone privately over <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a> — no cloud VMs.</p>
           </div>
         </div>
       </section>

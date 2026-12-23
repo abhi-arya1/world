@@ -1,0 +1,46 @@
+# World — Blast-Radius Ownership (CODEOWNERS)
+#
+# High-risk security, release, updater, and governance boundaries require
+# explicit owner sign-off so parallel agent PRs cannot silently weaken gates.
+
+# Default owner
+* @abhi-arya1
+
+# High-risk governance, CI, signing & release automation
+/.github/ @abhi-arya1
+/scripts/guardrails.sh @abhi-arya1
+/scripts/file-length-allowlist.txt @abhi-arya1
+/scripts/sign-macos.sh @abhi-arya1
+/scripts/setup-local-cert.sh @abhi-arya1
+/scripts/entitlements.plist @abhi-arya1
+/install.sh @abhi-arya1
+/site/public/install.sh @abhi-arya1
+
+# Security-critical updater, transport, identity & daemon router
+/src/update.rs @abhi-arya1
+/src/tailscale.rs @abhi-arya1
+/src/server/ @abhi-arya1
+
+# Core CLI & agent surfaces
+/src/cli/ @abhi-arya1
+/src/main.rs @abhi-arya1
+/src/cli_parse.rs @abhi-arya1
+/src/cli_v05.rs @abhi-arya1
+/src/mcp.rs @abhi-arya1
+/pi-extension/ @abhi-arya1
+/skills/ @abhi-arya1
+
+# Platform backends & virtual displays
+/src/platform/ @abhi-arya1
+/src/displays.rs @abhi-arya1
+
+# Companion surfaces
+/world-app/ @abhi-arya1
+/world-ios/ @abhi-arya1
+/browser-extension/ @abhi-arya1
+/tsnet-helper/ @abhi-arya1
+
+# Public docs & Cloudflare Worker (world.abhia.dev)
+/site/ @abhi-arya1
+/docs/ @abhi-arya1
+/AGENTS.md @abhi-arya1

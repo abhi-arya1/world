@@ -213,6 +213,15 @@ pub(super) async fn dispatch_displays(
         }
         let req: DisplayOpenRequest =
             serde_json::from_slice(&body).context("invalid JSON for POST /displays/:id/open")?;
+        let target_trimmed = req.target.trim();
+        if !state.exec_enabled
+            && !(target_trimmed.starts_with("http://") || target_trimmed.starts_with("https://"))
+        {
+            return Ok(Some(err_resp(
+                StatusCode::FORBIDDEN,
+                "server started with --no-exec: POST /displays/:id/open only permits http:// or https:// URLs",
+            )));
+        }
         let mgr = state.displays.clone();
         let did = disp_id.to_string();
         let res = tokio::task::spawn_blocking(move || mgr.open_in_display(&did, &req.target))

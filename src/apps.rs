@@ -559,11 +559,100 @@ fn save_webhooks(entries: &[WebhookEntry]) -> Result<()> {
     Ok(())
 }
 
-pub fn add_webhook(url: &str, events: Vec<String>) -> Result<WebhookEntry> {
+fn allow_private_webhooks() -> bool {
+    std::env::var("WORLD_ALLOW_PRIVATE_WEBHOOKS")
+        .ok()
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
+fn extract_url_host(url: &str) -> Result<String> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(|| anyhow::anyhow!("webhook url must start with http:// or https://"))?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let hostport = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority)
+        .trim();
+    if hostport.is_empty() {
+        bail!("webhook url is missing a host");
+    }
+    if let Some(bracketed) = hostport.strip_prefix('[') {
+        let Some((ipv6, _)) = bracketed.split_once(']') else {
+            bail!("webhook url has malformed IPv6 host");
+        };
+        return Ok(ipv6.trim().to_ascii_lowercase());
+    }
+    let host = hostport
+        .split_once(':')
+        .map(|(h, _)| h)
+        .unwrap_or(hostport)
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        bail!("webhook url is missing a host");
+    }
+    Ok(host)
+}
+
+fn is_blocked_webhook_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            // Link-local (169.254.0.0/16, includes AWS/GCP/Azure metadata 169.254.169.254)
+            // and unspecified (0.0.0.0)
+            v4.is_link_local() || v4.is_unspecified()
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return mapped.is_link_local() || mapped.is_unspecified();
+            }
+            let segs = v6.segments();
+            // Link-local fe80::/10, unspecified ::, or AWS EC2 IMDSv2 fd00:ec2::254
+            let is_link_local = (segs[0] & 0xffc0) == 0xfe80;
+            let is_aws_imds = segs == [0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254];
+            is_link_local || v6.is_unspecified() || is_aws_imds
+        }
+    }
+}
+
+pub fn validate_webhook_url(url: &str) -> Result<String> {
     let u = url.trim().to_string();
     if !(u.starts_with("http://") || u.starts_with("https://")) {
         bail!("webhook url must start with http:// or https://");
     }
+    if u.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        bail!("webhook url must not contain control characters or whitespace");
+    }
+    let host = extract_url_host(&u)?;
+    if allow_private_webhooks() {
+        return Ok(u);
+    }
+    if host == "metadata.google.internal"
+        || host == "metadata.goog"
+        || host == "169.254.169.254"
+        || host == "fd00:ec2::254"
+        || host.ends_with(".metadata.google.internal")
+    {
+        bail!(
+            "webhook url targets a blocked cloud metadata endpoint ({host}); set WORLD_ALLOW_PRIVATE_WEBHOOKS=1 to override"
+        );
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        if is_blocked_webhook_ip(ip) {
+            bail!(
+                "webhook url targets a blocked link-local/unspecified IP ({ip}); set WORLD_ALLOW_PRIVATE_WEBHOOKS=1 to override"
+            );
+        }
+    }
+    Ok(u)
+}
+
+pub fn add_webhook(url: &str, events: Vec<String>) -> Result<WebhookEntry> {
+    let u = validate_webhook_url(url)?;
     let mut entries = list_webhooks()?;
     if let Some(existing) = entries.iter_mut().find(|w| w.url == u) {
         existing.events = if events.is_empty() { default_webhook_events() } else { events };
@@ -612,12 +701,36 @@ pub fn dispatch_webhooks(event_kind: &str, payload: Value) {
     }
     let body = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
     for wh in matching {
+        let Ok(url) = validate_webhook_url(&wh.url) else {
+            tracing::warn!("skipping webhook {} with blocked URL", wh.id);
+            continue;
+        };
         let body = body.clone();
-        let url = wh.url.clone();
         tokio::spawn(async move {
+            // Re-validate DNS resolution right before dispatch to defend against DNS rebinding
+            // onto cloud metadata / link-local IPs.
+            if !allow_private_webhooks() {
+                if let Ok(host) = extract_url_host(&url) {
+                    if let Ok(addrs) = tokio::net::lookup_host((host.as_str(), 80)).await {
+                        for addr in addrs {
+                            if is_blocked_webhook_ip(addr.ip()) {
+                                tracing::warn!(
+                                    "blocked webhook dispatch to {url}: resolved to link-local/metadata IP {}",
+                                    addr.ip()
+                                );
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
             let _ = tokio::process::Command::new("curl")
                 .args([
                     "-sS",
+                    "--proto",
+                    "=http,https",
+                    "--max-redirs",
+                    "0",
                     "--max-time",
                     "8",
                     "-X",
@@ -626,6 +739,7 @@ pub fn dispatch_webhooks(event_kind: &str, payload: Value) {
                     "Content-Type: application/json",
                     "--data-binary",
                     &body,
+                    "--",
                     &url,
                 ])
                 .output()
@@ -1332,5 +1446,19 @@ mod tests {
         assert!(out.contains("/sdk/world.js"));
         assert!(out.contains(r#"window.__WORLD_APP_ID__ = "glyph""#));
         assert!(out.find("/sdk/world.js").unwrap() < out.find("</head>").unwrap());
+    }
+
+    #[test]
+    fn webhook_ssrf_guard_blocks_metadata_and_non_http() {
+        assert!(validate_webhook_url("https://hooks.example.com/world").is_ok());
+        assert!(validate_webhook_url("http://127.0.0.1:9000/hook").is_ok());
+        assert!(validate_webhook_url("file:///etc/passwd").is_err());
+        assert!(validate_webhook_url("gopher://127.0.0.1:6379/_INFO").is_err());
+        assert!(validate_webhook_url("http://169.254.169.254/latest/meta-data/").is_err());
+        assert!(validate_webhook_url("http://169.254.170.2/v2/credentials").is_err());
+        assert!(validate_webhook_url("http://[fd00:ec2::254]/latest/meta-data/").is_err());
+        assert!(validate_webhook_url("http://[fe80::1]/").is_err());
+        assert!(validate_webhook_url("http://metadata.google.internal/computeMetadata/v1/").is_err());
+        assert!(validate_webhook_url("http://0.0.0.0/").is_err());
     }
 }

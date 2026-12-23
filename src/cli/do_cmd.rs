@@ -2,7 +2,7 @@
 //!
 //! Accepts one or more DSL steps ("click @e12", "fill @e3 'hello'", "wait text 'Done' 5s",
 //! "press Return", etc.) and optionally returns fresh post-action observability via
-//! --then ax | diff | see | none.
+//! --then ax | diff | see | both | none.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -51,13 +51,7 @@ pub async fn handle_do(
         bail!("no valid steps provided");
     }
 
-    let (see, ax_mode) = match args.then.trim().to_ascii_lowercase().as_str() {
-        "none" | "" => (false, AxMode::None),
-        "ax" | "full" => (true, AxMode::Full),
-        "diff" | "ax-diff" => (true, AxMode::Diff),
-        "see" | "screenshot" => (true, AxMode::None),
-        other => bail!("invalid --then value '{other}' (expected: ax, diff, see, or none)"),
-    };
+    let (see, ax_mode) = parse_then_mode(&args.then)?;
 
     if args.dry_run {
         let preview = serde_json::json!({
@@ -86,4 +80,41 @@ pub async fn handle_do(
         bail!("{}", resp.error.unwrap_or_else(|| "step failed".into()));
     }
     Ok(())
+}
+
+/// Parse the `--then` post-action observability mode.
+///
+/// `ax` / `diff` skip JPEG capture (`see = false`) so text-first agent loops stay fast
+/// and zero-image. Only `see` / `screenshot` / `both` / `see+ax` request a screenshot.
+pub(crate) fn parse_then_mode(raw: &str) -> Result<(bool, AxMode)> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" | "" => Ok((false, AxMode::None)),
+        "ax" | "full" => Ok((false, AxMode::Full)),
+        "diff" | "ax-diff" => Ok((false, AxMode::Diff)),
+        "see" | "screenshot" => Ok((true, AxMode::None)),
+        "both" | "see+ax" => Ok((true, AxMode::Full)),
+        other => bail!(
+            "invalid --then value '{other}' (expected: ax, diff, see, both, or none)"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn then_ax_and_diff_skip_jpeg_capture() {
+        assert_eq!(parse_then_mode("ax").unwrap(), (false, AxMode::Full));
+        assert_eq!(parse_then_mode("full").unwrap(), (false, AxMode::Full));
+        assert_eq!(parse_then_mode("diff").unwrap(), (false, AxMode::Diff));
+        assert_eq!(parse_then_mode("ax-diff").unwrap(), (false, AxMode::Diff));
+        assert_eq!(parse_then_mode("none").unwrap(), (false, AxMode::None));
+        assert_eq!(parse_then_mode("").unwrap(), (false, AxMode::None));
+        assert_eq!(parse_then_mode("see").unwrap(), (true, AxMode::None));
+        assert_eq!(parse_then_mode("screenshot").unwrap(), (true, AxMode::None));
+        assert_eq!(parse_then_mode("both").unwrap(), (true, AxMode::Full));
+        assert_eq!(parse_then_mode("see+ax").unwrap(), (true, AxMode::Full));
+        assert!(parse_then_mode("bogus").is_err());
+    }
 }

@@ -16,6 +16,22 @@ pub fn bridge_socket_path() -> PathBuf {
     crate::settings::world_home_dir().join("bridge.sock")
 }
 
+/// Read the local bridge bearer token from ~/.world/bridge.token (for TCP 127.0.0.1:47832 fallback).
+fn read_bridge_token() -> Option<String> {
+    let path = crate::settings::world_home_dir().join("bridge.token");
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn token_header_line() -> String {
+    match read_bridge_token() {
+        Some(tok) => format!("x-world-token: {tok}\r\n"),
+        None => String::new(),
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct WorldAppEntry {
     pub id: String,
@@ -460,8 +476,9 @@ pub fn send_display_input(id: &str, payload: serde_json::Value) -> bool {
 
 /// Fetches a raw RGBA frame from /displays/:id/frame.rgba for zero-dependency Rune GPU rendering.
 pub fn fetch_display_frame_rgba(id: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let tok_hdr = token_header_line();
     let req = format!(
-        "GET /displays/{id}/frame.rgba HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+        "GET /displays/{id}/frame.rgba HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\n{tok_hdr}Connection: close\r\n\r\n"
     );
     let raw = bridge_exchange(
         req.as_bytes(),
@@ -584,8 +601,9 @@ fn bridge_exchange(
 
 fn http_request(method: &str, path: &str, body: Option<&str>) -> Option<String> {
     let payload = body.unwrap_or("");
+    let tok_hdr = token_header_line();
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{BRIDGE_PORT}\r\n{tok_hdr}Connection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{payload}",
         payload.len()
     );
     let raw = bridge_exchange(

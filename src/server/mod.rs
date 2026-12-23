@@ -5,7 +5,14 @@ mod comms;
 mod displays_routes;
 mod run_engine;
 mod service;
+mod security;
 mod web_routes;
+
+use security::{
+    attach_bridge_cors, bridge_resp, constant_time_eq, is_allowed_bridge_origin,
+    is_allowed_tailscale_extension_origin, is_approval_decision_path,
+    is_bridge_query_token_route, is_valid_loopback_host,
+};
 
 pub use service::{install_service, start_background, stop_background, uninstall_service};
 use run_engine::{execute_run, execute_shell, read_file_b64, wait_after_open, write_file_b64};
@@ -124,6 +131,7 @@ enum TransportKind {
     TailscaleTcp,
     TailscaleServeUnix,
     LocalBridge,
+    LocalBridgeUnix,
 }
 
 struct TsRuntime {
@@ -404,12 +412,15 @@ async fn handle_request(
     let query = req.uri().query().unwrap_or("").to_string();
     let headers = req.headers().clone();
 
-    if transport == TransportKind::LocalBridge {
-        return Ok(handle_bridge_request(state, method, &path, &query, &headers, req.into_body()).await);
+    if transport == TransportKind::LocalBridge || transport == TransportKind::LocalBridgeUnix {
+        return Ok(
+            handle_bridge_request(state, transport, method, &path, &query, &headers, req.into_body())
+                .await,
+        );
     }
 
     // Handle browser origins on Tailscale Serve: allow same-origin (dashboard served at https://<world-device>.ts.net/)
-    // and chrome-extension:// / moz-extension:// origins; block unrelated third-party sites.
+    // and allowlisted chrome-extension:// / moz-extension:// origins; block unrelated third-party sites.
     let origin = headers.get("origin").and_then(|v| v.to_str().ok()).map(str::to_string);
     let target_display = headers
         .get(DISPLAY_HEADER)
@@ -420,7 +431,7 @@ async fn handle_request(
     let host_hdr = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
     let is_ext_origin = origin
         .as_deref()
-        .map(|o| o.starts_with("chrome-extension://") || o.starts_with("moz-extension://"))
+        .map(is_allowed_tailscale_extension_origin)
         .unwrap_or(false);
     let is_same_origin = origin
         .as_deref()
@@ -560,7 +571,9 @@ async fn handle_request(
 
     // On Tailscale Serve, expose /bridge/* directly using Tailscale identity (zero bridge token needed!)
     if transport == TransportKind::TailscaleServeUnix && path.starts_with("/bridge/") {
-        let resp = handle_bridge_request_authed(state, method, &path, &query, req.into_body()).await;
+        let resp =
+            handle_bridge_request_authed(state, method, &path, &query, origin.as_deref(), req.into_body())
+                .await;
         return Ok(resp);
     }
 
@@ -593,6 +606,24 @@ async fn handle_request(
         None
     };
 
+    // Non-self-approvable approvals: an untrusted agent talking over the main Unix socket
+    // cannot call POST /approvals/:id/approve or /deny unless it presents the bridge token.
+    if transport == TransportKind::LocalUnix
+        && method == Method::POST
+        && is_approval_decision_path(&path)
+    {
+        let supplied = headers
+            .get(BRIDGE_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        if !constant_time_eq(supplied.as_bytes(), state.bridge_token.as_bytes()) {
+            return Ok(err_resp(
+                StatusCode::FORBIDDEN,
+                "approval decisions require a trusted human surface (World.app, iOS, Tailscale Serve, or valid x-world-token)",
+            ));
+        }
+    }
+
     let res = dispatch(state, method, &path, body_bytes, effective_caller, target_display).await;
     let mut out = match res {
         Ok(r) => r,
@@ -620,17 +651,7 @@ fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn bridge_resp(code: StatusCode, content_type: &str, body: Vec<u8>) -> Response<RespBody> {
-    Response::builder()
-        .status(code)
-        .header("content-type", content_type)
-        .header("access-control-allow-origin", "*")
-        .header("access-control-allow-headers", "content-type, x-world-token")
-        .header("access-control-allow-methods", "GET, POST, OPTIONS")
-        .header("cache-control", "no-store")
-        .body(full_body(body))
-        .unwrap()
-}
+
 
 fn sse_events_response(bus: Arc<EventBus>) -> Response<RespBody> {
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Frame<Bytes>, std::convert::Infallible>>(64);
@@ -679,25 +700,97 @@ fn sse_events_response(bus: Arc<EventBus>) -> Response<RespBody> {
         .unwrap()
 }
 
-fn bridge_json<T: Serialize>(code: StatusCode, val: &T) -> Response<RespBody> {
+fn bridge_json<T: Serialize>(
+    code: StatusCode,
+    val: &T,
+    origin: Option<&str>,
+) -> Response<RespBody> {
     let bytes = serde_json::to_vec(val)
         .unwrap_or_else(|_| br#"{"ok":false,"error":"encode"}"#.to_vec());
-    bridge_resp(code, "application/json", bytes)
+    bridge_resp(code, "application/json", bytes, origin)
 }
+
+
 
 async fn handle_bridge_request(
     state: Arc<ServerState>,
+    transport: TransportKind,
     method: Method,
     path: &str,
     query: &str,
     headers: &hyper::HeaderMap,
     body_stream: hyper::body::Incoming,
 ) -> Response<RespBody> {
-    if method == Method::OPTIONS {
-        return bridge_resp(StatusCode::NO_CONTENT, "text/plain", Vec::new());
+    let origin = headers
+        .get("origin")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    // Reject WebSocket/HTTP upgrade attempts on the bridge.
+    if headers.contains_key("upgrade") {
+        return bridge_json(
+            StatusCode::FORBIDDEN,
+            &ErrorResponse { ok: false, error: "upgrade requests rejected".into() },
+            None,
+        );
     }
 
-    // Localhost bridge also serves the World v0.5 shell & SDK when opened via 127.0.0.1:47832
+    // Strict Host validation on TCP 127.0.0.1:47832 to defeat DNS rebinding.
+    if transport == TransportKind::LocalBridge {
+        let host_hdr = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if !is_valid_loopback_host(host_hdr) {
+            return bridge_json(
+                StatusCode::FORBIDDEN,
+                &ErrorResponse { ok: false, error: "invalid Host header for localhost bridge".into() },
+                None,
+            );
+        }
+    }
+
+    if method == Method::OPTIONS {
+        if let Some(ref o) = origin {
+            if !is_allowed_bridge_origin(o) {
+                return bridge_json(
+                    StatusCode::FORBIDDEN,
+                    &ErrorResponse { ok: false, error: "cross-origin request rejected".into() },
+                    None,
+                );
+            }
+        }
+        return bridge_resp(StatusCode::NO_CONTENT, "text/plain", Vec::new(), origin.as_deref());
+    }
+
+    // On TCP 127.0.0.1:47832, reject untrusted browser origins outright and require bridge_token.
+    if transport == TransportKind::LocalBridge {
+        if let Some(ref o) = origin {
+            if !is_allowed_bridge_origin(o) {
+                return bridge_json(
+                    StatusCode::FORBIDDEN,
+                    &ErrorResponse { ok: false, error: "cross-origin browser requests rejected".into() },
+                    None,
+                );
+            }
+        }
+
+        let header_tok = headers
+            .get(BRIDGE_TOKEN_HEADER)
+            .and_then(|v| v.to_str().ok());
+        let supplied = match header_tok {
+            Some(t) => Some(t),
+            None if is_bridge_query_token_route(&method, path) => query_param(query, "token"),
+            None => None,
+        };
+        if !supplied.is_some_and(|s| constant_time_eq(s.as_bytes(), state.bridge_token.as_bytes())) {
+            return bridge_json(
+                StatusCode::UNAUTHORIZED,
+                &ErrorResponse { ok: false, error: "invalid or missing x-world-token".into() },
+                origin.as_deref(),
+            );
+        }
+    }
+    // Note: TransportKind::LocalBridgeUnix (~/.world/bridge.sock, mode 0600) is OS-user-authenticated.
+
+    // World v0.5 shell, SDK, and SSE stream
     if (method == Method::GET || method == Method::HEAD)
         && (path == "/" || path == "/ui" || path == "/app")
     {
@@ -705,6 +798,7 @@ async fn handle_bridge_request(
             StatusCode::OK,
             "text/html; charset=utf-8",
             crate::web_ui::render_surface_host_html().as_bytes().to_vec(),
+            origin.as_deref(),
         );
     }
     if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.css" {
@@ -714,20 +808,34 @@ async fn handle_bridge_request(
             }
             _ => sdk::WORLD_CSS.to_string(),
         };
-        return bridge_resp(StatusCode::OK, "text/css; charset=utf-8", combined.into_bytes());
+        return bridge_resp(
+            StatusCode::OK,
+            "text/css; charset=utf-8",
+            combined.into_bytes(),
+            origin.as_deref(),
+        );
     }
     if (method == Method::GET || method == Method::HEAD) && path == "/sdk/theme.css" {
         let css = apps::read_theme_css().unwrap_or_default();
-        return bridge_resp(StatusCode::OK, "text/css; charset=utf-8", css.into_bytes());
+        return bridge_resp(
+            StatusCode::OK,
+            "text/css; charset=utf-8",
+            css.into_bytes(),
+            origin.as_deref(),
+        );
     }
     if (method == Method::GET || method == Method::HEAD) && path == "/sdk/world.js" {
-        return bridge_resp(StatusCode::OK, "application/javascript; charset=utf-8", sdk::WORLD_JS.as_bytes().to_vec());
+        return bridge_resp(
+            StatusCode::OK,
+            "application/javascript; charset=utf-8",
+            sdk::WORLD_JS.as_bytes().to_vec(),
+            origin.as_deref(),
+        );
     }
     if method == Method::GET && path == "/events/stream" {
-        return sse_events_response(state.events.clone());
+        return attach_bridge_cors(sse_events_response(state.events.clone()), origin.as_deref());
     }
 
-    // Localhost v0.5 shell + app routes work directly on 127.0.0.1:47832 without tokens
     if path == "/apps"
         || path.starts_with("/apps/")
         || path.starts_with("/state/")
@@ -756,32 +864,43 @@ async fn handle_bridge_request(
         || path == "/me"
         || path == "/events/emit"
     {
-        let body_bytes = Limited::new(body_stream, MAX_BODY_BYTES)
-            .collect()
-            .await
-            .map(|b| b.to_bytes())
-            .unwrap_or_default();
-        return match dispatch_v05(state, method, path, body_bytes, "localhost".to_string()).await {
-            Ok(Some(r)) => r,
-            Ok(None) => bridge_json(StatusCode::NOT_FOUND, &ErrorResponse { ok: false, error: format!("unknown route {path}") }),
-            Err(e) => bridge_json(StatusCode::INTERNAL_SERVER_ERROR, &ErrorResponse { ok: false, error: format!("{e:#}") }),
+        let body_bytes = match Limited::new(body_stream, MAX_BODY_BYTES).collect().await {
+            Ok(b) => b.to_bytes(),
+            Err(e) => {
+                let msg = format!("{e}");
+                let code = if msg.contains("length limit") {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::BAD_REQUEST
+                };
+                return bridge_json(
+                    code,
+                    &ErrorResponse { ok: false, error: format!("body error: {msg}") },
+                    origin.as_deref(),
+                );
+            }
+        };
+        let caller = if transport == TransportKind::LocalBridgeUnix {
+            "local-bridge-unix".to_string()
+        } else {
+            "local-bridge".to_string()
+        };
+        return match dispatch_v05(state, method, path, body_bytes, caller).await {
+            Ok(Some(r)) => attach_bridge_cors(r, origin.as_deref()),
+            Ok(None) => bridge_json(
+                StatusCode::NOT_FOUND,
+                &ErrorResponse { ok: false, error: format!("unknown route {path}") },
+                origin.as_deref(),
+            ),
+            Err(e) => bridge_json(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &ErrorResponse { ok: false, error: format!("{e:#}") },
+                origin.as_deref(),
+            ),
         };
     }
 
-    // Constant-time-ish token check via header or ?token= (required for legacy /bridge/* routes)
-    let supplied = headers
-        .get(BRIDGE_TOKEN_HEADER)
-        .and_then(|v| v.to_str().ok())
-        .or_else(|| query_param(query, "token"))
-        .unwrap_or("");
-    if supplied != state.bridge_token {
-        return bridge_json(
-            StatusCode::UNAUTHORIZED,
-            &ErrorResponse { ok: false, error: "invalid or missing x-world-token".into() },
-        );
-    }
-
-    handle_bridge_request_authed(state, method, path, query, body_stream).await
+    handle_bridge_request_authed(state, method, path, query, origin.as_deref(), body_stream).await
 }
 
 async fn handle_bridge_request_authed(
@@ -789,14 +908,22 @@ async fn handle_bridge_request_authed(
     method: Method,
     path: &str,
     query: &str,
+    origin: Option<&str>,
     body_stream: hyper::body::Incoming,
 ) -> Response<RespBody> {
-    let body = match Limited::new(body_stream, 2 * 1024 * 1024).collect().await {
+    let body = match Limited::new(body_stream, MAX_BODY_BYTES).collect().await {
         Ok(b) => b.to_bytes(),
         Err(e) => {
+            let msg = format!("{e}");
+            let code = if msg.contains("length limit") {
+                StatusCode::PAYLOAD_TOO_LARGE
+            } else {
+                StatusCode::BAD_REQUEST
+            };
             return bridge_json(
-                StatusCode::BAD_REQUEST,
-                &ErrorResponse { ok: false, error: format!("body error: {e}") },
+                code,
+                &ErrorResponse { ok: false, error: format!("body error: {msg}") },
+                origin,
             );
         }
     };
@@ -804,13 +931,22 @@ async fn handle_bridge_request_authed(
     match (method.clone(), path) {
         (Method::GET, "/" | "/ui" | "/app") => {
             let html = crate::web_ui::render_surface_host_html();
-            bridge_resp(StatusCode::OK, "text/html; charset=utf-8", html.as_bytes().to_vec())
+            bridge_resp(
+                StatusCode::OK,
+                "text/html; charset=utf-8",
+                html.as_bytes().to_vec(),
+                origin,
+            )
         }
         (Method::GET, "/status" | "/mods")
         | (Method::POST, "/mods/init" | "/mods/toggle" | "/mods/remove" | "/events/poll" | "/events/emit") => {
             match dispatch(state.clone(), method, path, body, "local-bridge".into(), None).await {
-                Ok(r) => r,
-                Err(e) => bridge_json(StatusCode::INTERNAL_SERVER_ERROR, &ErrorResponse { ok: false, error: format!("{e:#}") }),
+                Ok(r) => attach_bridge_cors(r, origin),
+                Err(e) => bridge_json(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    &ErrorResponse { ok: false, error: format!("{e:#}") },
+                    origin,
+                ),
             }
         }
         (Method::GET, "/bridge/mods/browser") => {
@@ -819,10 +955,12 @@ async fn handle_bridge_request_authed(
                 Ok((version, bundle)) => bridge_json(
                     StatusCode::OK,
                     &serde_json::json!({ "ok": true, "version": version, "mods": bundle }),
+                    origin,
                 ),
                 Err(e) => bridge_json(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     &ErrorResponse { ok: false, error: format!("{e:#}") },
+                    origin,
                 ),
             }
         }
@@ -833,12 +971,13 @@ async fn handle_bridge_request_authed(
                     return bridge_json(
                         StatusCode::BAD_REQUEST,
                         &ErrorResponse { ok: false, error: format!("{e}") },
+                        origin,
                     );
                 }
             };
             let src = req.source.unwrap_or_else(|| "bridge".to_string());
             let ev = state.events.emit(req.kind.trim(), &src, req.data);
-            bridge_json(StatusCode::OK, &EventEmitResponse { ok: true, event: ev })
+            bridge_json(StatusCode::OK, &EventEmitResponse { ok: true, event: ev }, origin)
         }
         (Method::POST, "/bridge/clipboard") => {
             let val: serde_json::Value = match serde_json::from_slice(&body) {
@@ -847,6 +986,7 @@ async fn handle_bridge_request_authed(
                     return bridge_json(
                         StatusCode::BAD_REQUEST,
                         &ErrorResponse { ok: false, error: format!("{e}") },
+                        origin,
                     );
                 }
             };
@@ -854,16 +994,18 @@ async fn handle_bridge_request_authed(
             let driver = state.driver.clone();
             let res = tokio::task::spawn_blocking(move || driver.clipboard_set(&text)).await;
             match res {
-                Ok(Ok(())) => bridge_json(StatusCode::OK, &serde_json::json!({ "ok": true })),
+                Ok(Ok(())) => bridge_json(StatusCode::OK, &serde_json::json!({ "ok": true }), origin),
                 _ => bridge_json(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     &ErrorResponse { ok: false, error: "clipboard write failed".into() },
+                    origin,
                 ),
             }
         }
         _ => bridge_json(
             StatusCode::NOT_FOUND,
             &ErrorResponse { ok: false, error: format!("unknown bridge route {path}") },
+            origin,
         ),
     }
 }
@@ -2192,7 +2334,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                 tokio::spawn(async move {
                     let io = TokioIo::new(stream);
                     let svc = service_fn(move |req| {
-                        handle_request(st.clone(), req, "local-bridge-unix".to_string(), TransportKind::LocalBridge)
+                        handle_request(st.clone(), req, "local-bridge-unix".to_string(), TransportKind::LocalBridgeUnix)
                     });
                     let _ = http1::Builder::new().serve_connection(io, svc).await;
                 });
@@ -2349,4 +2491,6 @@ mod tests {
         let fb = CoordMapper::resolve(CoordSpace::Image, None, None, (2560, 1920), None).unwrap();
         assert_eq!(fb.map_xy(100, 200), (250, 500));
     }
+
+
 }

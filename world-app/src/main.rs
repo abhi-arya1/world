@@ -19,7 +19,7 @@ use std::time::Duration;
 use bridge::{make_script_palette, open_url_detached, world_script_options};
 use daemon::{DaemonSnapshot, DaemonSupervisor};
 use overlays::{
-    ApprovalOverlayState, InspectHudState, InspectRingState, PaletteState,
+    ApprovalOverlayState, AskWorkspaceContext, InspectHudState, InspectRingState, PaletteState,
     approval_overlay_view, clamp_hud_rect, dispatch_palette_ask, inspect_hud_view,
     inspect_ring_view, palette_view, place_palette_centered,
 };
@@ -82,6 +82,42 @@ pub(crate) struct HostState {
 }
 
 impl HostState {
+    pub(crate) fn set_status_note(&mut self, note: String) {
+        self.status_note = Some(note);
+    }
+
+    fn ask_workspace_context(&self, source: &'static str) -> AskWorkspaceContext {
+        AskWorkspaceContext {
+            source,
+            active_space: self.active_app.clone(),
+            active_display: self.selected_display.clone(),
+            hostname: self.snap.hostname.clone(),
+            spaces_count: self.snap.apps.len(),
+            displays_count: self.snap.displays.len(),
+        }
+    }
+
+    fn submit_home_ask(&mut self) {
+        let prompt = self.home_prompt.text.trim().to_string();
+        if prompt.is_empty() {
+            return;
+        }
+        let ws = self.ask_workspace_context("home_capsule");
+        self.home_prompt.clear();
+        self.status_note = Some("Sending…".to_string());
+        let host = self.self_handle.clone();
+        dispatch_palette_ask(
+            prompt,
+            ws,
+            Some(Box::new(move |delivery| {
+                let line = delivery.status_line();
+                if let Some(h) = host {
+                    h.update(move |st, _| st.set_status_note(line));
+                }
+            })),
+        );
+    }
+
     fn reload_user_config(&mut self) {
         let overlay = user_config::load_user_script();
         let mut s = AppSettings::load();
@@ -1026,21 +1062,11 @@ fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
                     .placeholder("Ask anything…", p.ink_tertiary)
                     .on_edit(|s: &mut HostState| &mut s.home_prompt)
                     .on_submit(|s: &mut HostState, _| {
-                        let prompt = s.home_prompt.text.trim().to_string();
-                        if !prompt.is_empty() {
-                            dispatch_palette_ask(prompt);
-                            s.home_prompt.clear();
-                            s.status_note = Some("Sent to agent".to_string());
-                        }
+                        s.submit_home_ask();
                     }),
             )
             .child(send_orb(p, "home-send", has_prompt, |s: &mut HostState, _| {
-                let prompt = s.home_prompt.text.trim().to_string();
-                if !prompt.is_empty() {
-                    dispatch_palette_ask(prompt);
-                    s.home_prompt.clear();
-                    s.status_note = Some("Sent to agent".to_string());
-                }
+                s.submit_home_ask();
             }));
 
         let mut home = col()
@@ -1262,6 +1288,7 @@ fn main() {
         let inspect_app = App::new(inspect_spec).windowless();
         let inspect_handle = inspect_app.handle();
         let me_for_insp = inspect_handle.clone();
+        let host_for_insp = host_handle.clone();
         let ring_for_insp = inspect_ring.clone();
 
         let inspect_app = inspect_app
@@ -1272,7 +1299,9 @@ fn main() {
                     target: inspector::InspectTarget::default(),
                     prompt,
                     sending: false,
+                    last_error: None,
                     me: me_for_insp.clone(),
+                    host: host_for_insp.clone(),
                     ring: ring_for_insp.clone(),
                 }
             })
@@ -1409,6 +1438,7 @@ fn main() {
                         st.prompt.clear();
                         st.prompt.focused = true;
                         st.sending = false;
+                        st.last_error = None;
                     });
                     insp_hud.open();
                 }

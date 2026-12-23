@@ -472,16 +472,32 @@ async function applyModsToTab(tabId, url) {
   }
 
   const canUserScripts = await checkUserScriptsAvailable();
+  // Generate a per-tab random nonce and share it with the isolated content script
+  // so only World-injected userScripts can bridge events back to the extension.
+  let modNonce = "";
+  if (mods.some((m) => Boolean(m.js))) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    modNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    if (csReady) {
+      try {
+        await chrome.tabs.sendMessage(tabId, { type: "WORLD_SET_MOD_NONCE", nonce: modNonce });
+      } catch (_) {}
+    }
+  }
   for (const mod of mods) {
     diagEntry.mods.push(mod.id);
     if (!mod.js) continue;
     let injected = false;
     if (canUserScripts && chrome.userScripts && typeof chrome.userScripts.execute === "function") {
       try {
+        const noncePreamble = modNonce
+          ? "const __WORLD_MOD_NONCE__ = " + JSON.stringify(modNonce) + ";\n"
+          : "";
         await chrome.userScripts.execute({
           target: { tabId },
           world: "USER_SCRIPT",
-          js: [{ code: mod.js }],
+          js: [{ code: noncePreamble + mod.js }],
         });
         injected = true;
         diagEntry.mode.push(mod.id + ":userScripts");
@@ -617,22 +633,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     if (msg.type === "WORLD_PAGE_BRIDGE") {
       if (msg.op === "emit") {
+        const kind = typeof msg.kind === "string" && msg.kind.trim() ? msg.kind.trim() : "browser_action";
+        if (kind === "pi_agent_request") {
+          sendResponse({ ok: false, error: "pi_agent_request over page bridge is disabled" });
+          return;
+        }
         const evData = { ...(msg.data || {}), tab_url: sender.tab?.url };
         await bridgeFetch("/bridge/emit", {
           method: "POST",
-          body: JSON.stringify({ kind: msg.kind || "browser_action", source: "browser-ext", data: evData }),
+          body: JSON.stringify({ kind, source: "browser-ext", data: evData }),
         });
-        // If page widget asked Pi directly, forward straight to Tailnet relay!
-        if (msg.kind === "pi_agent_request" && msg.data?.prompt) {
-          relayFetch("/pi/dispatch", {
-            method: "POST",
-            body: JSON.stringify({
-              prompt: msg.data.prompt,
-              context: "browser:" + (sender.tab?.url || ""),
-              refId: "page-widget",
-            }),
-          }).catch(() => {});
-        }
       } else if (msg.op === "clipboard") {
         await bridgeFetch("/bridge/clipboard", {
           method: "POST",

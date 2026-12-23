@@ -22,11 +22,14 @@ pub struct InspectTarget {
     pub app_name: String,
     pub bundle_id: String,
     pub pid: i32,
+    pub window_title: String,
     pub role: String,
     pub subrole: String,
+    pub identifier: String,
     pub title: String,
     pub description: String,
     pub value: String,
+    pub url: Option<String>,
     pub click_x: f32,
     pub click_y: f32,
     /// Bounding rect in global top-left screen points: (x, y, w, h)
@@ -61,24 +64,178 @@ impl InspectTarget {
         }
     }
 
+    #[allow(dead_code)]
     pub fn to_context_json(&self) -> serde_json::Value {
+        self.to_ask_context_json("")
+    }
+
+    /// Build a rich, bounded, agent-actionable context payload for `POST /ask`.
+    /// Preserves all legacy top-level keys (`kind`, `app`, `role`, `frame`, etc.)
+    /// while adding structured `target`, `intent`, and `suggested_primitive` metadata.
+    pub fn to_ask_context_json(&self, prompt: &str) -> serde_json::Value {
+        let label = self.display_title();
+        let bounds = self.frame.map(|(x, y, w, h)| {
+            serde_json::json!({ "x": x, "y": y, "w": w, "h": h })
+        });
+        let value_bounded = truncate_chars(self.value.trim(), 240);
+        let url_bounded = self.url.as_deref().map(|u| truncate_chars(u.trim(), 512));
+        let (intent, suggested_primitive) = infer_customizable_intent(prompt, url_bounded.is_some());
+
         serde_json::json!({
             "kind": "os_inspect_element",
+            "intent": intent,
+            "suggested_primitive": suggested_primitive,
             "app": self.app_name,
             "bundle_id": self.bundle_id,
             "pid": self.pid,
+            "window_title": self.window_title,
             "role": self.role,
             "subrole": self.subrole,
+            "identifier": self.identifier,
+            "label": label,
             "title": self.title,
             "description": self.description,
-            "value": self.value,
+            "value": value_bounded,
+            "url": url_bounded,
             "click": { "x": self.click_x, "y": self.click_y },
-            "frame": self.frame.map(|(x, y, w, h)| serde_json::json!({
-                "x": x, "y": y, "w": w, "h": h
-            })),
+            "frame": bounds,
             "crop_path": self.crop_path,
+            "target": {
+                "app": self.app_name,
+                "bundle_id": self.bundle_id,
+                "pid": self.pid,
+                "window_title": self.window_title,
+                "role": self.role,
+                "subrole": self.subrole,
+                "identifier": self.identifier,
+                "label": label,
+                "value": value_bounded,
+                "url": url_bounded,
+                "bounds": bounds,
+                "click": { "x": self.click_x, "y": self.click_y },
+                "crop_path": self.crop_path,
+            }
         })
     }
+}
+
+/// Infer a customizable-software intent and suggested World CLI primitive from a plain-English prompt.
+/// Zero UI friction: users just type "hide this sidebar" or "turn this into a widget" and connected
+/// agents receive an explicit, validated `(intent, suggested_primitive)` hint alongside the raw prompt.
+pub fn infer_customizable_intent(prompt: &str, has_browser_url: bool) -> (&'static str, &'static str) {
+    let q = prompt.trim().to_lowercase();
+    if q.is_empty() {
+        return if has_browser_url {
+            ("mod", "world mod")
+        } else {
+            ("inspect", "world see")
+        };
+    }
+
+    if contains_any(
+        &q,
+        &[
+            "widget",
+            "iphone",
+            "home screen",
+            "homescreen",
+            "lock screen",
+            "glance",
+            "status card",
+            "dashboard tile",
+        ],
+    ) {
+        return ("widget", "world widget");
+    }
+
+    if contains_any(
+        &q,
+        &[
+            "hide ",
+            "remove ",
+            "restyle",
+            "style ",
+            "css",
+            "dark mode",
+            "theme ",
+            "font ",
+            "mod ",
+            "customize",
+            "customise",
+            "shortcut",
+            "hotkey",
+            "keybind",
+            "overlay",
+            "hud",
+            "replace ",
+            "declutter",
+            "clean up",
+        ],
+    ) {
+        return ("mod", "world mod");
+    }
+
+    if contains_any(
+        &q,
+        &[
+            "automate",
+            "whenever",
+            "every time",
+            "watch ",
+            "monitor ",
+            "notify ",
+            "alert me",
+            "trigger",
+            "workflow",
+            "when this changes",
+            "auto-",
+            "schedule",
+        ],
+    ) {
+        return ("automate", "world event");
+    }
+
+    if contains_any(
+        &q,
+        &[
+            "display",
+            "virtual desktop",
+            "vdesktop",
+            "isolate",
+            "sandbox",
+            "background desktop",
+        ],
+    ) {
+        return ("display", "world display");
+    }
+
+    if contains_any(
+        &q,
+        &[
+            "space",
+            "mini-app",
+            "mini app",
+            "custom app",
+            "triage",
+            "deck",
+            "viewer",
+            "workspace",
+            "build an app",
+            "build a tool",
+        ],
+    ) {
+        return ("space", "world app");
+    }
+
+    if has_browser_url {
+        ("mod", "world mod")
+    } else {
+        ("ask", "world do")
+    }
+}
+
+fn contains_any(haystack: &str, needles: &[&str]) -> bool {
+    needles.iter().any(|n| haystack.contains(n))
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -549,6 +706,100 @@ mod macos {
         }
     }
 
+    unsafe fn ax_element(el: AXUIElementRef, attr: &str) -> Option<AXUIElementRef> {
+        unsafe {
+            let key = cf_str(attr);
+            let mut val: CFTypeRef = ptr::null();
+            let err = AXUIElementCopyAttributeValue(el, key, &mut val);
+            CFRelease(key);
+            if err != K_AX_ERROR_SUCCESS || val.is_null() {
+                return None;
+            }
+            Some(val as AXUIElementRef)
+        }
+    }
+
+    /// Walk up the AX parent chain (bounded to 12 hops) to discover the enclosing window title
+    /// and any browser/document URL (AXDocument or AXURL) without spawning any subprocesses.
+    unsafe fn ax_enclosing_window_and_url(
+        hit: AXUIElementRef,
+        app_el: Option<AXUIElementRef>,
+    ) -> (String, Option<String>) {
+        let mut window_title = String::new();
+        let mut found_url: Option<String> = None;
+
+        unsafe {
+            let try_url = |node: AXUIElementRef| -> Option<String> {
+                for attr in ["AXURL", "AXDocument"] {
+                    let s = ax_string(node, attr);
+                    let trimmed = s.trim();
+                    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+                        return Some(trimmed.to_string());
+                    }
+                }
+                None
+            };
+
+            if let Some(u) = try_url(hit) {
+                found_url = Some(u);
+            }
+
+            if let Some(win) = ax_element(hit, "AXWindow") {
+                let t = ax_string(win, "AXTitle");
+                if !t.is_empty() {
+                    window_title = t;
+                }
+                if found_url.is_none() {
+                    found_url = try_url(win);
+                }
+                CFRelease(win);
+            }
+
+            // Bounded parent walk (max 12 hops) to find web-area AXURL or window title.
+            let mut cur = ax_element(hit, "AXParent");
+            for _ in 0..12 {
+                let Some(node) = cur else { break };
+                if found_url.is_none() {
+                    found_url = try_url(node);
+                }
+                if window_title.is_empty() && ax_string(node, "AXRole") == "AXWindow" {
+                    let t = ax_string(node, "AXTitle");
+                    if !t.is_empty() {
+                        window_title = t;
+                    }
+                }
+                let next = if found_url.is_some() && !window_title.is_empty() {
+                    None
+                } else {
+                    ax_element(node, "AXParent")
+                };
+                CFRelease(node);
+                cur = next;
+            }
+            if let Some(leftover) = cur {
+                CFRelease(leftover);
+            }
+
+            if (window_title.is_empty() || found_url.is_none())
+                && let Some(app) = app_el
+                && let Some(win) = ax_element(app, "AXFocusedWindow")
+            {
+                if window_title.is_empty() {
+                    let t = ax_string(win, "AXTitle");
+                    if !t.is_empty() {
+                        window_title = t;
+                    }
+                }
+                if found_url.is_none() {
+                    found_url = try_url(win);
+                }
+                CFRelease(win);
+            }
+        }
+
+        (window_title, found_url)
+    }
+
     unsafe fn ax_frame(el: AXUIElementRef) -> Option<(f32, f32, f32, f32)> {
         unsafe {
             let pos_key = cf_str("AXPosition");
@@ -632,21 +883,32 @@ mod macos {
 
                 if err == K_AX_ERROR_SUCCESS && !hit.is_null() {
                     let mut pid: i32 = 0;
+                    let mut app_el: AXUIElementRef = ptr::null();
                     if AXUIElementGetPid(hit, &mut pid) == K_AX_ERROR_SUCCESS && pid > 0 {
                         target.pid = pid;
-                        let app_el = AXUIElementCreateApplication(pid);
+                        app_el = AXUIElementCreateApplication(pid);
                         if !app_el.is_null() {
                             target.app_name = ax_string(app_el, "AXTitle");
-                            CFRelease(app_el);
+                            target.bundle_id = ax_string(app_el, "AXIdentifier");
                         }
                     }
 
                     target.role = ax_string(hit, "AXRole");
                     target.subrole = ax_string(hit, "AXSubrole");
+                    target.identifier = ax_string(hit, "AXIdentifier");
                     target.title = ax_string(hit, "AXTitle");
                     target.description = ax_string(hit, "AXDescription");
                     target.value = ax_string(hit, "AXValue");
                     target.frame = ax_frame(hit);
+
+                    let app_opt = if app_el.is_null() { None } else { Some(app_el) };
+                    let (win_title, url) = ax_enclosing_window_and_url(hit, app_opt);
+                    target.window_title = win_title;
+                    target.url = url;
+
+                    if !app_el.is_null() {
+                        CFRelease(app_el);
+                    }
                     CFRelease(hit);
                 }
             }
@@ -655,5 +917,66 @@ mod macos {
         // Capture crop BEFORE Rune shows the highlight ring / HUD so the screenshot stays completely clean
         target.crop_path = capture_screen_crop(x, y, target.frame);
         target
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infer_intent_maps_customizable_software_prompts() {
+        assert_eq!(infer_customizable_intent("hide this sidebar", true), ("mod", "world mod"));
+        assert_eq!(
+            infer_customizable_intent("turn this into an iPhone widget", false),
+            ("widget", "world widget")
+        );
+        assert_eq!(
+            infer_customizable_intent("notify me whenever this count changes", false),
+            ("automate", "world event")
+        );
+        assert_eq!(
+            infer_customizable_intent("isolate this site in a virtual desktop", true),
+            ("display", "world display")
+        );
+        assert_eq!(
+            infer_customizable_intent("build a mini-app triage deck for this", false),
+            ("space", "world app")
+        );
+        assert_eq!(infer_customizable_intent("what is this", true), ("mod", "world mod"));
+        assert_eq!(infer_customizable_intent("what is this", false), ("ask", "world do"));
+    }
+
+    #[test]
+    fn to_ask_context_json_includes_structured_target_and_bounds_value() {
+        let target = InspectTarget {
+            app_name: "Google Chrome".into(),
+            bundle_id: "com.google.Chrome".into(),
+            pid: 4242,
+            window_title: "Inbox — Linear".into(),
+            role: "AXButton".into(),
+            subrole: String::new(),
+            identifier: "submit-btn".into(),
+            title: "Submit".into(),
+            description: String::new(),
+            value: "x".repeat(400),
+            url: Some("https://linear.app/world/inbox".into()),
+            click_x: 120.0,
+            click_y: 240.0,
+            frame: Some((100.0, 220.0, 80.0, 32.0)),
+            crop_path: Some("/tmp/crop.png".into()),
+        };
+
+        let ctx = target.to_ask_context_json("turn this into a widget");
+        assert_eq!(ctx["kind"], "os_inspect_element");
+        assert_eq!(ctx["intent"], "widget");
+        assert_eq!(ctx["suggested_primitive"], "world widget");
+        assert_eq!(ctx["window_title"], "Inbox — Linear");
+        assert_eq!(ctx["identifier"], "submit-btn");
+        assert_eq!(ctx["url"], "https://linear.app/world/inbox");
+        assert_eq!(ctx["target"]["label"], "Submit");
+        assert_eq!(ctx["target"]["bounds"]["w"], 80.0);
+        // Value must be bounded (240 chars + ellipsis)
+        assert!(ctx["value"].as_str().unwrap().chars().count() <= 241);
     }
 }
