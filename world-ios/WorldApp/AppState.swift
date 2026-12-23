@@ -20,6 +20,8 @@ final class AppState: ObservableObject {
     @Published var statusBanner: String?
     @Published private(set) var serverIsOnline: [WorldServer.ID: Bool] = [:]
 
+    private var activeRefreshTask: Task<Void, Never>?
+
     init() {
         self.servers = SharedStore.shared.loadServers()
         self.appearance = SharedStore.shared.loadAppearance()
@@ -146,22 +148,36 @@ final class AppState: ObservableObject {
     }
 
     func refreshServerStatus(_ server: WorldServer) async {
-        _ = try? await loadDisplays(for: server, using: WorldAPIClient(baseURL: server.baseURL))
-    }
-
-    private func loadDisplays(for server: WorldServer, using client: WorldAPIClient) async throws -> [DisplayInfo] {
-        var isOnline = false
-        defer {
-            if !Task.isCancelled, servers.contains(where: { $0.id == server.id }) {
-                serverIsOnline[server.id] = isOnline
+        do {
+            _ = try await WorldAPIClient(baseURL: server.baseURL).status()
+            if servers.contains(where: { $0.id == server.id }) {
+                serverIsOnline[server.id] = true
+            }
+        } catch {
+            if WorldAPIClient.isCancellation(error) || Task.isCancelled { return }
+            if servers.contains(where: { $0.id == server.id }) {
+                serverIsOnline[server.id] = false
             }
         }
-        let displays = try await client.listDisplays()
-        isOnline = true
-        return displays
     }
 
     func refreshAll() async {
+        // Coalesce concurrent refreshes and detach from SwiftUI .refreshable cancellation
+        // so releasing a pull-to-refresh gesture or switching tabs never falsely flips isOffline.
+        if let existing = activeRefreshTask {
+            await existing.value
+            return
+        }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.performRefreshAll()
+        }
+        activeRefreshTask = task
+        await task.value
+        activeRefreshTask = nil
+    }
+
+    private func performRefreshAll() async {
         guard let server = activeServer, let client = activeClient else {
             displays = []
             spaces = []
@@ -170,19 +186,25 @@ final class AppState: ObservableObject {
             return
         }
 
+        let targetServerID = server.id
         isLoading = true
         defer { isLoading = false }
 
         do {
-            async let d = loadDisplays(for: server, using: client)
+            async let d = client.listDisplays()
             async let s = client.listSpaces()
             async let w = client.listWidgets()
             let (newDisplays, newSpaces, newWidgets) = try await (d, s, w)
+
+            guard activeServer?.id == targetServerID else { return }
             displays = newDisplays
             spaces = newSpaces
             widgets = newWidgets
             isOffline = false
             lastError = nil
+            if servers.contains(where: { $0.id == targetServerID }) {
+                serverIsOnline[targetServerID] = true
+            }
 
             let snapshot = WidgetSnapshot(
                 serverID: server.id,
@@ -202,8 +224,15 @@ final class AppState: ObservableObject {
                 }
             }
         } catch {
+            if WorldAPIClient.isCancellation(error) || Task.isCancelled {
+                return
+            }
+            guard activeServer?.id == targetServerID else { return }
             isOffline = true
             lastError = error.localizedDescription
+            if servers.contains(where: { $0.id == targetServerID }) {
+                serverIsOnline[targetServerID] = false
+            }
             if let snap = SharedStore.shared.loadSnapshot(serverID: server.id) {
                 widgets = snap.widgets
                 let offlineSnap = WidgetSnapshot(

@@ -18,13 +18,33 @@ public struct WorldAPIClient {
     public let baseURL: String
     private let session: URLSession
 
+    private static let sharedSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 12
+        cfg.timeoutIntervalForResource = 20
+        cfg.waitsForConnectivity = false
+        cfg.httpMaximumConnectionsPerHost = 6
+        return URLSession(configuration: cfg)
+    }()
+
+    public static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+
     public init(baseURL: String, timeout: TimeInterval = 12) {
         self.baseURL = WorldServer.normalizeURL(baseURL)
-        let cfg = URLSessionConfiguration.default
-        cfg.timeoutIntervalForRequest = timeout
-        cfg.timeoutIntervalForResource = timeout + 8
-        cfg.waitsForConnectivity = false
-        self.session = URLSession(configuration: cfg)
+        if timeout == 12 {
+            self.session = Self.sharedSession
+        } else {
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = timeout
+            cfg.timeoutIntervalForResource = timeout + 8
+            cfg.waitsForConnectivity = false
+            self.session = URLSession(configuration: cfg)
+        }
     }
 
     private func endpoint(_ path: String) throws -> URL {
@@ -43,21 +63,35 @@ public struct WorldAPIClient {
             req.httpBody = body
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse else {
-                throw WorldAPIError.offline("No response from server")
+        let maxAttempts = (method == "GET") ? 2 : 1
+        var lastError: Error?
+        for attempt in 1...maxAttempts {
+            do {
+                let (data, resp) = try await session.data(for: req)
+                guard let http = resp as? HTTPURLResponse else {
+                    throw WorldAPIError.offline("No response from server")
+                }
+                guard (200..<300).contains(http.statusCode) else {
+                    let text = String(data: data, encoding: .utf8) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
+                    throw WorldAPIError.httpStatus(http.statusCode, text)
+                }
+                return data
+            } catch let err as WorldAPIError {
+                throw err
+            } catch {
+                if Self.isCancellation(error) {
+                    throw CancellationError()
+                }
+                lastError = error
+                if attempt < maxAttempts {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    if Task.isCancelled { throw CancellationError() }
+                    continue
+                }
+                throw WorldAPIError.offline(error.localizedDescription)
             }
-            guard (200..<300).contains(http.statusCode) else {
-                let text = String(data: data, encoding: .utf8) ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode)
-                throw WorldAPIError.httpStatus(http.statusCode, text)
-            }
-            return data
-        } catch let err as WorldAPIError {
-            throw err
-        } catch {
-            throw WorldAPIError.offline(error.localizedDescription)
         }
+        throw WorldAPIError.offline(lastError?.localizedDescription ?? "Unable to reach server")
     }
 
     public func status() async throws -> ServerStatusResponse {

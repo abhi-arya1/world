@@ -10,6 +10,7 @@ enum WorldTab: Hashable {
 struct ContentView: View {
     @EnvironmentObject private var state: AppState
     @Environment(\.worldPalette) private var p
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selectedTab: WorldTab = .displays
     @State private var showPairSheet = false
 
@@ -46,6 +47,11 @@ struct ContentView: View {
                 .tint(p.ink)
                 .task {
                     await state.refreshAll()
+                }
+                .onChange(of: scenePhase) { _, newPhase in
+                    if newPhase == .active {
+                        Task { await state.refreshAll() }
+                    }
                 }
             }
         }
