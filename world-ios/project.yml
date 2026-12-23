@@ -1,0 +1,48 @@
+name: WorldMobile
+options:
+  bundleIdPrefix: dev.abhia.world
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "15.4"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    DEVELOPMENT_TEAM: ""
+    MARKETING_VERSION: "0.3.1"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  WorldMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: Shared
+      - path: WorldApp
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.abhia.world
+        INFOPLIST_FILE: WorldApp/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WorldApp/WorldApp.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+    dependencies:
+      - target: WorldWidgetsExtension
+        embed: true
+
+  WorldWidgetsExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Shared
+      - path: WorldWidgetsExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.abhia.world.widgets
+        INFOPLIST_FILE: WorldWidgetsExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WorldWidgetsExtension/WorldWidgetsExtension.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO

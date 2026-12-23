@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.4.0)"
         required: true
 
 permissions:
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.os_slug }}-${{ matrix.arch_slug }}
+    name: Build CLI ${{ matrix.os_slug }}-${{ matrix.arch_slug }}
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -65,8 +65,12 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          WORLD_NOTARIZE: ${{ secrets.APPLE_ID != '' && '1' || '0' }}
         run: |
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ]; then
+            export WORLD_NOTARIZE=1
+          else
+            export WORLD_NOTARIZE=0
+          fi
           if [ -z "$MACOS_CERT_P12_BASE64" ]; then
             echo "Skipping macOS Developer ID signing (MACOS_CERT_P12_BASE64 not configured)."
             exit 0
@@ -81,7 +85,7 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PW" "$KEYCHAIN"
           chmod +x scripts/sign-macos.sh
-          ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/world" "dev.abhi.world.cli"
+          ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/world" "dev.abhia.world.cli"
 
       - name: Package tarball
         shell: bash
@@ -108,9 +112,82 @@ jobs:
             world-*.tar.gz.sha256
             world-*-browser-extension.zip
 
+  build-desktop-macos:
+    name: Build World.app (${{ matrix.arch_slug }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch_slug: arm64
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch_slug: x86_64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build, bundle, sign & notarize World.app
+        shell: bash
+        env:
+          CARGO_TARGET: ${{ matrix.target }}
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          CODESIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: |
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ]; then
+            export WORLD_NOTARIZE=1
+          else
+            export WORLD_NOTARIZE=0
+          fi
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if [ -n "$MACOS_CERT_P12_BASE64" ]; then
+            KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+            KEYCHAIN_PW="$(openssl rand -hex 24)"
+            security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+            security set-keychain-settings -lut 21600 "$KEYCHAIN"
+            security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+            echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+            security list-keychain -d user -s "$KEYCHAIN"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PW" "$KEYCHAIN"
+          else
+            echo "Building ad-hoc World.app (MACOS_CERT_P12_BASE64 not configured yet)."
+          fi
+
+          chmod +x scripts/sign-macos.sh world-app/bundle-mac.sh
+          DMG="World-${TAG}-darwin-${{ matrix.arch_slug }}.dmg"
+          LATEST_DMG="World-darwin-${{ matrix.arch_slug }}.dmg"
+          ZIP="World-${TAG}-darwin-${{ matrix.arch_slug }}.zip"
+          ./world-app/bundle-mac.sh \
+            --out "dist-app/World.app" \
+            --version "${TAG#v}" \
+            --dmg "$DMG" \
+            --zip "$ZIP"
+          cp "$DMG" "$LATEST_DMG"
+          shasum -a 256 "$DMG" "$LATEST_DMG" "$ZIP" > "World-${TAG}-darwin-${{ matrix.arch_slug }}.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-darwin-${{ matrix.arch_slug }}
+          path: |
+            World-*.dmg
+            World-*.zip
+            World-*.sha256
+
   publish:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-desktop-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -134,11 +211,17 @@ jobs:
         run: |
           TAG="${{ github.event.inputs.tag || github.ref_name }}"
           ASSETS=(artifacts/*.tar.gz artifacts/SHA256SUMS.txt)
+          if ls artifacts/*.dmg >/dev/null 2>&1; then ASSETS+=(artifacts/*.dmg); fi
           if ls artifacts/*.zip >/dev/null 2>&1; then ASSETS+=(artifacts/*.zip); fi
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" "${ASSETS[@]}" \
               --title "world $TAG" \
-              --generate-notes
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"
           fi

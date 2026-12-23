@@ -20,6 +20,7 @@ mod ui;
 mod update;
 mod displays;
 mod web_ui;
+mod widgets;
 
 use cli_parse::*;
 use cli_v05::*;
@@ -609,6 +610,74 @@ enum Command {
         #[command(subcommand)]
         cmd: DisplaysCmd,
     },
+
+    /// Manage declarative widgets for paired iOS devices & desktop cards (~/.world/widgets/)
+    Widgets {
+        #[command(subcommand)]
+        cmd: WidgetsCmd,
+    },
+
+    /// Send a non-critical notification to paired World mobile apps
+    Notify {
+        /// Notification title
+        title: String,
+        /// Notification body text
+        body: String,
+        /// Optional widget ID this notification relates to
+        #[arg(long)]
+        widget: Option<String>,
+        /// Optional target deep link (e.g. "app:triage-deck" or "display:disp-1")
+        #[arg(long)]
+        target: Option<String>,
+        /// Deliver silently without sound
+        #[arg(long)]
+        silent: bool,
+    },
+
+    /// Print a direct pairing URL & QR code to connect World on iOS to this server
+    Pair {
+        /// Override the server URL encoded in the pairing link (defaults to Tailscale URL or local URL)
+        #[arg(long)]
+        url: Option<String>,
+        /// Override the friendly server display name (defaults to server hostname)
+        #[arg(long)]
+        name: Option<String>,
+        /// Print only the world://pair URL without the terminal QR code
+        #[arg(long)]
+        no_qr: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum WidgetsCmd {
+    /// List all widgets on the server
+    List,
+    /// Create or update a widget from --json or stdin
+    Set {
+        /// Widget slug ID (letters, digits, '-' or '_')
+        id: String,
+        /// Widget JSON payload (if omitted, reads JSON from stdin)
+        #[arg(long = "json", value_name = "JSON")]
+        widget_json: Option<String>,
+        /// Output machine-readable JSON
+        #[arg(id = "json", long = "json-output")]
+        json_output: bool,
+    },
+    /// Fetch a single widget spec by ID
+    Get {
+        id: String,
+    },
+    /// Remove a widget by ID
+    Rm {
+        id: String,
+    },
+    /// Trigger a widget action (for testing or scripting)
+    Action {
+        id: String,
+        action_id: String,
+        #[arg(long)]
+        payload: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1078,6 +1147,26 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         }
         Command::Config { cmd } => handle_config(cmd, cli.json),
         Command::Displays { cmd } => handle_displays(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
+        Command::Widgets { cmd } => handle_widgets(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
+        Command::Notify { title, body, widget, target, silent } => {
+            let rec = crate::widgets::push_notification(crate::widgets::CreateNotificationRequest {
+                title,
+                body,
+                source: Some("cli".into()),
+                widget_id: widget,
+                target,
+                silent,
+            })?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "ok": true, "notification": rec }))?);
+            } else {
+                ui::kv("notify", &format!("{} ({})", ui::bold(&rec.title), ui::dim(&rec.id)));
+            }
+            Ok(())
+        }
+        Command::Pair { url, name, no_qr } => {
+            handle_pair(url, name, no_qr, cli.server.as_deref(), timeout, autostart, cli.json).await
+        }
         Command::Status => {
             let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
             let st = c.status().await?;
@@ -2242,6 +2331,26 @@ Available JSON `op`s: `click` (`x,y,button,clicks,count,gap_ms,modifiers`), `mov
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widget_set_json_input_and_json_output_are_independent() {
+        let payload = r#"{"title":"Agent Status"}"#;
+        for (options, output, input) in [
+            (vec!["widgets", "set", "agent-status"], false, None),
+            (vec!["--json", "widgets", "set", "agent-status"], true, None),
+            (vec!["widgets", "set", "agent-status", "--json", payload], false, Some(payload)),
+            (vec!["--json", "widgets", "set", "agent-status", "--json", payload], true, Some(payload)),
+            (vec!["widgets", "set", "agent-status", "--json-output", "--json", payload], true, Some(payload)),
+        ] {
+            let cli = Cli::try_parse_from(std::iter::once("world").chain(options)).unwrap();
+            assert_eq!(cli.json, output);
+            let Command::Widgets { cmd: WidgetsCmd::Set { widget_json, json_output, .. } } = cli.cmd else {
+                panic!("expected widgets set");
+            };
+            assert_eq!(widget_json.as_deref(), input);
+            assert_eq!(json_output, output);
+        }
+    }
 
     #[test]
     fn parse_region_ok_and_err() {

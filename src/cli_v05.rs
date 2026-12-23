@@ -8,7 +8,7 @@ use crate::client::Client;
 use crate::types::{
     EventEmitRequest, EventsPollRequest, ModInitRequest, ModSurface, ModToggleRequest,
 };
-use crate::{AppsCmd, ConfigCmd, EventsCmd, ModCmd, DisplaysCmd, WebhookCmd, apps, config, mods, ui};
+use crate::{AppsCmd, ConfigCmd, EventsCmd, ModCmd, DisplaysCmd, WebhookCmd, WidgetsCmd, apps, config, mods, ui, widgets};
 
 fn parse_mod_surface(s: &str) -> Result<ModSurface> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -932,6 +932,174 @@ pub(crate) async fn handle_displays(
                 ui::ok_line(&format!("destroyed virtual display {id}"));
             }
         }
+    }
+    Ok(())
+}
+
+pub(crate) async fn handle_widgets(
+    cmd: WidgetsCmd,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let c = Client::resolve(server_arg, timeout, autostart).await?;
+    use hyper::Method;
+    match cmd {
+        WidgetsCmd::List => {
+            let v = c.raw_json(Method::GET, "/widgets", None).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+                return Ok(());
+            }
+            let list = v.get("widgets").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!("{} no widgets yet — run `world widgets set <id> --json '{{...}}'`", ui::dim("·"));
+                return Ok(());
+            }
+            ui::heading("Widgets");
+            for w in list {
+                let id = w.get("id").and_then(|x| x.as_str()).unwrap_or("-");
+                let title = w.get("title").and_then(|x| x.as_str()).unwrap_or("-");
+                let items = w.get("items").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                let actions = w.get("actions").and_then(|x| x.as_array()).map(|a| a.len()).unwrap_or(0);
+                println!(
+                    "  {}  {}  {}",
+                    ui::bold(id),
+                    title,
+                    ui::dim(&format!("{items} items · {actions} actions")),
+                );
+            }
+        }
+        WidgetsCmd::Set { id, widget_json, json_output } => {
+            widgets::validate_widget_id(&id)?;
+            let raw = match widget_json {
+                Some(s) => s,
+                None => {
+                    use std::io::Read;
+                    let mut buf = String::new();
+                    std::io::stdin()
+                        .read_to_string(&mut buf)
+                        .context("read widget JSON from stdin")?;
+                    buf
+                }
+            };
+            let payload: serde_json::Value =
+                serde_json::from_str(&raw).context("widget spec must be valid JSON")?;
+            let v = c.raw_json(Method::PUT, &format!("/widgets/{id}"), Some(&payload)).await?;
+            if json_output {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let title = v
+                    .get("widget")
+                    .and_then(|w| w.get("title"))
+                    .and_then(|t| t.as_str())
+                    .unwrap_or(&id);
+                ui::ok_line(&format!("saved widget {} ({})", ui::bold(&id), title));
+            }
+        }
+        WidgetsCmd::Get { id } => {
+            widgets::validate_widget_id(&id)?;
+            let v = c.raw_json(Method::GET, &format!("/widgets/{id}"), None).await?;
+            println!("{}", serde_json::to_string_pretty(&v)?);
+        }
+        WidgetsCmd::Rm { id } => {
+            widgets::validate_widget_id(&id)?;
+            let v = c.raw_json(Method::DELETE, &format!("/widgets/{id}"), None).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let removed = v.get("removed").and_then(|b| b.as_bool()).unwrap_or(false);
+                if removed {
+                    ui::ok_line(&format!("removed widget {}", ui::bold(&id)));
+                } else {
+                    println!("{} widget '{}' not found", ui::dim("·"), id);
+                }
+            }
+        }
+        WidgetsCmd::Action { id, action_id, payload } => {
+            widgets::validate_widget_id(&id)?;
+            let parsed_payload = match payload {
+                Some(p) => Some(serde_json::from_str::<serde_json::Value>(&p).context("--payload must be valid JSON")?),
+                None => None,
+            };
+            let body = serde_json::json!({
+                "action_id": action_id,
+                "payload": parsed_payload,
+                "device": "cli",
+            });
+            let v = c.raw_json(Method::POST, &format!("/widgets/{id}/action"), Some(&body)).await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                ui::ok_line(&format!("triggered {} on widget {}", ui::bold(&action_id), ui::bold(&id)));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn handle_pair(
+    url_override: Option<String>,
+    name_override: Option<String>,
+    no_qr: bool,
+    server_arg: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let c = Client::resolve(server_arg, timeout, autostart).await?;
+    let st = c.status().await?;
+
+    let display_name = name_override
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| st.hostname.clone());
+
+    let (server_url, transport) = if let Some(u) = url_override.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        (u, "custom")
+    } else if let Some(ts_url) = st.tailscale_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        (ts_url.to_string(), "tailscale")
+    } else if let Some(dns) = st.tailscale_dns.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        (format!("https://{}", dns.trim_end_matches('.')), "tailscale")
+    } else if let Some(ip) = st.tailscale_ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        (format!("http://{ip}:{}", crate::types::DEFAULT_PORT), "tailscale-ip")
+    } else {
+        (format!("http://127.0.0.1:{}", crate::types::DEFAULT_BRIDGE_PORT), "local")
+    };
+
+    let pair_url = widgets::build_pair_url(&server_url, &display_name);
+    if json_mode {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "ok": true,
+                "name": display_name,
+                "server_url": server_url,
+                "transport": transport,
+                "pair_url": pair_url,
+            }))?
+        );
+        return Ok(());
+    }
+
+    ui::heading("Pair World for iOS");
+    println!("  {}  {}", ui::dim("Server:"), ui::bold(&display_name));
+    println!("  {}     {}", ui::dim("URL:"), ui::cyan(&server_url));
+    println!("  {}    {}", ui::dim("Link:"), pair_url);
+    if transport == "local" {
+        println!(
+            "  {}  Tailscale is off on this server — turn it on (`world server tailscale on`) or pass `--url` so your iPhone can reach it.",
+            ui::yellow("Note:"),
+        );
+    }
+    if !no_qr {
+        println!();
+        let qr = widgets::render_terminal_qr(&pair_url)?;
+        for line in qr.lines() {
+            println!("  {line}");
+        }
+        println!("  {}", ui::dim("Scan with your iPhone camera or the World iOS app."));
     }
     Ok(())
 }
