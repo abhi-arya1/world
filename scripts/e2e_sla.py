@@ -207,9 +207,14 @@ def test_mcp_stdio(bin_path: str, sock: str) -> None:
     assert p.stderr == "", f"world mcp emitted non-empty stderr: {p.stderr!r}"
     resps = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
     assert len(resps) == 5, f"expected 5 MCP responses, got {len(resps)}"
-    # Local unix socket (-S /path/to/world.sock) must stay on the tight 5-tool GUI surface unless --with-fs is passed.
+    # Local unix socket (-S /path/to/world.sock) exposes the 12 core v0.4.2 tools (omitting sh/read/write unless --with-fs is passed).
     names_local_sock = [t["name"] for t in resps[1]["result"]["tools"]]
-    assert names_local_sock == ["world_see", "world_run", "world_ax", "world_windows", "world_clipboard"], f"expected 5 tools for local unix socket, got {names_local_sock}"
+    expected_local = [
+        "world_see", "world_run", "world_ax", "world_windows",
+        "world_do", "world_open", "world_clipboard",
+        "world_display", "world_widget", "world_notify", "world_event", "world_web",
+    ]
+    assert names_local_sock == expected_local, f"expected 12 local tools, got {names_local_sock}"
     # Verify world_windows includes folded status fields (version, platform, hostname)
     win_text = resps[2]["result"]["content"][0]["text"]
     assert "\n" not in win_text, "MCP metadata must be compact single-line JSON"
@@ -238,7 +243,7 @@ def test_mcp_stdio(bin_path: str, sock: str) -> None:
     err_meta = json.loads(err_resp["content"][0]["text"])
     assert err_meta["ok"] is False and "Some(" not in err_meta.get("error", ""), f"dirty or non-JSON error: {err_meta}"
 
-    # 2. Explicit --with-fs (or remote -S <host>) must expose all 8 tools with empty stderr
+    # 2. Explicit --with-fs (or remote -S <host>) must expose all 15 tools (adding sh/read/write) with empty stderr
     p_fs = subprocess.run(
         [bin_path, "-S", sock, "--no-autostart", "mcp", "--with-fs"],
         input=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}) + "\n",
@@ -246,8 +251,8 @@ def test_mcp_stdio(bin_path: str, sock: str) -> None:
     )
     assert p_fs.returncode == 0 and p_fs.stderr == "", f"with-fs mcp stderr={p_fs.stderr!r}"
     fs_names = [t["name"] for t in json.loads(p_fs.stdout.strip())["result"]["tools"]]
-    assert len(fs_names) == 8 and "world_sh" in fs_names, f"unexpected --with-fs MCP tools: {fs_names}"
-    print("  [PASS] MCP stdio (empty stderr, 5 local / 8 --with-fs tools, compact JSON, inline ax:diff)")
+    assert len(fs_names) == 15 and "world_sh" in fs_names and "world_read" in fs_names and "world_write" in fs_names, f"unexpected --with-fs MCP tools: {fs_names}"
+    print("  [PASS] MCP stdio (empty stderr, 12 local / 15 --with-fs tools, compact JSON, inline ax:diff)")
 
 
 def main() -> int:

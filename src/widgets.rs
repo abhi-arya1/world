@@ -464,7 +464,7 @@ pub fn push_notification(req: CreateNotificationRequest) -> Result<NotificationR
 
 pub use crate::push_delivery::{
     PushDevice, RegisterPushDeviceRequest, deliver_apns_push, deliver_desktop_notification,
-    list_push_devices, push_devices_path, register_push_device, unregister_push_device,
+    list_push_devices, register_push_device, unregister_push_device,
 };
 
 pub fn list_notifications(since_ms: Option<u64>, limit: usize) -> Result<Vec<NotificationRecord>> {
