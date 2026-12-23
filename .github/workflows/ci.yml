@@ -25,6 +25,9 @@ jobs:
       - name: Install site dependencies
         working-directory: site
         run: bun install --frozen-lockfile
+      - name: Worker unit tests
+        working-directory: site
+        run: bun test
       - name: Build Astro docs & homepage
         working-directory: site
         run: bun run build
