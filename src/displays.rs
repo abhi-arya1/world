@@ -96,6 +96,8 @@ struct DisplayInstance {
     mac_virtual: macos_virtual::VirtualDisplayHandle,
     #[cfg(target_os = "macos")]
     driver: crate::platform::Platform,
+    #[cfg(target_os = "macos")]
+    chrome_window_ids: Vec<i64>,
     spawned_pids: Vec<u32>,
 }
 
@@ -105,6 +107,10 @@ impl Drop for DisplayInstance {
         if let Some(mut child) = self.xvfb.take() {
             let _ = child.kill();
             let _ = child.wait();
+        }
+        #[cfg(target_os = "macos")]
+        for wid in &self.chrome_window_ids {
+            crate::platform::close_real_chrome_window(*wid);
         }
         #[cfg(unix)]
         for pid in &self.spawned_pids {
@@ -279,6 +285,7 @@ impl DisplayManager {
                 info: info.clone(),
                 mac_virtual,
                 driver,
+                chrome_window_ids: Vec::new(),
                 spawned_pids: Vec::new(),
             }));
             self.inner.lock().unwrap().insert(id, inst);
@@ -455,42 +462,27 @@ impl DisplayManager {
                 .unwrap_or((g.info.origin_x.unwrap_or(0), g.info.origin_y.unwrap_or(0), w, h));
             let is_url = target.starts_with("http://") || target.starts_with("https://");
             if is_url {
-                // Launch a fresh Chrome window positioned directly onto the virtual display origin
                 let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
                 if std::path::Path::new(chrome).exists() {
-                    let profile = format!("/tmp/world-display-{}", g.info.id);
-                    let child = Command::new(chrome)
-                        .args([
-                            &format!("--user-data-dir={profile}"),
-                            "--no-first-run",
-                            "--no-default-browser-check",
-                            &format!("--window-position={ox},{oy}"),
-                            &format!("--window-size={rw},{rh}"),
-                            "--new-window",
-                            target,
-                        ])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .spawn()
-                        .context("failed to spawn Chrome on virtual display")?;
-                    let pid = child.id();
-                    g.spawned_pids.push(pid);
-                    for _ in 0..10 {
-                        std::thread::sleep(std::time::Duration::from_millis(120));
-                        if crate::platform::move_pid_window_to_rect(pid, ox, oy, rw, rh) {
-                            break;
+                    if let Ok((msg, pid, win_id)) =
+                        crate::platform::open_real_chrome_window_on_rect(target, ox, oy, rw, rh)
+                    {
+                        if let Some(wid) = win_id {
+                            g.chrome_window_ids.push(wid);
                         }
+                        g.info.last_activity_ms = now_unix_ms();
+                        g.info.last_action = Some(format!("open:{target}"));
+                        return Ok(serde_json::json!({
+                            "ok": true,
+                            "id": g.info.id,
+                            "display": display_ref,
+                            "target": target,
+                            "pid": pid,
+                            "chrome_window_id": win_id,
+                            "message": msg,
+                            "origin": [ox, oy],
+                        }));
                     }
-                    g.info.last_activity_ms = now_unix_ms();
-                    g.info.last_action = Some(format!("open:{target}"));
-                    return Ok(serde_json::json!({
-                        "ok": true,
-                        "id": g.info.id,
-                        "display": display_ref,
-                        "target": target,
-                        "pid": pid,
-                        "origin": [ox, oy],
-                    }));
                 }
             }
             let (msg, pid, moved) =
@@ -914,9 +906,12 @@ impl DesktopDriver for DisplayDriver {
                     // opening a new background window directly on the virtual display rect.
                     // Never push Chrome's shared PID into spawned_pids so destroying the display
                     // does not kill the user's main Chrome browser.
-                    if let Ok((msg, _pid, _moved)) =
+                    if let Ok((msg, _pid, win_id)) =
                         crate::platform::open_real_chrome_window_on_rect(target, ox, oy, rw, rh)
                     {
+                        if let Some(wid) = win_id {
+                            g.chrome_window_ids.push(wid);
+                        }
                         Self::note_action(&mut g, &format!("open:{target}"));
                         return Ok(msg);
                     }
@@ -1035,7 +1030,43 @@ impl DesktopDriver for DisplayDriver {
         #[cfg(target_os = "macos")]
         {
             let (ox, oy, _, _) = Self::mac_bounds(&g);
-            crate::platform::scroll_global(ox + x, oy + y, dx, dy, modifiers)
+            let gx = ox + x;
+            let gy = oy + y;
+            if let Ok((foc, wins)) = Self::mac_windows_in_display(&g) {
+                let target_win = wins
+                    .iter()
+                    .find(|w| {
+                        x >= w.bounds.x
+                            && x < w.bounds.x + w.bounds.w
+                            && y >= w.bounds.y
+                            && y < w.bounds.y + w.bounds.h
+                    })
+                    .or(foc.as_ref())
+                    .or_else(|| wins.first());
+                if let Some(win) = target_win {
+                    let global_win_bounds = Rect {
+                        x: win.bounds.x + ox,
+                        y: win.bounds.y + oy,
+                        w: win.bounds.w,
+                        h: win.bounds.h,
+                    };
+                    if crate::platform::scroll_in_window_background(
+                        win.pid,
+                        win.id,
+                        global_win_bounds,
+                        gx,
+                        gy,
+                        dx,
+                        dy,
+                        modifiers,
+                    )
+                    .is_ok()
+                    {
+                        return Ok(());
+                    }
+                }
+            }
+            crate::platform::scroll_global(gx, gy, dx, dy, modifiers)
         }
     }
 
@@ -1085,13 +1116,21 @@ impl DesktopDriver for DisplayDriver {
         #[cfg(target_os = "macos")]
         {
             let pid = Self::mac_target_pid(&g)?;
+            // Snapshot and restore the user's real clipboard so virtual-display pastes
+            // never clobber what the user has copied on their main screen.
+            let prev_clip = g.driver.clipboard_get().ok();
             g.driver.clipboard_set(text)?;
-            crate::platform::key_to_pid(pid, "cmd+v", 1)?;
-            if enter {
+            let paste_res = crate::platform::key_to_pid(pid, "cmd+v", 1);
+            if paste_res.is_ok() && enter {
                 std::thread::sleep(std::time::Duration::from_millis(20));
-                crate::platform::key_to_pid(pid, "return", 1)?;
+                let _ = crate::platform::key_to_pid(pid, "return", 1);
             }
-            Ok(())
+            if let Some(prev) = prev_clip {
+                // Give the target app a beat to read the pasteboard before restoring.
+                std::thread::sleep(std::time::Duration::from_millis(80));
+                let _ = g.driver.clipboard_set(&prev);
+            }
+            paste_res
         }
         #[cfg(not(target_os = "macos"))]
         g.driver.paste_text(text, enter)

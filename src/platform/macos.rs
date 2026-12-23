@@ -1674,9 +1674,23 @@ fn parse_combo(combo: &str) -> Result<(Vec<ModSpec>, Vec<CGKeyCode>)> {
 // Accessibility inspection & press (best-effort, non-blocking)
 // ---------------------------------------------------------------------------
 
-const MAX_AX_NODES: usize = 768;
-const MAX_AX_DEPTH: usize = 16;
-const MAX_AX_CONTROLS: usize = 128;
+const MAX_AX_NODES: usize = 2048;
+const MAX_AX_DEPTH: usize = 28;
+const MAX_AX_CONTROLS: usize = 192;
+
+/// Tell Chromium/Electron apps to materialize their full web-content Accessibility tree
+/// (inputs, buttons, links) without requiring VoiceOver. Best-effort, idempotent.
+fn ensure_ax_enhanced_ui(pid: u32) {
+    if unsafe { AXIsProcessTrusted() } == 0 {
+        return;
+    }
+    let Some(app_el) = CfOwned::new(unsafe { AXUIElementCreateApplication(pid as i32) }) else {
+        return;
+    };
+    if let Some(attr) = cf_string("AXEnhancedUserInterface") {
+        let _ = unsafe { AXUIElementSetAttributeValue(app_el.as_ptr(), attr.as_ptr(), kCFBooleanTrue) };
+    }
+}
 
 fn is_interactive_role(role: &str) -> bool {
     matches!(
@@ -2131,6 +2145,11 @@ impl DesktopDriver for Platform {
                 }
             }
             return Ok((inspected_info, Vec::new(), Some("Accessibility permission not granted".into())));
+        }
+        if let Some(ref tw) = inspected_info {
+            if super::cdp::is_chromium_app(&tw.app) {
+                ensure_ax_enhanced_ui(tw.pid);
+            }
         }
         let target_win = if let Some(wid) = window_id {
             ax_window_for_id(wid, &wins)
@@ -2827,12 +2846,10 @@ pub(crate) fn click_in_window_background(
     for m in &mods {
         cg_flags |= m.flag;
     }
-    // Background apps need kCGEventFlagMaskCommand (0x0010_0000) to pass AppKit's
-    // background mouse-event filter without activating the target app.
-    let target_is_front = frontmost_app_pid() == Some(pid);
-    if !target_is_front {
-        cg_flags |= K_CG_EVENT_FLAG_MASK_COMMAND;
-    }
+    // Note: Do NOT force K_CG_EVENT_FLAG_MASK_COMMAND here — in browsers Cmd+Click
+    // opens links in a new tab instead of navigating in place, and in lists it toggles
+    // multi-select. Setting windowNumber + fields 91/92 + CGEventSetWindowLocation is
+    // sufficient for background window delivery.
 
     let screen_pt = CGPoint {
         x: f64::from(screen_x),
@@ -2906,18 +2923,92 @@ pub(crate) fn click_in_window_background(
     Ok(())
 }
 
+/// Deliver a zero-cursor, zero-focus-steal scroll wheel event directly to a window's PID
+/// on a virtual display by tagging the CGEvent with window location and fields 91/92.
+pub(crate) fn scroll_in_window_background(
+    pid: u32,
+    window_id: u32,
+    win_bounds: Rect,
+    screen_x: i32,
+    screen_y: i32,
+    dx: i32,
+    dy: i32,
+    modifiers: &[String],
+) -> Result<()> {
+    ensure_ax()?;
+    let mods = resolve_mods(modifiers)?;
+    let mut cg_flags: CGEventFlags = 0;
+    for m in &mods {
+        cg_flags |= m.flag;
+    }
+    let src = EventSource::create()?;
+    let screen_pt = CGPoint {
+        x: f64::from(screen_x),
+        y: f64::from(screen_y),
+    };
+    let local_pt = CGPoint {
+        x: f64::from(screen_x - win_bounds.x),
+        y: f64::from(screen_y - win_bounds.y),
+    };
+    const K_CG_MOUSE_EVENT_WINDOW_UNDER_MOUSE: CGEventField = 91;
+    const K_CG_MOUSE_EVENT_WINDOW_CAN_HANDLE: CGEventField = 92;
+
+    let mut post_scroll = |v_delta: i32, h_delta: i32| -> Result<()> {
+        let ev = CgEvent::wrap(
+            unsafe {
+                CGEventCreateScrollWheelEvent2(
+                    src.0,
+                    K_CG_SCROLL_EVENT_UNIT_LINE,
+                    2,
+                    v_delta,
+                    h_delta,
+                    0,
+                )
+            },
+            "CGEventCreateScrollWheelEvent2",
+        )?;
+        unsafe {
+            CGEventSetLocation(ev.0, screen_pt);
+            cg_event_set_window_location(ev.0, local_pt);
+            CGEventSetIntegerValueField(ev.0, K_CG_MOUSE_EVENT_WINDOW_UNDER_MOUSE, i64::from(window_id));
+            CGEventSetIntegerValueField(ev.0, K_CG_MOUSE_EVENT_WINDOW_CAN_HANDLE, i64::from(window_id));
+            CGEventSetFlags(ev.0, cg_flags);
+        }
+        post_event_to_pid_bg(pid as i32, ev.0);
+        thread::sleep(Duration::from_millis(8));
+        Ok(())
+    };
+
+    if dy != 0 {
+        let dir = if dy > 0 { -1 } else { 1 };
+        let count = dy.unsigned_abs().min(60);
+        for _ in 0..count {
+            post_scroll(dir, 0)?;
+        }
+    }
+    if dx != 0 {
+        let dir = if dx > 0 { -1 } else { 1 };
+        let count = dx.unsigned_abs().min(60);
+        for _ in 0..count {
+            post_scroll(0, dir)?;
+        }
+    }
+    Ok(())
+}
+
 /// Open a new window in the user's real signed-in Google Chrome (with all their cookies,
 /// sessions, and extensions) directly positioned on the virtual display rect — without
 /// activating Chrome or stealing focus from the user's current app on the main display.
+/// Returns (message, chrome_pid, chrome_window_id).
 pub(crate) fn open_real_chrome_window_on_rect(
     url: &str,
     x: i32,
     y: i32,
     w: u32,
     h: u32,
-) -> Result<(String, Option<u32>, bool)> {
+) -> Result<(String, Option<u32>, Option<i64>)> {
     let prev_front = frontmost_app_pid();
-    let esc_url = url.replace('\\', r"\\").replace('"', r#"\""#);
+    let esc_url = url.replace(r"", r"\").replace('"', r#"""#);
     let x2 = x + w as i32;
     let y2 = y + h as i32;
     // Create a brand-new window in the user's real Chrome without calling `activate`,
@@ -2925,8 +3016,8 @@ pub(crate) fn open_real_chrome_window_on_rect(
     let script = format!(
         r#"tell application "Google Chrome"
     set w to make new window
-    set URL of active tab of w to "{esc_url}"
     set bounds of w to {{{x}, {y}, {x2}, {y2}}}
+    set URL of active tab of w to "{esc_url}"
     return id of w
 end tell"#
     );
@@ -2939,6 +3030,10 @@ end tell"#
         "real Chrome window creation failed: {}",
         String::from_utf8_lossy(&out.stderr).trim()
     );
+    let chrome_win_id = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<i64>()
+        .ok();
 
     let chrome_pid = snapshot_windows()
         .ok()
@@ -2947,6 +3042,11 @@ end tell"#
                 .find(|win| win.app.eq_ignore_ascii_case("Google Chrome"))
                 .map(|win| win.pid)
         });
+
+    // Enable web-content AX tree for Chrome so `world ax -D` sees DOM inputs/buttons.
+    if let Some(cpid) = chrome_pid {
+        ensure_ax_enhanced_ui(cpid);
+    }
 
     if let Some(pid) = prev_front {
         if frontmost_app_pid() != Some(pid) {
@@ -2957,7 +3057,31 @@ end tell"#
         }
     }
 
-    Ok((format!("opened {url} in your real Chrome window on virtual display"), chrome_pid, true))
+    Ok((
+        format!("opened {url} in your real Chrome window on virtual display"),
+        chrome_pid,
+        chrome_win_id,
+    ))
+}
+
+/// Close a specific Google Chrome window by its AppleScript window ID without touching
+/// any of the user's other Chrome windows.
+pub(crate) fn close_real_chrome_window(window_id: i64) {
+    let script = format!(
+        r#"tell application "Google Chrome"
+    repeat with w in windows
+        if (id of w) is {window_id} then
+            close w
+            exit repeat
+        end if
+    end repeat
+end tell"#
+    );
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .args(["-e", &script])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 /// Launch a macOS app or target in the background (open -g) without stealing main-display
