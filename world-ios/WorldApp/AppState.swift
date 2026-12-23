@@ -7,6 +7,7 @@ final class AppState: ObservableObject {
     @Published var servers: [WorldServer] = []
     @Published var activeServerID: String?
     @Published var appearance: AppearanceMode = .system
+    @Published var themePreset: ThemePreset = .obsidian
 
     @Published var displays: [DisplayInfo] = []
     @Published var spaces: [WorldSpace] = []
@@ -20,6 +21,7 @@ final class AppState: ObservableObject {
     init() {
         self.servers = SharedStore.shared.loadServers()
         self.appearance = SharedStore.shared.loadAppearance()
+        self.themePreset = SharedStore.shared.loadThemePreset()
         let savedActive = SharedStore.shared.loadActiveServerID()
         if let savedActive, servers.contains(where: { $0.id == savedActive }) {
             self.activeServerID = savedActive
@@ -52,6 +54,13 @@ final class AppState: ObservableObject {
     func setAppearance(_ mode: AppearanceMode) {
         appearance = mode
         SharedStore.shared.saveAppearance(mode)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    func setThemePreset(_ preset: ThemePreset) {
+        themePreset = preset
+        SharedStore.shared.saveThemePreset(preset)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     func selectServer(_ server: WorldServer) {

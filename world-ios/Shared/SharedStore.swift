@@ -9,6 +9,7 @@ public final class SharedStore {
     private let serversKey = "world.paired.servers.v1"
     private let activeServerKey = "world.active.server.id.v1"
     private let appearanceKey = "world.appearance.mode.v1"
+    private let themePresetKey = "world.theme.preset.v1"
     private let snapshotPrefix = "world.widget.snapshot.v1."
 
     private init() {
@@ -56,6 +57,18 @@ public final class SharedStore {
 
     public func saveAppearance(_ mode: AppearanceMode) {
         defaults.set(mode.rawValue, forKey: appearanceKey)
+    }
+
+    public func loadThemePreset() -> ThemePreset {
+        guard let raw = defaults.string(forKey: themePresetKey),
+              let preset = ThemePreset(rawValue: raw) else {
+            return .obsidian
+        }
+        return preset
+    }
+
+    public func saveThemePreset(_ preset: ThemePreset) {
+        defaults.set(preset.rawValue, forKey: themePresetKey)
     }
 
     public func saveSnapshot(_ snapshot: WidgetSnapshot) {

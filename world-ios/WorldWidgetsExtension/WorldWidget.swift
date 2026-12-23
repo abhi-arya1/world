@@ -16,6 +16,7 @@ struct WorldWidgetEntry: TimelineEntry {
     let serverURL: String
     let serverName: String
     let isOffline: Bool
+    let themePreset: ThemePreset
 }
 
 struct WorldWidgetProvider: AppIntentTimelineProvider {
@@ -25,7 +26,8 @@ struct WorldWidgetProvider: AppIntentTimelineProvider {
             spec: Self.sampleSpec,
             serverURL: "",
             serverName: "Home",
-            isOffline: false
+            isOffline: false,
+            themePreset: SharedStore.shared.loadThemePreset()
         )
     }
 
@@ -41,8 +43,9 @@ struct WorldWidgetProvider: AppIntentTimelineProvider {
     }
 
     private func loadEntry(for configuration: SelectWorldWidgetIntent) async -> WorldWidgetEntry {
+        let preset = SharedStore.shared.loadThemePreset()
         guard let server = SharedStore.shared.homeServer() else {
-            return WorldWidgetEntry(date: Date(), spec: nil, serverURL: "", serverName: "World", isOffline: false)
+            return WorldWidgetEntry(date: Date(), spec: nil, serverURL: "", serverName: "World", isOffline: false, themePreset: preset)
         }
 
         let desiredID = configuration.widgetID?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -66,7 +69,8 @@ struct WorldWidgetProvider: AppIntentTimelineProvider {
                 spec: chosen,
                 serverURL: server.baseURL,
                 serverName: server.name,
-                isOffline: false
+                isOffline: false,
+                themePreset: preset
             )
         } catch {
             if let cached = SharedStore.shared.loadSnapshot(serverID: server.id) {
@@ -76,7 +80,8 @@ struct WorldWidgetProvider: AppIntentTimelineProvider {
                     spec: chosen,
                     serverURL: cached.serverURL,
                     serverName: cached.serverName,
-                    isOffline: true
+                    isOffline: true,
+                    themePreset: preset
                 )
             }
             return WorldWidgetEntry(
@@ -84,7 +89,8 @@ struct WorldWidgetProvider: AppIntentTimelineProvider {
                 spec: nil,
                 serverURL: server.baseURL,
                 serverName: server.name,
-                isOffline: true
+                isOffline: true,
+                themePreset: preset
             )
         }
     }
@@ -117,7 +123,12 @@ struct WorldWidgetProvider: AppIntentTimelineProvider {
 
 struct WorldWidgetEntryView: View {
     @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var colorScheme
     let entry: WorldWidgetEntry
+
+    private var palette: WorldPalette {
+        WorldPalette.themed(dark: colorScheme == .dark, preset: entry.themePreset)
+    }
 
     var body: some View {
         Group {
@@ -127,24 +138,25 @@ struct WorldWidgetEntryView: View {
                     serverURL: entry.serverURL,
                     serverName: entry.serverName,
                     isOffline: entry.isOffline,
-                    compact: family == .systemSmall
+                    compact: family == .systemSmall,
+                    palette: palette
                 )
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Image(systemName: entry.isOffline ? "wifi.slash" : "globe")
-                            .foregroundStyle(entry.isOffline ? .orange : .accentColor)
+                        WorldStatusDot(color: entry.isOffline ? palette.pending : palette.accent, size: 7)
                         Text("World")
-                            .font(.subheadline.weight(.semibold))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(palette.ink)
                     }
-                    Text(entry.isOffline ? "\(entry.serverName) is offline." : "Open World to pair a computer and add widgets.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text(entry.isOffline ? "\(entry.serverName) is offline." : "Open World to pair a computer and pin widgets.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(palette.inkSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             }
         }
-        .containerBackground(.fill.tertiary, for: .widget)
+        .containerBackground(palette.canvas, for: .widget)
     }
 }
 

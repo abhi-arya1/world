@@ -2,55 +2,60 @@ import SwiftUI
 
 struct WidgetsTabView: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.worldPalette) private var p
     @Binding var showServersSheet: Bool
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
+                p.bgDeep.ignoresSafeArea()
+
                 if state.widgets.isEmpty {
-                    ContentUnavailableView {
-                        Label(
-                            state.isOffline ? "Computer Offline" : "No Widgets Yet",
-                            systemImage: state.isOffline ? "wifi.slash" : "rectangle.3.group"
-                        )
-                    } description: {
-                        Text(
-                            state.isOffline
-                                ? "No cached widgets for this computer yet."
-                                : "Create widgets from your computer or agent with `world widgets set` and add them to your iPhone Home Screen."
-                        )
-                    } actions: {
-                        Button("Refresh") {
-                            Task { await state.refreshAll() }
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            Spacer(minLength: 48)
+                            WorldEmptyCard(
+                                icon: state.isOffline ? "wifi.slash" : "rectangle.3.group",
+                                title: state.isOffline ? "Computer Offline" : "No Widgets Yet",
+                                message: state.isOffline
+                                    ? "No cached widgets for this computer yet."
+                                    : "Create widgets from your computer or agent with `world widgets set` and pin them to your Home Screen.",
+                                actionLabel: "Refresh"
+                            ) {
+                                Task { await state.refreshAll() }
+                            }
                         }
-                        .buttonStyle(.bordered)
+                    }
+                    .refreshable {
+                        await state.refreshAll()
                     }
                 } else {
                     ScrollView {
-                        LazyVStack(spacing: 14) {
+                        LazyVStack(spacing: 12) {
                             if state.isOffline {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "wifi.slash")
-                                        .foregroundStyle(.orange)
-                                    Text("Showing last cached widgets while this computer is offline.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                                    WorldStatusDot(color: p.pending, size: 7)
+                                    Text("Showing cached widgets while this computer is offline.")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(p.inkSecondary)
                                     Spacer()
                                 }
-                                .padding(12)
-                                .background(Color.orange.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .worldSurface(p, radius: WorldRadius.panel, fill: p.canvas, border: p.pending.opacity(0.45))
                             }
 
                             if let banner = state.statusBanner {
                                 HStack(spacing: 8) {
-                                    Image(systemName: "checkmark.circle.fill")
-                                        .foregroundStyle(.green)
+                                    WorldStatusDot(color: p.live, size: 7)
                                     Text(banner)
-                                        .font(.caption.weight(.medium))
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .foregroundStyle(p.ink)
                                     Spacer()
                                 }
-                                .padding(10)
-                                .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .worldSurface(p, radius: WorldRadius.panel, fill: p.canvas, border: p.live.opacity(0.45))
                             }
 
                             ForEach(state.widgets) { spec in
@@ -63,20 +68,14 @@ struct WidgetsTabView: View {
                                 ) { action in
                                     Task { await state.triggerWidgetAction(widget: spec, action: action) }
                                 }
-                                .padding(16)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .fill(Color(uiColor: .secondarySystemGroupedBackground))
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
-                                )
+                                .padding(15)
+                                .worldSurface(p, radius: WorldRadius.frame)
                             }
                         }
-                        .padding(16)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
                     }
-                    .background(Color(uiColor: .systemGroupedBackground))
                     .refreshable {
                         await state.refreshAll()
                     }
@@ -92,6 +91,8 @@ struct WidgetsTabView: View {
                         Task { await state.refreshAll() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(p.inkSecondary)
                     }
                 }
             }

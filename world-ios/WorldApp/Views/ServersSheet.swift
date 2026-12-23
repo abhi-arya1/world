@@ -3,61 +3,80 @@ import SwiftUI
 
 struct OnboardingPairView: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.worldPalette) private var p
     @Binding var showServersSheet: Bool
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 24) {
-                Spacer()
+            ZStack {
+                p.bgDeep.ignoresSafeArea()
 
-                Image(systemName: "globe")
-                    .font(.system(size: 48, weight: .light))
-                    .foregroundStyle(Color.accentColor)
+                VStack(spacing: 24) {
+                    Spacer()
 
-                VStack(spacing: 8) {
-                    Text("World")
-                        .font(.title.weight(.semibold))
-                    Text("Pair with your Mac or Linux computer to watch live displays, open spaces, and pin live widgets.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 28)
-                }
+                    // Real desktop World app icon
+                    Image("WorldLogo")
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFit()
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .shadow(color: Color.black.opacity(p.dark ? 0.45 : 0.14), radius: 14, x: 0, y: 6)
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("On your computer, run:")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("world pair")
-                        .font(.system(.callout, design: .monospaced))
+                    VStack(spacing: 8) {
+                        Text("World")
+                            .font(.system(size: 26, weight: .semibold))
+                            .tracking(-0.4)
+                            .foregroundStyle(p.ink)
+
+                        Text("Pair with your Mac or Linux computer to watch live displays, open spaces, and pin live widgets.")
+                            .font(.system(size: 14.5))
+                            .foregroundStyle(p.inkSecondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 12)
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("ON YOUR COMPUTER, RUN")
+                            .worldSectionHeader(p)
+
+                        HStack(spacing: 10) {
+                            Text("$")
+                                .font(.system(size: 13.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(p.inkTertiary)
+                            Text("world pair")
+                                .font(.system(size: 14, weight: .medium, design: .monospaced))
+                                .foregroundStyle(p.ink)
+                            Spacer()
+                        }
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-                }
-                .padding(.horizontal, 28)
-
-                Button {
-                    showServersSheet = true
-                } label: {
-                    Text("Pair a Computer")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
-                }
-                .buttonStyle(.borderedProminent)
-                .padding(.horizontal, 28)
+                        .worldSurface(p, radius: WorldRadius.panel, fill: p.canvas)
+                    }
+                    .padding(16)
+                    .worldSurface(p, radius: WorldRadius.frame)
 
-                Spacer()
+                    Button {
+                        showServersSheet = true
+                    } label: {
+                        Text("Pair a Computer")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(WorldPrimaryButtonStyle(p))
+
+                    Spacer()
+                }
+                .padding(.horizontal, 24)
             }
-            .navigationTitle("Welcome")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
         }
     }
 }
 
 struct ServersSheet: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     @State private var manualName = ""
@@ -65,126 +84,37 @@ struct ServersSheet: View {
     @State private var showQRScanner = false
     @State private var scanError: String?
 
+    private var p: WorldPalette {
+        WorldPalette.themed(dark: colorScheme == .dark, preset: state.themePreset)
+    }
+
     var body: some View {
         NavigationStack {
-            List {
-                if !state.servers.isEmpty {
-                    Section("Paired Computers") {
-                        ForEach(state.servers) { server in
-                            HStack(spacing: 12) {
-                                Button {
-                                    state.selectServer(server)
-                                    dismiss()
-                                } label: {
-                                    HStack {
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 6) {
-                                                ServerStatusDot(isOnline: state.serverIsOnline[server.id])
-                                                Text(server.name)
-                                                    .font(.body.weight(.medium))
-                                                    .foregroundStyle(.primary)
-                                                if server.isHome {
-                                                    Text("Home")
-                                                        .font(.caption2.weight(.semibold))
-                                                        .padding(.horizontal, 6)
-                                                        .padding(.vertical, 2)
-                                                        .background(Color.accentColor.opacity(0.14), in: Capsule())
-                                                        .foregroundStyle(Color.accentColor)
-                                                }
-                                            }
-                                            Text(server.baseURL)
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                                .lineLimit(1)
-                                        }
-                                        Spacer()
-                                        if state.activeServer?.id == server.id {
-                                            Image(systemName: "checkmark")
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(Color.accentColor)
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.plain)
-                            }
-                            .task {
-                                await state.refreshServerStatus(server)
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button(role: .destructive) {
-                                    state.removeServer(server)
-                                } label: {
-                                    Label("Remove", systemImage: "trash")
-                                }
-                                if !server.isHome {
-                                    Button {
-                                        state.setHomeServer(server)
-                                    } label: {
-                                        Label("Set Home", systemImage: "house")
-                                    }
-                                    .tint(.blue)
-                                }
-                            }
+            ZStack {
+                p.bgDeep.ignoresSafeArea()
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        if !state.servers.isEmpty {
+                            pairedComputersSection
                         }
-                    }
-                }
 
-                Section("Pair Directly") {
-                    Button {
-                        showQRScanner = true
-                    } label: {
-                        Label("Scan QR Code from `world pair`", systemImage: "qrcode.viewfinder")
+                        pairDirectlySection
+                        appearanceSection
+                        colorThemeSection
                     }
-
-                    TextField("Name (e.g. MacBook Pro)", text: $manualName)
-                        .textInputAutocapitalization(.words)
-                    TextField("Server URL (https://world-mac.tail….ts.net)", text: $manualURL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-
-                    Button {
-                        let trimmed = manualURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        if let parsedURL = URL(string: trimmed),
-                           let pair = WorldServer.parsePairingURL(parsedURL) {
-                            state.addOrUpdateServer(name: pair.name, baseURL: pair.url)
-                        } else {
-                            state.addOrUpdateServer(name: manualName, baseURL: trimmed)
-                        }
-                        manualName = ""
-                        manualURL = ""
-                        dismiss()
-                    } label: {
-                        Text("Add Computer")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .disabled(manualURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                    if let scanError {
-                        Text(scanError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                }
-
-                Section("Appearance") {
-                    Picker("Theme", selection: Binding(
-                        get: { state.appearance },
-                        set: { state.setAppearance($0) }
-                    )) {
-                        ForEach(AppearanceMode.allCases) { mode in
-                            Text(mode.label).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 32)
                 }
             }
-            .navigationTitle("Computers")
+            .navigationTitle("Computers & Theme")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("Done") { dismiss() }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(p.ink)
                 }
             }
             .sheet(isPresented: $showQRScanner) {
@@ -203,6 +133,302 @@ struct ServersSheet: View {
             }
         }
         .preferredColorScheme(state.preferredColorScheme)
+        .environment(\.worldPalette, p)
+    }
+
+    // MARK: - Paired Computers
+
+    private var pairedComputersSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Paired Computers")
+                .worldSectionHeader(p)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(state.servers.enumerated()), id: \.element.id) { idx, server in
+                    if idx > 0 {
+                        Rectangle()
+                            .fill(p.hairline)
+                            .frame(height: 0.5)
+                            .padding(.leading, 14)
+                    }
+                    serverRow(server)
+                }
+            }
+            .worldSurface(p, radius: WorldRadius.card)
+        }
+    }
+
+    private func serverRow(_ server: WorldServer) -> some View {
+        let isActive = state.activeServer?.id == server.id
+        return HStack(spacing: 10) {
+            Button {
+                state.selectServer(server)
+                dismiss()
+            } label: {
+                HStack(spacing: 10) {
+                    ServerStatusDot(isOnline: state.serverIsOnline[server.id])
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(server.name)
+                                .font(.system(size: 14.5, weight: .semibold))
+                                .foregroundStyle(p.ink)
+                                .lineLimit(1)
+                            if server.isHome {
+                                Text("Home")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(p.accent)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(p.accentWash, in: Capsule())
+                            }
+                        }
+                        Text(server.baseURL)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .foregroundStyle(p.inkTertiary)
+                            .lineLimit(1)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    if isActive {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(p.ink)
+                    }
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                if !server.isHome {
+                    Button {
+                        state.setHomeServer(server)
+                    } label: {
+                        Label("Set as Home", systemImage: "house")
+                    }
+                }
+                Button(role: .destructive) {
+                    state.removeServer(server)
+                } label: {
+                    Label("Remove Computer", systemImage: "trash")
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(p.inkTertiary)
+                    .frame(width: 28, height: 28)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 11)
+        .task {
+            await state.refreshServerStatus(server)
+        }
+    }
+
+    // MARK: - Pair Directly
+
+    private var pairDirectlySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Pair Directly")
+                .worldSectionHeader(p)
+                .padding(.horizontal, 4)
+
+            VStack(spacing: 10) {
+                Button {
+                    showQRScanner = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.system(size: 14, weight: .medium))
+                        Text("Scan QR from `world pair`")
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(p.inkTertiary)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(WorldQuietButtonStyle(p))
+
+                TextField("Name (e.g. MacBook Pro)", text: $manualName)
+                    .font(.system(size: 14))
+                    .foregroundStyle(p.ink)
+                    .textInputAutocapitalization(.words)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 40)
+                    .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
+                            .strokeBorder(p.hairline, lineWidth: 0.75)
+                    }
+
+                TextField("Server URL (https://world-mac.tail….ts.net)", text: $manualURL)
+                    .font(.system(size: 13.5, design: .monospaced))
+                    .foregroundStyle(p.ink)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 40)
+                    .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
+                            .strokeBorder(p.hairline, lineWidth: 0.75)
+                    }
+
+                Button {
+                    let trimmed = manualURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    if let parsedURL = URL(string: trimmed),
+                       let pair = WorldServer.parsePairingURL(parsedURL) {
+                        state.addOrUpdateServer(name: pair.name, baseURL: pair.url)
+                    } else {
+                        state.addOrUpdateServer(name: manualName, baseURL: trimmed)
+                    }
+                    manualName = ""
+                    manualURL = ""
+                    dismiss()
+                } label: {
+                    Text("Add Computer")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(WorldPrimaryButtonStyle(p))
+                .disabled(manualURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .opacity(manualURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.45 : 1.0)
+
+                if let scanError {
+                    Text(scanError)
+                        .font(.system(size: 12))
+                        .foregroundStyle(p.danger)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(14)
+            .worldSurface(p, radius: WorldRadius.card)
+        }
+    }
+
+    // MARK: - Appearance (Desktop-matched segmented control)
+
+    private var appearanceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Appearance")
+                .worldSectionHeader(p)
+                .padding(.horizontal, 4)
+
+            HStack(spacing: 4) {
+                ForEach(AppearanceMode.allCases) { mode in
+                    let active = state.appearance == mode
+                    Button {
+                        state.setAppearance(mode)
+                    } label: {
+                        Text(mode.label)
+                            .font(.system(size: 13, weight: active ? .semibold : .medium))
+                            .foregroundStyle(active ? p.ink : p.inkSecondary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 32)
+                            .background {
+                                if active {
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(p.surface)
+                                        .overlay {
+                                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                                .strokeBorder(
+                                                    LinearGradient(
+                                                        colors: [p.rimTop, p.rimBottom],
+                                                        startPoint: .top,
+                                                        endPoint: .bottom
+                                                    ),
+                                                    lineWidth: 0.75
+                                                )
+                                        }
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(4)
+            .background(p.canvas, in: RoundedRectangle(cornerRadius: WorldRadius.panel, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: WorldRadius.panel, style: .continuous)
+                    .strokeBorder(p.hairline, lineWidth: 0.75)
+            }
+        }
+    }
+
+    // MARK: - Color Theme (Desktop World 6-preset swatch grid)
+
+    private var colorThemeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Color Theme")
+                    .worldSectionHeader(p)
+                Spacer()
+                Text("Applies to app & widgets")
+                    .font(.system(size: 11))
+                    .foregroundStyle(p.inkTertiary)
+            }
+            .padding(.horizontal, 4)
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(ThemePreset.allCases) { preset in
+                    themeCard(preset)
+                }
+            }
+        }
+    }
+
+    private func themeCard(_ preset: ThemePreset) -> some View {
+        let active = state.themePreset == preset
+        let preview = WorldPalette.themed(dark: p.dark, preset: preset)
+        let dots: [Color] = [preview.accent, preview.live, preview.pending, preview.danger, preview.inkSecondary]
+
+        return Button {
+            state.setThemePreset(preset)
+        } label: {
+            VStack(alignment: .leading, spacing: 8) {
+                // Mini preview swatch bar matching desktop settings_view.rs
+                HStack(spacing: 5) {
+                    ForEach(Array(dots.enumerated()), id: \.offset) { _, color in
+                        Circle()
+                            .fill(color)
+                            .frame(width: 7, height: 7)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(preview.bgDeep, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(preview.hairline, lineWidth: 0.5)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(preset.name)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(p.ink)
+                    Text(preset.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundStyle(p.inkTertiary)
+                        .lineLimit(1)
+                }
+            }
+            .padding(11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .worldSurface(
+                p,
+                radius: WorldRadius.card,
+                border: active ? p.accent : nil,
+                borderWidth: active ? 1.5 : 0.75
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 

@@ -3,57 +3,50 @@ import UIKit
 
 struct DisplaysTabView: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.worldPalette) private var p
     @Binding var showServersSheet: Bool
 
     var body: some View {
         NavigationStack {
-            Group {
+            ZStack {
+                p.bgDeep.ignoresSafeArea()
+
                 if state.displays.isEmpty {
-                    ContentUnavailableView {
-                        Label(
-                            state.isOffline ? "Computer Offline" : "No Live Displays",
-                            systemImage: state.isOffline ? "wifi.slash" : "rectangle.on.rectangle"
-                        )
-                    } description: {
-                        Text(
-                            state.isOffline
-                                ? "Reconnect your computer or check Tailscale."
-                                : "When an agent opens a display on this computer, you can watch it live and take over here."
-                        )
-                    } actions: {
-                        Button("Refresh") {
-                            Task { await state.refreshAll() }
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            Spacer(minLength: 48)
+                            WorldEmptyCard(
+                                icon: state.isOffline ? "wifi.slash" : "rectangle.on.rectangle",
+                                title: state.isOffline ? "Computer Offline" : "No Live Displays",
+                                message: state.isOffline
+                                    ? "Reconnect your computer or check Tailscale."
+                                    : "When an agent opens a display on this computer, you can watch it live and take over here.",
+                                actionLabel: "Refresh"
+                            ) {
+                                Task { await state.refreshAll() }
+                            }
                         }
-                        .buttonStyle(.bordered)
+                    }
+                    .refreshable {
+                        await state.refreshAll()
                     }
                 } else {
-                    List(state.displays) { display in
-                        NavigationLink {
-                            DisplayDetailView(display: display)
-                                .environmentObject(state)
-                        } label: {
-                            HStack(spacing: 12) {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(Color.secondary.opacity(0.14))
-                                    .frame(width: 44, height: 32)
-                                    .overlay {
-                                        Image(systemName: display.isHumanTakeover ? "hand.raised.fill" : "sparkles")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(display.isHumanTakeover ? Color.orange : Color.accentColor)
-                                    }
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(display.name)
-                                        .font(.body.weight(.medium))
-                                    Text("\(display.width) × \(display.height) · \(display.isHumanTakeover ? "You are in control" : "Agent active")")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        LazyVStack(spacing: 10) {
+                            ForEach(state.displays) { display in
+                                NavigationLink {
+                                    DisplayDetailView(display: display)
+                                        .environmentObject(state)
+                                } label: {
+                                    displayRow(display)
                                 }
+                                .buttonStyle(.plain)
                             }
-                            .padding(.vertical, 2)
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 12)
+                        .padding(.bottom, 24)
                     }
-                    .listStyle(.insetGrouped)
                     .refreshable {
                         await state.refreshAll()
                     }
@@ -69,15 +62,60 @@ struct DisplaysTabView: View {
                         Task { await state.refreshAll() }
                     } label: {
                         Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(p.inkSecondary)
                     }
                 }
             }
         }
     }
+
+    private func displayRow(_ display: DisplayInfo) -> some View {
+        let human = display.isHumanTakeover
+        return HStack(spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
+                    .fill(p.bgDeep)
+                    .frame(width: 48, height: 34)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
+                            .strokeBorder(human ? p.pending : p.hairlineStrong, lineWidth: human ? 1.25 : 0.75)
+                    }
+                Image(systemName: human ? "hand.raised.fill" : "display")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(human ? p.pending : p.inkSecondary)
+            }
+
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    WorldStatusDot(color: human ? p.pending : p.live, size: 7)
+                    Text(display.name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .tracking(-0.15)
+                        .foregroundStyle(p.ink)
+                        .lineLimit(1)
+                }
+                Text("\(display.width) × \(display.height) · \(human ? "You have control" : "Agent in control")")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(human ? p.pending : p.inkSecondary)
+                    .lineLimit(1)
+            }
+
+            Spacer(minLength: 4)
+
+            Image(systemName: "chevron.right")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(p.inkTertiary)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .worldSurface(p, radius: WorldRadius.card)
+    }
 }
 
 struct DisplayDetailView: View {
     @EnvironmentObject private var state: AppState
+    @Environment(\.worldPalette) private var p
     @State var display: DisplayInfo
 
     @State private var frameImage: UIImage?
@@ -86,28 +124,57 @@ struct DisplayDetailView: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        VStack(spacing: 14) {
-            frameCanvas
-                .padding(.horizontal, 12)
+        ZStack {
+            p.bgDeep.ignoresSafeArea()
 
-            controlBar
-                .padding(.horizontal, 16)
+            ScrollView {
+                VStack(spacing: 14) {
+                    // Desktop-matched header + stage card
+                    VStack(spacing: 0) {
+                        stageHeader
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 11)
 
-            if display.isHumanTakeover {
-                inputBar
-                    .padding(.horizontal, 16)
+                        Rectangle()
+                            .fill(p.hairline)
+                            .frame(height: 0.5)
+
+                        frameCanvas
+                            .padding(10)
+                    }
+                    .worldSurface(
+                        p,
+                        radius: WorldRadius.frame,
+                        fill: p.canvas,
+                        border: display.isHumanTakeover ? p.pending : nil,
+                        borderWidth: display.isHumanTakeover ? 1.25 : 0.75
+                    )
+                    .padding(.horizontal, 14)
+
+                    if display.isHumanTakeover {
+                        inputBar
+                            .padding(.horizontal, 14)
+                    }
+
+                    if let errorMessage {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(p.danger)
+                            Text(errorMessage)
+                                .font(.system(size: 12.5))
+                                .foregroundStyle(p.danger)
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(p.danger.opacity(0.12), in: RoundedRectangle(cornerRadius: WorldRadius.panel, style: .continuous))
+                        .padding(.horizontal, 14)
+                    }
+                }
+                .padding(.top, 12)
+                .padding(.bottom, 24)
             }
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .padding(.horizontal, 16)
-            }
-
-            Spacer(minLength: 8)
         }
-        .padding(.top, 12)
         .navigationTitle(display.name)
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -118,17 +185,61 @@ struct DisplayDetailView: View {
         }
     }
 
+    private var stageHeader: some View {
+        let human = display.isHumanTakeover
+        return HStack(spacing: 10) {
+            WorldStatusDot(color: human ? p.pending : p.live, size: 8)
+
+            VStack(alignment: .leading, spacing: 1) {
+                Text(human ? "You have control" : "Agent in control")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(human ? p.pending : p.ink)
+                Text("\(display.width) × \(display.height)\(human ? " · Tap screen to click" : " · Live view")")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(p.inkTertiary)
+            }
+
+            Spacer(minLength: 6)
+
+            if human {
+                Button {
+                    Task { await toggleControl(takeover: false) }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.uturn.backward")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Hand Back")
+                    }
+                }
+                .buttonStyle(WorldPrimaryButtonStyle(p, compact: true))
+                .disabled(isBusy)
+            } else {
+                Button {
+                    Task { await toggleControl(takeover: true) }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.system(size: 11.5, weight: .semibold))
+                        Text("Take Over")
+                    }
+                }
+                .buttonStyle(WorldQuietButtonStyle(p, compact: true))
+                .disabled(isBusy)
+            }
+        }
+    }
+
     private var frameCanvas: some View {
         GeometryReader { geo in
             ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.black.opacity(0.92))
+                RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
+                    .fill(p.bgDeep)
 
                 if let frameImage {
                     Image(uiImage: frameImage)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous))
                         .contentShape(Rectangle())
                         .gesture(
                             SpatialTapGesture()
@@ -140,74 +251,59 @@ struct DisplayDetailView: View {
                         )
                 } else {
                     ProgressView()
-                        .tint(.white)
+                        .tint(p.inkSecondary)
                 }
             }
         }
         .aspectRatio(CGFloat(max(display.width, 1)) / CGFloat(max(display.height, 1)), contentMode: .fit)
-        .overlay(alignment: .topLeading) {
-            Text(display.isHumanTakeover ? "Your turn" : "Agent active")
-                .font(.caption2.weight(.semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .foregroundStyle(.white)
-                .background((display.isHumanTakeover ? Color.orange : Color.black.opacity(0.65)), in: Capsule())
-                .padding(10)
-        }
-    }
-
-    private var controlBar: some View {
-        HStack(spacing: 10) {
-            if display.isHumanTakeover {
-                Button {
-                    Task { await toggleControl(takeover: false) }
-                } label: {
-                    Label("Hand Back", systemImage: "arrow.uturn.backward")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .disabled(isBusy)
-            } else {
-                Button {
-                    Task { await toggleControl(takeover: true) }
-                } label: {
-                    Label("Take Over", systemImage: "hand.raised.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(isBusy)
-            }
+        .overlay {
+            RoundedRectangle(cornerRadius: WorldRadius.control, style: .continuous)
+                .strokeBorder(
+                    display.isHumanTakeover ? p.pending : p.hairline,
+                    lineWidth: display.isHumanTakeover ? 1.5 : 0.75
+                )
         }
     }
 
     private var inputBar: some View {
         HStack(spacing: 8) {
             TextField("Type into display…", text: $typeText)
-                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 14))
+                .foregroundStyle(p.ink)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
                 .submitLabel(.send)
                 .onSubmit {
                     Task { await sendTypedText() }
                 }
-
-            Button("Send") {
-                Task { await sendTypedText() }
-            }
-            .buttonStyle(.bordered)
-            .disabled(typeText.isEmpty)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 38)
+                .worldSurface(p, radius: WorldRadius.control)
 
             Button {
                 Task { await sendKey("Return") }
             } label: {
                 Image(systemName: "return")
+                    .font(.system(size: 13, weight: .medium))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(WorldQuietButtonStyle(p, compact: true))
+
+            Button {
+                Task { await sendTypedText() }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(typeText.isEmpty ? p.inkTertiary : Color.white)
+                    .frame(width: 34, height: 34)
+                    .background(typeText.isEmpty ? p.surface : p.accent, in: Circle())
+                    .overlay {
+                        if typeText.isEmpty {
+                            Circle().strokeBorder(p.hairlineStrong, lineWidth: 0.75)
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            .disabled(typeText.isEmpty)
         }
     }
 
