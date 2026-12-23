@@ -305,7 +305,8 @@ fn server_pane(s: &HostState, p: Palette) -> El {
     let ts_connecting = ts_enabled
         && !ts_connected
         && !ts_needs_auth
-        && (online || transition.is_some());
+        && (s.snap.tailscale_mode.is_some()
+            || matches!(transition, Some(crate::DaemonTransition::SwitchingTailscale | crate::DaemonTransition::Starting)));
     let auth_url = s.snap.tailscale_auth_url.clone();
     let has_node_info = s.snap.tailscale_url.is_some()
         || s.snap.tailscale_dns.is_some()
@@ -343,6 +344,8 @@ fn server_pane(s: &HostState, p: Palette) -> El {
         "Sign in to Tailscale"
     } else if ts_connecting {
         "Connecting to Tailscale…"
+    } else if online {
+        "Tailscale not connected"
     } else {
         "Tailscale standby"
     };
@@ -662,21 +665,34 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                                 .gap(2.0)
                                 .child(text("Anonymous Telemetry").font(ty::CONTROL).color(p.ink))
                                 .child(
-                                    text("Sends coarse, anonymized feature counts (never IPs, titles, URLs, or screen data) so we know what features are used and what to improve.")
+                                    text("Sends basic anonymous usage counts to help improve World. Read the docs to see exactly what's collected.")
                                         .font(ty::LABEL)
                                         .color(p.ink_tertiary)
                                         .wrap(),
                                 ),
                         )
-                        .child(quiet_button(
-                            p,
-                            "telemetry-toggle-btn",
-                            if s.settings.telemetry_enabled { "Turn Off" } else { "Turn On" },
-                            |s: &mut HostState, _| {
-                                s.settings.telemetry_enabled = !s.settings.telemetry_enabled;
-                                s.settings.save();
-                            },
-                        )),
+                        .child(
+                            row()
+                                .gap(8.0)
+                                .center_y()
+                                .child(quiet_button(
+                                    p,
+                                    "telemetry-docs-btn",
+                                    "Docs",
+                                    |_: &mut HostState, _| {
+                                        crate::open_url_detached("https://world.abhia.dev/docs/telemetry/");
+                                    },
+                                ))
+                                .child(quiet_button(
+                                    p,
+                                    "telemetry-toggle-btn",
+                                    if s.settings.telemetry_enabled { "Turn Off" } else { "Turn On" },
+                                    |s: &mut HostState, _| {
+                                        s.settings.telemetry_enabled = !s.settings.telemetry_enabled;
+                                        s.settings.save();
+                                    },
+                                )),
+                        ),
                 )),
         )
         .child(updates_card(s, p))

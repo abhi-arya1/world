@@ -80,8 +80,12 @@ impl DaemonSupervisor {
         let sup = Self {
             child: Arc::new(Mutex::new(None)),
         };
-        if http_get("/me").is_none() {
+        let snap = fetch_snapshot();
+        if !snap.online {
             sup.spawn_child(tailscale);
+        } else if tailscale && snap.tailscale_mode.is_none() && snap.tailscale_ip.is_none() && snap.tailscale_auth_url.is_none() {
+            // Existing daemon was started without --tailscale (e.g. from an older login service); restart with Tailscale.
+            sup.restart(true);
         }
         sup
     }
@@ -106,6 +110,33 @@ impl DaemonSupervisor {
     }
 
     pub fn stop(&self) {
+        // Stop any OS-managed login service first so launchd/systemd doesn't immediately respawn the daemon
+        #[cfg(target_os = "macos")]
+        {
+            if let Ok(home) = std::env::var("HOME") {
+                let plist = PathBuf::from(&home).join("Library/LaunchAgents/dev.world.server.plist");
+                if plist.exists() {
+                    let uid = unsafe { libc_geteuid() };
+                    let domain = format!("gui/{uid}");
+                    let _ = Command::new("launchctl")
+                        .args(["bootout", &domain, &plist.to_string_lossy()])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = Command::new("systemctl")
+                .args(["--user", "stop", "world.service"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut c) = guard.take() {
                 let _ = c.kill();
@@ -115,7 +146,7 @@ impl DaemonSupervisor {
         // Also stop any detached daemon & bundled world-tsnet helper
         let _ = Command::new("pkill").args(["-f", "world server run"]).status();
         let _ = Command::new("pkill").args(["-f", "world-tsnet"]).status();
-        std::thread::sleep(Duration::from_millis(180));
+        std::thread::sleep(Duration::from_millis(220));
     }
 
     fn spawn_child(&self, tailscale: bool) {
@@ -150,18 +181,24 @@ impl Drop for DaemonSupervisor {
     }
 }
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    #[link_name = "geteuid"]
+    fn libc_geteuid() -> u32;
+}
+
 pub fn find_world_binary() -> Option<PathBuf> {
+    if let Ok(home) = std::env::var("HOME") {
+        let local = PathBuf::from(home).join(".local/bin/world");
+        if local.is_file() {
+            return Some(local);
+        }
+    }
     let candidates = ["/opt/homebrew/bin/world", "/usr/local/bin/world"];
     for c in candidates {
         let p = PathBuf::from(c);
         if p.is_file() {
             return Some(p);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let local = PathBuf::from(home).join(".local/bin/world");
-        if local.is_file() {
-            return Some(local);
         }
     }
     Some(PathBuf::from("world"))

@@ -588,6 +588,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             .w_full()
             .h(32.0)
             .px(10.0)
+            .mb(2.0)
             .gap(9.0)
             .center_y()
             .radius(rad::ROW)
@@ -648,18 +649,14 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
         let any_human = s.snap.displays.iter().any(|d| d.control == "human");
         disp_nav = disp_nav.child(
             row()
-                .h(18.0)
-                .px(6.0)
-                .gap(4.0)
                 .center_y()
-                .radius(9.0)
-                .fill(p.surface)
+                .gap(5.0)
                 .child(
                     el().size(5.0, 5.0)
                         .radius(3.0)
                         .fill(if any_human { p.pending } else { p.live }),
                 )
-                .child(text(disp_count.to_string()).font(ty::LABEL).color(p.ink_secondary)),
+                .child(text(disp_count.to_string()).font(ty::MONO).color(p.ink_tertiary)),
         );
     }
     rail = rail.child(disp_nav);
