@@ -8,7 +8,7 @@
 
 use std::sync::OnceLock;
 
-use rune::{Color, El, Icon, Pixels, Shadow, SystemMaterial, Transition, col, el, icon, oklch, row, text};
+use rune::{Color, El, Icon, Pixels, Shadow, SystemMaterial, col, el, icon, oklch, row, text};
 
 use crate::icons;
 use crate::settings::{AppSettings, ThemePreset};
