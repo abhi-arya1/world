@@ -971,9 +971,9 @@ pub(crate) async fn handle_widgets(
                 );
             }
         }
-        WidgetsCmd::Set { id, json } => {
+        WidgetsCmd::Set { id, widget_json, json_output } => {
             widgets::validate_widget_id(&id)?;
-            let raw = match json {
+            let raw = match widget_json {
                 Some(s) => s,
                 None => {
                     use std::io::Read;
@@ -987,7 +987,7 @@ pub(crate) async fn handle_widgets(
             let payload: serde_json::Value =
                 serde_json::from_str(&raw).context("widget spec must be valid JSON")?;
             let v = c.raw_json(Method::PUT, &format!("/widgets/{id}"), Some(&payload)).await?;
-            if json_mode {
+            if json_output {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 let title = v

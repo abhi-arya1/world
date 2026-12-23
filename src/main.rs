@@ -640,8 +640,11 @@ pub(crate) enum WidgetsCmd {
         /// Widget slug ID (letters, digits, '-' or '_')
         id: String,
         /// Widget JSON payload (if omitted, reads JSON from stdin)
-        #[arg(long)]
-        json: Option<String>,
+        #[arg(long = "json", value_name = "JSON")]
+        widget_json: Option<String>,
+        /// Output machine-readable JSON
+        #[arg(id = "json", long = "json-output")]
+        json_output: bool,
     },
     /// Fetch a single widget spec by ID
     Get {
@@ -2295,6 +2298,26 @@ Available JSON `op`s: `click` (`x,y,button,clicks,count,gap_ms,modifiers`), `mov
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn widget_set_json_input_and_json_output_are_independent() {
+        let payload = r#"{"title":"Agent Status"}"#;
+        for (options, output, input) in [
+            (vec!["widgets", "set", "agent-status"], false, None),
+            (vec!["--json", "widgets", "set", "agent-status"], true, None),
+            (vec!["widgets", "set", "agent-status", "--json", payload], false, Some(payload)),
+            (vec!["--json", "widgets", "set", "agent-status", "--json", payload], true, Some(payload)),
+            (vec!["widgets", "set", "agent-status", "--json-output", "--json", payload], true, Some(payload)),
+        ] {
+            let cli = Cli::try_parse_from(std::iter::once("world").chain(options)).unwrap();
+            assert_eq!(cli.json, output);
+            let Command::Widgets { cmd: WidgetsCmd::Set { widget_json, json_output, .. } } = cli.cmd else {
+                panic!("expected widgets set");
+            };
+            assert_eq!(widget_json.as_deref(), input);
+            assert_eq!(json_output, output);
+        }
+    }
 
     #[test]
     fn parse_region_ok_and_err() {
