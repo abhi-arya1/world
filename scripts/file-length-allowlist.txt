@@ -10,7 +10,7 @@
 src/platform/macos.rs 3243
 src/main.rs 2650
 src/server/mod.rs 2496
-src/widgets.rs 2026
+src/widgets.rs 1800
 src/displays.rs 1762
 src/mcp.rs 1717
 src/platform/cdp.rs 1563

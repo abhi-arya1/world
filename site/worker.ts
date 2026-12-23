@@ -307,6 +307,8 @@ async function handleTelemetryPost(request: Request, env: Env, ctx: ExecutionCon
 
 const PUSH_MAX_BYTES = 4096;
 const PUSH_MAX_PER_HOUR = 240;
+const PUSH_IP_MAX_PER_HOUR = 300;
+const PUSH_IP_BAD_TOKEN_MAX_PER_HOUR = 20;
 
 let cachedApnsJwt: { token: string; exp: number; kid: string } | null = null;
 
@@ -361,7 +363,7 @@ async function getApnsJwt(env: Env): Promise<string> {
   return token;
 }
 
-async function handlePushPost(request: Request, env: Env): Promise<Response> {
+async function handlePushPost(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const contentLength = Number(request.headers.get("content-length") || "0");
   if (contentLength > PUSH_MAX_BYTES) {
     return json({ ok: false, error: "payload_too_large" }, 413);
@@ -400,8 +402,40 @@ async function handlePushPost(request: Request, env: Env): Promise<Response> {
   const widgetId = cleanStr(parsed.widget_id, 64);
   const target = cleanStr(parsed.target, 160);
   const serverName = cleanStr(parsed.server_name, 80);
+  const rawCollapse = typeof parsed.collapse_id === "string"
+    ? parsed.collapse_id
+    : typeof parsed.apns_collapse_id === "string"
+      ? parsed.apns_collapse_id
+      : (request.headers.get("apns-collapse-id") || "");
+  const collapseId = rawCollapse.trim().replace(/[^A-Za-z0-9._-]/g, "").slice(0, 64);
 
-  // Rate limit by hashed device token (never persisted in plaintext)
+  // 1) Per-IP rate limit + BadDeviceToken abuse cooldown (hashed IP, never stored plaintext)
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  const ipHash = (await sha256Hex(`world-push-ip-v1:${ip}`)).slice(0, 24);
+  const nowSec = Math.floor(Date.now() / 1000);
+  const badWindowStart = Math.floor(nowSec / 3600) * 3600;
+  const badRow = await env.WORLD_DB
+    .prepare(`SELECT count FROM rate_limits WHERE key = ? AND window_start = ?`)
+    .bind(`push:bad:${ipHash}`, badWindowStart)
+    .first<{ count: number }>();
+  if ((badRow?.count ?? 0) >= PUSH_IP_BAD_TOKEN_MAX_PER_HOUR) {
+    const retryAfter = badWindowStart + 3600 - nowSec;
+    return json(
+      { ok: false, error: "ip_temporarily_blocked", retry_after_seconds: retryAfter },
+      429,
+      { "retry-after": String(retryAfter) },
+    );
+  }
+  const ipCheck = await checkAndIncrementLimit(env.WORLD_DB, `push:ip:${ipHash}`, 3600, PUSH_IP_MAX_PER_HOUR);
+  if (!ipCheck.ok) {
+    return json(
+      { ok: false, error: "rate_limited", retry_after_seconds: ipCheck.retryAfter },
+      429,
+      { "retry-after": String(ipCheck.retryAfter) },
+    );
+  }
+
+  // 2) Per-device-token rate limit (hashed, never persisted in plaintext)
   const tokHash = (await sha256Hex(`world-push-v1:${deviceToken}`)).slice(0, 24);
   const hourCheck = await checkAndIncrementLimit(env.WORLD_DB, `push:h:${tokHash}`, 3600, PUSH_MAX_PER_HOUR);
   if (!hourCheck.ok) {
@@ -442,15 +476,20 @@ async function handlePushPost(request: Request, env: Env): Promise<Response> {
   if (widgetId) apnsPayload.world_widget_id = widgetId;
   if (target) apnsPayload.world_target = target;
 
+  const apnsHeaders: Record<string, string> = {
+    authorization: `bearer ${jwt}`,
+    "apns-topic": topic,
+    "apns-push-type": "alert",
+    "apns-priority": silent ? "5" : "10",
+    "content-type": "application/json",
+  };
+  if (collapseId) {
+    apnsHeaders["apns-collapse-id"] = collapseId;
+  }
+
   const apnsRes = await fetch(`${apnsHost}/3/device/${deviceToken}`, {
     method: "POST",
-    headers: {
-      authorization: `bearer ${jwt}`,
-      "apns-topic": topic,
-      "apns-push-type": "alert",
-      "apns-priority": silent ? "5" : "10",
-      "content-type": "application/json",
-    },
+    headers: apnsHeaders,
     body: JSON.stringify(apnsPayload),
   });
 
@@ -465,7 +504,11 @@ async function handlePushPost(request: Request, env: Env): Promise<Response> {
   } catch {}
 
   // BadDeviceToken / Unregistered -> 410 so server prunes stale tokens
+  // Also increment per-IP bad-token counter so random-token DDoS gets blocked quickly.
   if (apnsRes.status === 410 || reason === "BadDeviceToken" || reason === "Unregistered") {
+    ctx.waitUntil(
+      checkAndIncrementLimit(env.WORLD_DB, `push:bad:${ipHash}`, 3600, PUSH_IP_BAD_TOKEN_MAX_PER_HOUR).catch(() => {}),
+    );
     return json({ ok: false, error: reason, prune: true }, 410);
   }
   return json({ ok: false, error: reason, apns_status: apnsRes.status }, 502);
@@ -532,7 +575,7 @@ export default {
 
     if (lowerPath === "/push" || lowerPath === "/push/") {
       if (request.method === "POST") {
-        return handlePushPost(request, env);
+        return handlePushPost(request, env, ctx);
       }
       return json({ ok: false, error: "method_not_allowed" }, 405, { allow: "POST" });
     }

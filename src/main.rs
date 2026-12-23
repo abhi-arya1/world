@@ -23,6 +23,7 @@ mod ui;
 mod update;
 mod displays;
 mod web_ui;
+mod push_delivery;
 mod widgets;
 
 use cli_parse::*;
