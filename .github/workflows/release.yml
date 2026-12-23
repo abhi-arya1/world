@@ -213,10 +213,15 @@ jobs:
           ASSETS=(artifacts/*.tar.gz artifacts/SHA256SUMS.txt)
           if ls artifacts/*.dmg >/dev/null 2>&1; then ASSETS+=(artifacts/*.dmg); fi
           if ls artifacts/*.zip >/dev/null 2>&1; then ASSETS+=(artifacts/*.zip); fi
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "${ASSETS[@]}" --clobber
           else
             gh release create "$TAG" -R "$GITHUB_REPOSITORY" "${ASSETS[@]}" \
               --title "world $TAG" \
-              --generate-notes
+              --generate-notes \
+              "${PRERELEASE_FLAG[@]}"
           fi
