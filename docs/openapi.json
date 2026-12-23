@@ -2075,6 +2075,14 @@
               "string",
               "null"
             ]
+          },
+          "webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Optional per-item webhook URL (SSRF-validated) fired on lifecycle/action events."
           }
         }
       },
@@ -2122,6 +2130,14 @@
               "string",
               "null"
             ]
+          },
+          "webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Optional per-item webhook URL (SSRF-validated) fired on lifecycle/action events."
           }
         }
       },
@@ -2671,7 +2687,8 @@
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Event patterns to subscribe to (supports \"*\", globs like \"activity.*\" / \"display.*\" / \"widget.*\" / \"notification.*\", and aliases \"ask\", \"approval\", \"widget\", \"space\", \"app\")."
           },
           "enabled": {
             "type": "boolean"
@@ -2882,6 +2899,14 @@
           },
           "updated_at_ms": {
             "type": "integer"
+          },
+          "webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Optional per-item webhook URL (SSRF-validated) fired on lifecycle/action events."
           }
         }
       },
@@ -2978,6 +3003,14 @@
               "string",
               "null"
             ]
+          },
+          "webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Optional per-item webhook URL (SSRF-validated) fired on lifecycle/action events."
           }
         }
       },
@@ -3047,6 +3080,14 @@
           },
           "created_at_ms": {
             "type": "integer"
+          },
+          "webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Optional per-item webhook URL (SSRF-validated) fired on lifecycle/action events."
           }
         }
       },
@@ -3090,6 +3131,14 @@
               "string",
               "null"
             ]
+          },
+          "webhook_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uri",
+            "description": "Optional per-item webhook URL (SSRF-validated) fired on lifecycle/action events."
           }
         }
       },

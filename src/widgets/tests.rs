@@ -89,6 +89,7 @@ fn widget_crud_roundtrip() {
             open_target: Some("app:triage-deck".into()),
             refresh_secs: Some(60),
             notify: Some("Deploy healthy: 4/4 live".into()),
+            webhook_url: None,
         },
     )
     .unwrap();
@@ -190,6 +191,7 @@ fn widget_schema_is_complete_and_examples_validate() {
             open_target: req.open_target,
             refresh_secs: req.refresh_secs,
             notify: req.notify,
+            webhook_url: None,
             updated_at_ms: 0,
         };
         let warnings = validate_widget_spec(&spec);
@@ -277,6 +279,7 @@ fn validate_widget_spec_gives_soft_hints_and_allows_creative_layouts() {
         open_target: None,
         refresh_secs: Some(5),
         notify: None,
+        webhook_url: None,
         updated_at_ms: 0,
     };
 
@@ -395,6 +398,7 @@ fn v2_composable_primitives_preview_and_sanity_bounds() {
             open_target: None,
             refresh_secs: Some(300),
             notify: None,
+            webhook_url: None,
         },
     )
     .expect("v2 hide_header composable widget should save cleanly");
@@ -446,6 +450,7 @@ fn v2_composable_primitives_preview_and_sanity_bounds() {
             open_target: None,
             refresh_secs: None,
             notify: None,
+            webhook_url: None,
         },
     );
     assert!(deep_res.is_err());
@@ -474,6 +479,7 @@ fn v2_composable_primitives_preview_and_sanity_bounds() {
             open_target: None,
             refresh_secs: None,
             notify: None,
+            webhook_url: None,
         },
     );
     assert!(bad_img.is_err());
@@ -503,6 +509,7 @@ fn v2_composable_primitives_preview_and_sanity_bounds() {
             open_target: None,
             refresh_secs: None,
             notify: None,
+            webhook_url: None,
         },
     );
     assert!(huge_res.is_err());
@@ -553,6 +560,7 @@ fn render_widget_ascii_preview_renders_box_and_warnings() {
         open_target: None,
         refresh_secs: Some(60),
         notify: None,
+        webhook_url: None,
         updated_at_ms: 0,
     };
 
@@ -593,6 +601,7 @@ fn notification_dedupe_key_replaces_in_place_and_reports_warning() {
         target: None,
         silent: false,
         dedupe_key: Some("ci-run-42".into()),
+        webhook_url: None,
     })
     .unwrap();
     assert!(!out1.replaced);
@@ -621,6 +630,7 @@ fn notification_dedupe_key_replaces_in_place_and_reports_warning() {
         target: None,
         silent: false,
         dedupe_key: Some("ci-run-42".into()),
+        webhook_url: None,
     })
     .unwrap();
     assert!(out2.replaced);

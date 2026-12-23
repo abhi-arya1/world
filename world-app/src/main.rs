@@ -1,5 +1,6 @@
 mod bridge;
 mod daemon;
+mod home_view;
 mod host_actions;
 mod host_view;
 mod hosts;
@@ -104,7 +105,6 @@ pub(crate) struct HostState {
     pub(crate) supervisor: Option<Arc<DaemonSupervisor>>,
     pub(crate) launcher: Option<AppHandle<PaletteState>>,
     pub(crate) window_rect: Arc<Mutex<Option<[f32; 4]>>>,
-    pub(crate) home_prompt: TextEdit,
     pub(crate) status_note: Option<String>,
     pub(crate) show_whats_new: bool,
     pub(crate) update_phase: updater::UpdatePhase,

@@ -16,6 +16,7 @@ pub struct NotifyArgs {
     pub target: Option<String>,
     pub silent: bool,
     pub dedupe_key: Option<String>,
+    pub webhook: Option<String>,
 }
 
 pub async fn handle_notify(
@@ -35,6 +36,7 @@ pub async fn handle_notify(
             "target": args.target,
             "silent": args.silent,
             "dedupe_key": args.dedupe_key,
+            "webhook_url": args.webhook,
         });
         let v = c.raw_json(Method::POST, "/notifications", Some(&payload)).await?;
         if json_mode {
@@ -68,7 +70,22 @@ pub async fn handle_notify(
         target: args.target,
         silent: args.silent,
         dedupe_key: args.dedupe_key,
+        webhook_url: args.webhook,
     })?;
+    if let Some(ref url) = outcome.notification.webhook_url {
+        crate::apps::dispatch_single_webhook(
+            url,
+            "notification_created",
+            serde_json::json!({
+                "id": outcome.notification.id,
+                "title": outcome.notification.title,
+                "body": outcome.notification.body,
+                "widget_id": outcome.notification.widget_id,
+                "dedupe_key": outcome.notification.dedupe_key,
+                "replaced": outcome.replaced,
+            }),
+        );
+    }
 
     if json_mode {
         println!(

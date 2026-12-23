@@ -22,6 +22,7 @@ Always pass `-D <display_id>` (or `WORLD_DISPLAY=<id>`) on interaction commands 
 | iPhone Live Activities | `world activity start\|update\|end\|ls` |
 | Browser DOM & auth fetch | `world [-D <id>] web dom\|eval\|click\|fill\|fetch\|captures` |
 | Reactive OS events | `world event kinds\|tail\|wait\|watch [--where app=Chrome] [--timeout 15s]` |
+| Unified webhooks | `world webhook add <url> --event "activity.*" --event "display.*"` (or `*`, plus per-item `webhook_url` / `--webhook`) |
 | Notifications | `world notify --title "..." --body "..." [--dedupe-key <k>]` (returns delivery report) |
 | Human approval gate | `world approve "Send email" --detail "..."` |
 | Glanceable mobile widgets | `world widget schema\|ls\|set [--preview|--dry-run]\|get\|rm` |

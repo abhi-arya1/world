@@ -698,6 +698,9 @@ pub(crate) enum Command {
         /// Optional deduplication / APNs collapse key (updates existing notification in place)
         #[arg(long)]
         dedupe_key: Option<String>,
+        /// Optional per-notification webhook URL fired when this notification is created
+        #[arg(long)]
+        webhook: Option<String>,
     },
 
     /// Print a direct pairing URL & QR code to connect World on iOS to this server

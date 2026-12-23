@@ -8,18 +8,6 @@ pub(crate) use inspect::{
 pub(crate) use palette::{PaletteState, palette_view, place_palette_centered};
 
 use crate::daemon;
-use crate::inspector;
-
-/// so any connected agent immediately knows the active Space, Display, and machine state.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct AskWorkspaceContext {
-    pub(crate) source: &'static str,
-    pub(crate) active_space: Option<String>,
-    pub(crate) active_display: Option<String>,
-    pub(crate) hostname: String,
-    pub(crate) spaces_count: usize,
-    pub(crate) displays_count: usize,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AskDelivery {
@@ -134,40 +122,6 @@ fn post_ask_and_check_delivery(
     }
 }
 
-fn build_workspace_ask_context(prompt: &str, ws: &AskWorkspaceContext) -> serde_json::Value {
-    let (intent, suggested_primitive) = inspector::infer_customizable_intent(prompt, false);
-    serde_json::json!({
-        "kind": "command_palette_ask",
-        "source": ws.source,
-        "intent": intent,
-        "suggested_primitive": suggested_primitive,
-        "active_space": ws.active_space,
-        "active_display": ws.active_display,
-        "hostname": ws.hostname,
-        "spaces_count": ws.spaces_count,
-        "displays_count": ws.displays_count,
-    })
-}
-
-pub(crate) fn dispatch_palette_ask(
-    prompt: String,
-    ws: AskWorkspaceContext,
-    on_done: Option<Box<dyn FnOnce(AskDelivery) + Send + 'static>>,
-) {
-    let trimmed = prompt.trim().to_string();
-    if trimmed.is_empty() {
-        return;
-    }
-    std::thread::spawn(move || {
-        let context = build_workspace_ask_context(&trimmed, &ws);
-        let delivery = post_ask_and_check_delivery("command-palette", &trimmed, context);
-        if let Some(cb) = on_done {
-            cb(delivery);
-        }
-    });
-}
-
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,25 +155,6 @@ mod tests {
             AskDelivery::Dispatched { ask_id: None, webhook_count: 2 }.status_line(),
             "Sent to 2 agents"
         );
-    }
-
-    #[test]
-    fn workspace_ask_context_populates_intent_and_active_fields() {
-        let ws = AskWorkspaceContext {
-            source: "home_capsule",
-            active_space: Some("triage-deck".into()),
-            active_display: Some("disp-123".into()),
-            hostname: "mbp".into(),
-            spaces_count: 2,
-            displays_count: 1,
-        };
-        let ctx = build_workspace_ask_context("make an iPhone widget for unread PRs", &ws);
-        assert_eq!(ctx["kind"], "command_palette_ask");
-        assert_eq!(ctx["source"], "home_capsule");
-        assert_eq!(ctx["intent"], "widget");
-        assert_eq!(ctx["suggested_primitive"], "world widget");
-        assert_eq!(ctx["active_space"], "triage-deck");
-        assert_eq!(ctx["active_display"], "disp-123");
     }
 }
 

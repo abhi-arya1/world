@@ -282,6 +282,7 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
 
     let event_watcher_task = events_bus.spawn_watcher(driver);
     let _apps_watcher_task = apps::spawn_fs_watcher(events_bus.clone());
+    let _webhook_dispatcher_task = apps::spawn_event_webhook_dispatcher(events_bus.clone());
     let record_tracer_task = state.recorder.spawn_event_tracer(events_bus.clone());
     let mod_runner_task = mods::spawn_event_mod_runner(events_bus, state.exec_enabled);
 

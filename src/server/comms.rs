@@ -163,18 +163,18 @@ pub(super) async fn dispatch_comms(
         let outcome = tokio::task::spawn_blocking(move || widgets::push_notification_outcome(req))
             .await
             .context("notification worker panicked")??;
-        state.events.emit(
-            "notification",
-            caller,
-            serde_json::json!({
-                "id": outcome.notification.id,
-                "title": outcome.notification.title,
-                "body": outcome.notification.body,
-                "widget_id": outcome.notification.widget_id,
-                "dedupe_key": outcome.notification.dedupe_key,
-                "replaced": outcome.replaced,
-            }),
-        );
+        let notif_payload = serde_json::json!({
+            "id": outcome.notification.id,
+            "title": outcome.notification.title,
+            "body": outcome.notification.body,
+            "widget_id": outcome.notification.widget_id,
+            "dedupe_key": outcome.notification.dedupe_key,
+            "replaced": outcome.replaced,
+        });
+        state.events.emit("notification_created", caller, notif_payload.clone());
+        if let Some(ref url) = outcome.notification.webhook_url {
+            apps::dispatch_single_webhook(url, "notification_created", notif_payload);
+        }
         return Ok(Some(json_resp(
             StatusCode::OK,
             &serde_json::json!({
@@ -307,7 +307,9 @@ async fn handle_widget_action(
     state
         .events
         .emit("widget.action", caller, event_payload.clone());
-    apps::dispatch_webhooks("widget.action", event_payload.clone());
+    if let Some(ref url) = spec.webhook_url {
+        apps::dispatch_single_webhook(url, "widget.action", event_payload.clone());
+    }
 
     let mut dispatched = serde_json::Map::new();
     if let Some(act) = &matched {
@@ -320,7 +322,6 @@ async fn handle_widget_action(
             )?;
             let ask_val = serde_json::to_value(&ask).unwrap_or_default();
             state.events.emit("ask_created", caller, ask_val.clone());
-            apps::dispatch_webhooks("ask", ask_val.clone());
             dispatched.insert("ask".into(), ask_val);
         }
         if let Some(target) = act.open.as_deref().map(str::trim).filter(|s| !s.is_empty()) {

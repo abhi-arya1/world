@@ -81,6 +81,7 @@ pub(super) fn check_and_handoff_if_sensitive(
         widget_id: None,
         target: Some(format!("world://displays/{disp_id}")),
         silent: false,
+        webhook_url: None,
     });
     Some(signal)
 }
@@ -123,7 +124,6 @@ pub(super) fn check_approve_action_gate(
         caller,
         serde_json::to_value(&rec).unwrap_or_default(),
     );
-    crate::apps::dispatch_webhooks("approval", serde_json::to_value(&rec).unwrap_or_default());
     Some(json_resp(
         StatusCode::FORBIDDEN,
         &serde_json::json!({

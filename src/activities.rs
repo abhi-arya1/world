@@ -145,6 +145,8 @@ pub struct ActivityRecord {
     pub needs_human: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
     pub state: String,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -184,6 +186,8 @@ pub struct StartActivityRequest {
     pub needs_human: bool,
     #[serde(default)]
     pub tone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -202,6 +206,8 @@ pub struct UpdateActivityRequest {
     pub needs_human: Option<bool>,
     #[serde(default)]
     pub tone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -299,6 +305,10 @@ pub fn start_activity(req: StartActivityRequest) -> Result<(ActivityRecord, Live
     let mut list = list_activities().unwrap_or_default();
     list.retain(|a| a.id != id);
 
+    let webhook_url = match req.webhook_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) => Some(crate::apps::validate_webhook_url(u)?),
+        None => None,
+    };
     let rec = ActivityRecord {
         id,
         title,
@@ -308,6 +318,7 @@ pub fn start_activity(req: StartActivityRequest) -> Result<(ActivityRecord, Live
         approval_id: clean_opt(req.approval_id, 64),
         needs_human: req.needs_human,
         tone: clean_opt(req.tone, 32),
+        webhook_url,
         state: "active".to_string(),
         created_at_ms: now,
         updated_at_ms: now,
@@ -341,6 +352,14 @@ pub fn update_activity(id: &str, req: UpdateActivityRequest) -> Result<(Activity
     if req.approval_id.is_some() { rec.approval_id = clean_opt(req.approval_id, 64); }
     if let Some(needs_human) = req.needs_human { rec.needs_human = needs_human; }
     if req.tone.is_some() { rec.tone = clean_opt(req.tone, 32); }
+    if let Some(raw_url) = req.webhook_url {
+        let trimmed = raw_url.trim();
+        rec.webhook_url = if trimmed.is_empty() {
+            None
+        } else {
+            Some(crate::apps::validate_webhook_url(trimmed)?)
+        };
+    }
     rec.state = "active".to_string();
     rec.updated_at_ms = now_ms();
     let updated = rec.clone();
@@ -377,7 +396,7 @@ pub fn end_activity(id: &str, req: EndActivityRequest) -> Result<(ActivityRecord
 /// Automatically update any active Live Activity linked to a decided approval gate so
 /// Lock Screen / Dynamic Island banners clear their Approve/Deny buttons even when
 /// decided from CLI, desktop app, or another device.
-pub fn resolve_activities_for_approval(approval_id: &str, approved: bool) -> Result<usize> {
+pub fn resolve_activities_for_approval(approval_id: &str, approved: bool) -> Result<Vec<ActivityRecord>> {
     let mut list = list_activities()?;
     let mut updated_records = Vec::new();
     let now = now_ms();
@@ -396,13 +415,13 @@ pub fn resolve_activities_for_approval(approval_id: &str, approved: bool) -> Res
         }
     }
     if updated_records.is_empty() {
-        return Ok(0);
+        return Ok(Vec::new());
     }
     save_activities(&list)?;
     for rec in &updated_records {
         let _ = fanout_live_activity_push(rec, "update");
     }
-    Ok(updated_records.len())
+    Ok(updated_records)
 }
 
 /// Register an iOS 17.2+ push-to-start token (starts Live Activities remotely even when app is killed).
@@ -576,7 +595,7 @@ mod tests {
         let (started, start_delivery) = start_activity(StartActivityRequest {
             id: "build-99".into(), title: "Shipping v0.5.0".into(), status: "compiling".into(),
             progress: Some(0.25), display_id: Some("disp-1".into()), approval_id: None,
-            needs_human: false, tone: Some("info".into()),
+            needs_human: false, tone: Some("info".into()), webhook_url: None,
         }).unwrap();
         assert_eq!(started.state, "active");
         assert_eq!(start_delivery.attempted, 0);
@@ -599,8 +618,8 @@ mod tests {
         assert_eq!(payload["content_state"]["needs_human"], true);
 
         // Deciding the linked approval clears needs_human + approval_id on the active activity
-        let resolved_count = resolve_activities_for_approval("appr-7", true).unwrap();
-        assert_eq!(resolved_count, 1);
+        let resolved = resolve_activities_for_approval("appr-7", true).unwrap();
+        assert_eq!(resolved.len(), 1);
         let after_approve = get_activity("build-99").unwrap().unwrap();
         assert!(!after_approve.needs_human);
         assert_eq!(after_approve.approval_id, None);

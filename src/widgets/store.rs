@@ -76,6 +76,10 @@ pub fn upsert_widget(id: &str, req: UpsertWidgetRequest) -> Result<WidgetSpec> {
     let dir = widgets_dir();
     config::ensure_private_dir(&dir)?;
 
+    let webhook_url = match req.webhook_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) => Some(crate::apps::validate_webhook_url(u)?),
+        None => None,
+    };
     let spec = WidgetSpec {
         id: id.to_string(),
         title: req.title.trim().to_string(),
@@ -92,6 +96,7 @@ pub fn upsert_widget(id: &str, req: UpsertWidgetRequest) -> Result<WidgetSpec> {
         open_target: req.open_target.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         refresh_secs: req.refresh_secs,
         notify: req.notify.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        webhook_url,
         updated_at_ms: now_ms(),
     };
 
@@ -111,6 +116,7 @@ pub fn upsert_widget(id: &str, req: UpsertWidgetRequest) -> Result<WidgetSpec> {
             widget_id: Some(spec.id.clone()),
             target: spec.open_target.clone(),
             silent: false,
+            webhook_url: None,
         });
     }
     Ok(spec)

@@ -9,7 +9,6 @@ use rune_psychoscript::{Data, Script, Sources};
 
 use crate::bridge::{make_script_palette, open_url_detached, world_script_options};
 use crate::design::{Palette, ty};
-use crate::overlays::{AskWorkspaceContext, dispatch_palette_ask};
 use crate::settings::{AppSettings, AppearanceMode};
 use crate::settings_view::{self, SettingsSection};
 use crate::{
@@ -58,38 +57,6 @@ impl HostState {
 
     pub(crate) fn wake_poller(&self) {
         wake_poll(&self.poll_waker);
-    }
-
-    pub(crate) fn ask_workspace_context(&self, source: &'static str) -> AskWorkspaceContext {
-        AskWorkspaceContext {
-            source,
-            active_space: self.active_app.clone(),
-            active_display: self.selected_display.clone(),
-            hostname: self.snap.hostname.clone(),
-            spaces_count: self.snap.apps.len(),
-            displays_count: self.snap.displays.len(),
-        }
-    }
-
-    pub(crate) fn submit_home_ask(&mut self) {
-        let prompt = self.home_prompt.text.trim().to_string();
-        if prompt.is_empty() {
-            return;
-        }
-        let ws = self.ask_workspace_context("home_capsule");
-        self.home_prompt.clear();
-        self.status_note = Some("Sending…".to_string());
-        let host = self.self_handle.clone();
-        dispatch_palette_ask(
-            prompt,
-            ws,
-            Some(Box::new(move |delivery| {
-                let line = delivery.status_line();
-                if let Some(h) = host {
-                    h.update(move |st, _| st.set_status_note(line));
-                }
-            })),
-        );
     }
 
     pub(crate) fn reload_user_config(&mut self) {
@@ -248,11 +215,6 @@ impl HostState {
             supervisor: None,
             launcher: None,
             window_rect: Arc::new(Mutex::new(None)),
-            home_prompt: {
-                let mut t = TextEdit::new("");
-                t.focused = true;
-                t
-            },
             status_note: None,
             show_whats_new: updater::consume_first_open_after_update(),
             update_phase: updater::UpdatePhase::Idle,

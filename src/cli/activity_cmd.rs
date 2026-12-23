@@ -27,6 +27,9 @@ pub enum ActivityCommand {
         needs_human: bool,
         #[arg(long)]
         tone: Option<String>,
+        /// Optional per-activity webhook URL fired on lifecycle transitions.
+        #[arg(long)]
+        webhook: Option<String>,
     },
     /// Update an active Live Activity and fan out to paired ActivityKit tokens.
     Update {
@@ -46,6 +49,9 @@ pub enum ActivityCommand {
         needs_human: Option<bool>,
         #[arg(long)]
         tone: Option<String>,
+        /// Optional per-activity webhook URL (updates or attaches webhook).
+        #[arg(long)]
+        webhook: Option<String>,
     },
     /// End a Live Activity and dismiss it on paired iOS devices.
     End {
@@ -72,6 +78,7 @@ pub async fn handle_activity(client: &Client, cmd: ActivityCommand, json_out: bo
             approval,
             needs_human,
             tone,
+            webhook,
         } => {
             let payload = serde_json::json!({
                 "id": id,
@@ -82,6 +89,7 @@ pub async fn handle_activity(client: &Client, cmd: ActivityCommand, json_out: bo
                 "approval_id": approval,
                 "needs_human": needs_human,
                 "tone": tone,
+                "webhook_url": webhook,
             });
             let v = client.raw_json(Method::POST, "/activities", Some(&payload)).await?;
             if json_out {
@@ -109,6 +117,7 @@ pub async fn handle_activity(client: &Client, cmd: ActivityCommand, json_out: bo
             approval,
             needs_human,
             tone,
+            webhook,
         } => {
             let payload = serde_json::json!({
                 "title": title,
@@ -118,6 +127,7 @@ pub async fn handle_activity(client: &Client, cmd: ActivityCommand, json_out: bo
                 "approval_id": approval,
                 "needs_human": needs_human,
                 "tone": tone,
+                "webhook_url": webhook,
             });
             let path = format!("/activities/{id}/update");
             let v = client.raw_json(Method::POST, &path, Some(&payload)).await?;

@@ -204,7 +204,6 @@ pub(super) async fn dispatch_apps(
                 caller,
                 serde_json::to_value(&rec).unwrap_or_default(),
             );
-            apps::dispatch_webhooks("ask", serde_json::to_value(&rec).unwrap_or_default());
             return Ok(Some(json_resp(
                 StatusCode::OK,
                 &serde_json::json!({ "ok": true, "ask": rec }),
@@ -243,7 +242,6 @@ pub(super) async fn dispatch_apps(
                 caller,
                 serde_json::to_value(&rec).unwrap_or_default(),
             );
-            apps::dispatch_webhooks("approval", serde_json::to_value(&rec).unwrap_or_default());
             return Ok(Some(json_resp(
                 StatusCode::OK,
                 &serde_json::json!({ "ok": true, "approval": rec }),
@@ -412,7 +410,24 @@ pub(super) async fn dispatch_apps(
                     format!("approval '{apr_id}' not found"),
                 )));
             };
-            let _ = crate::activities::resolve_activities_for_approval(apr_id, approved);
+            if let Ok(resolved) = crate::activities::resolve_activities_for_approval(apr_id, approved) {
+                for act in resolved {
+                    let act_payload = serde_json::json!({
+                        "id": act.id,
+                        "title": act.title,
+                        "status": act.status,
+                        "progress": act.progress,
+                        "display_id": act.display_id,
+                        "approval_id": act.approval_id,
+                        "needs_human": act.needs_human,
+                        "tone": act.tone,
+                    });
+                    state.events.emit("activity_updated", caller, act_payload.clone());
+                    if let Some(ref url) = act.webhook_url {
+                        apps::dispatch_single_webhook(url, "activity_updated", act_payload);
+                    }
+                }
+            }
             state.events.emit(
                 "approval_decided",
                 caller,

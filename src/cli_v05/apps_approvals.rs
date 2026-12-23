@@ -258,14 +258,17 @@ pub(crate) async fn handle_approve(
     let rec = apps::create_approval(app, action, parsed_detail, Some("cli".to_string()))?;
     let poll_timeout = timeout.max(Duration::from_secs(35));
     let c = Client::resolve(server_arg, poll_timeout, autostart).await?;
-    let _ = c
+    let emitted = c
         .events_emit(&EventEmitRequest {
             kind: "approval_requested".to_string(),
             source: Some("cli".to_string()),
             data: serde_json::to_value(&rec).unwrap_or_default(),
         })
-        .await;
-    apps::dispatch_webhooks("approval", serde_json::to_value(&rec).unwrap_or_default());
+        .await
+        .is_ok();
+    if !emitted {
+        apps::dispatch_webhooks("approval_requested", serde_json::to_value(&rec).unwrap_or_default());
+    }
 
     if no_wait {
         if json_mode {

@@ -1,8 +1,7 @@
-use rune::{Color, Cx, El, Tx, col, el, row, text, text_input};
+use rune::{Color, Cx, El, Tx, col, el, row, text};
 
 use crate::design::{
-    Palette, centered_stage, orbital_mark, primary_button, rad, raised_panel, send_orb,
-    shortcut_badge, ty, ui_icon,
+    Palette, centered_stage, primary_button, rad, raised_panel, shortcut_badge, ty, ui_icon,
 };
 use crate::bridge::open_url_detached;
 use crate::overlays::place_palette_centered;
@@ -246,7 +245,7 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
             })
             .gap(7.0)
             .child(ui_icon(&icons::SEARCH, p.ink_tertiary))
-            .child(text("Ask or jump…").font(ty::LABEL).color(p.ink_tertiary))
+            .child(text("Jump to…").font(ty::LABEL).color(p.ink_tertiary))
             .child(el().grow(1.0))
             .child(shortcut_badge(p, &[&icons::COMMAND], Some("K"))),
     );
@@ -275,7 +274,6 @@ fn sidebar_rail(s: &HostState, p: Palette) -> El {
                 s.script = None;
                 s.script_dir = None;
                 s.status_note = None;
-                s.home_prompt.focused = true;
                 s.sync_stream_target();
             })
             .child(ui_icon(&icons::HOME, if on_home { p.ink } else { p.ink_secondary }))
@@ -689,48 +687,6 @@ pub(crate) fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
                     )),
             )
     } else {
-        // Quiet, intentional Home inside the raised panel
-        let has_prompt = !s.home_prompt.text.trim().is_empty();
-        let capsule = row()
-            .key("home-capsule")
-            .w(480.0)
-            .h(46.0)
-            .pl(16.0)
-            .pr(7.0)
-            .center_y()
-            .gap(8.0)
-            .radius(rad::FRAME)
-            .continuous_corners()
-            .fill(p.surface)
-            .border_gradient(0.5, p.rim_top, p.rim_bottom)
-            .child(
-                text_input(&s.home_prompt, ty::INPUT)
-                    .key("home-prompt-input")
-                    .label("Ask anything")
-                    .single_line()
-                    .grow(1.0)
-                    .color(p.ink)
-                    .placeholder("Ask anything…", p.ink_tertiary)
-                    .on_edit(|s: &mut HostState| &mut s.home_prompt)
-                    .on_submit(|s: &mut HostState, _| {
-                        s.submit_home_ask();
-                    }),
-            )
-            .child(send_orb(p, "home-send", has_prompt, |s: &mut HostState, _| {
-                s.submit_home_ask();
-            }));
-
-        let mut home = col()
-            .key("home-column")
-            .center()
-            .gap(18.0)
-            .child(orbital_mark(34.0, p.dark))
-            .child(capsule);
-
-        if let Some(note) = &s.status_note {
-            home = home.child(text(note.clone()).font(ty::LABEL).color(p.ink_tertiary));
-        }
-
         col()
             .key("home-panel-body")
             .w_full()
@@ -750,9 +706,10 @@ pub(crate) fn host_view(s: &HostState, cx: &mut Cx<HostState>) -> El {
                 col()
                     .w_full()
                     .grow(1.0)
-                    .pb(36.0)
+                    .px(24.0)
+                    .pb(28.0)
                     .center()
-                    .child(home),
+                    .child(crate::home_view::home_view(s, p)),
             )
     };
 

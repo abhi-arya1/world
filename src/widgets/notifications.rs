@@ -23,6 +23,8 @@ pub struct NotificationRecord {
     pub silent: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedupe_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
     pub created_at_ms: u64,
 }
 
@@ -38,6 +40,8 @@ pub struct CreateNotificationRequest {
     pub target: Option<String>,
     #[serde(default)]
     pub silent: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
 }
 
 /// Extended notification request supporting optional in-place deduplication (dedupe_key / apns-collapse-id).
@@ -55,6 +59,8 @@ pub struct NotifyRequest {
     pub silent: bool,
     #[serde(default)]
     pub dedupe_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
 }
 
 impl From<CreateNotificationRequest> for NotifyRequest {
@@ -67,6 +73,7 @@ impl From<CreateNotificationRequest> for NotifyRequest {
             target: r.target,
             silent: r.silent,
             dedupe_key: None,
+            webhook_url: r.webhook_url,
         }
     }
 }
@@ -172,6 +179,10 @@ fn persist_notification_record(rec: &NotificationRecord) -> Result<bool> {
 fn build_notification_record(req: NotifyRequest) -> Result<NotificationRecord> {
     ensure!(!req.title.trim().is_empty(), "notification title must not be empty");
     ensure!(!req.body.trim().is_empty(), "notification body must not be empty");
+    let webhook_url = match req.webhook_url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(u) => Some(crate::apps::validate_webhook_url(u)?),
+        None => None,
+    };
     let now = now_ms();
     Ok(NotificationRecord {
         id: format!("ntf-{now:x}-{}", std::process::id()),
@@ -182,6 +193,7 @@ fn build_notification_record(req: NotifyRequest) -> Result<NotificationRecord> {
         target: req.target.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         silent: req.silent,
         dedupe_key: req.dedupe_key.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
+        webhook_url,
         created_at_ms: now,
     })
 }

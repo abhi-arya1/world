@@ -202,6 +202,7 @@ pub(crate) async fn handle_widgets(
                 actions: req.actions,
                 open_target: req.open_target,
                 notify: req.notify,
+                webhook_url: req.webhook_url,
                 updated_at_ms: 0,
             };
             let warnings = widgets::validate_widget_spec(&preview_spec);

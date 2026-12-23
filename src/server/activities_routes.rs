@@ -55,20 +55,20 @@ pub(super) async fn dispatch_activities(
         let (rec, delivery) = tokio::task::spawn_blocking(move || activities::start_activity(req))
             .await
             .context("activity start worker panicked")??;
-        state.events.emit(
-            "activity_started",
-            caller,
-            serde_json::json!({
-                "id": rec.id,
-                "title": rec.title,
-                "status": rec.status,
-                "progress": rec.progress,
-                "display_id": rec.display_id,
-                "approval_id": rec.approval_id,
-                "needs_human": rec.needs_human,
-                "tone": rec.tone,
-            }),
-        );
+        let ev_payload = serde_json::json!({
+            "id": rec.id,
+            "title": rec.title,
+            "status": rec.status,
+            "progress": rec.progress,
+            "display_id": rec.display_id,
+            "approval_id": rec.approval_id,
+            "needs_human": rec.needs_human,
+            "tone": rec.tone,
+        });
+        state.events.emit("activity_started", caller, ev_payload.clone());
+        if let Some(ref url) = rec.webhook_url {
+            crate::apps::dispatch_single_webhook(url, "activity_started", ev_payload);
+        }
         return Ok(Some(json_resp(
             StatusCode::OK,
             &serde_json::json!({
@@ -112,20 +112,20 @@ pub(super) async fn dispatch_activities(
             .context("activity update worker panicked")?;
         return match res {
             Ok((rec, delivery)) => {
-                state.events.emit(
-                    "activity_updated",
-                    caller,
-                    serde_json::json!({
-                        "id": rec.id,
-                        "title": rec.title,
-                        "status": rec.status,
-                        "progress": rec.progress,
-                        "display_id": rec.display_id,
-                        "approval_id": rec.approval_id,
-                        "needs_human": rec.needs_human,
-                        "tone": rec.tone,
-                    }),
-                );
+                let ev_payload = serde_json::json!({
+                    "id": rec.id,
+                    "title": rec.title,
+                    "status": rec.status,
+                    "progress": rec.progress,
+                    "display_id": rec.display_id,
+                    "approval_id": rec.approval_id,
+                    "needs_human": rec.needs_human,
+                    "tone": rec.tone,
+                });
+                state.events.emit("activity_updated", caller, ev_payload.clone());
+                if let Some(ref url) = rec.webhook_url {
+                    crate::apps::dispatch_single_webhook(url, "activity_updated", ev_payload);
+                }
                 Ok(Some(json_resp(
                     StatusCode::OK,
                     &serde_json::json!({
@@ -154,16 +154,16 @@ pub(super) async fn dispatch_activities(
             .context("activity end worker panicked")?;
         return match res {
             Ok((rec, delivery)) => {
-                state.events.emit(
-                    "activity_ended",
-                    caller,
-                    serde_json::json!({
-                        "id": rec.id,
-                        "title": rec.title,
-                        "status": rec.status,
-                        "tone": rec.tone,
-                    }),
-                );
+                let ev_payload = serde_json::json!({
+                    "id": rec.id,
+                    "title": rec.title,
+                    "status": rec.status,
+                    "tone": rec.tone,
+                });
+                state.events.emit("activity_ended", caller, ev_payload.clone());
+                if let Some(ref url) = rec.webhook_url {
+                    crate::apps::dispatch_single_webhook(url, "activity_ended", ev_payload);
+                }
                 Ok(Some(json_resp(
                     StatusCode::OK,
                     &serde_json::json!({

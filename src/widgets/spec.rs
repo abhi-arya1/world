@@ -313,6 +313,9 @@ pub struct WidgetSpec {
     /// Optional non-critical notification banner emitted when this widget updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notify: Option<String>,
+    /// Optional per-widget webhook URL fired whenever a widget action triggers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
     /// Unix timestamp (ms) when this widget was last written.
     #[serde(default)]
     pub updated_at_ms: u64,
@@ -354,4 +357,7 @@ pub struct UpsertWidgetRequest {
     /// Optional non-critical notification message to also send to paired mobile apps.
     #[serde(default)]
     pub notify: Option<String>,
+    /// Optional per-widget webhook URL (validated via SSRF guard) fired on widget actions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_url: Option<String>,
 }

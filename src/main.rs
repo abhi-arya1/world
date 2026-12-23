@@ -164,7 +164,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         }
         Command::Displays { cmd } => handle_displays(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
         Command::Widgets { cmd } => handle_widgets(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
-        Command::Notify { title, body, widget, target, silent, dedupe_key } => {
+        Command::Notify { title, body, widget, target, silent, dedupe_key, webhook } => {
             if title == "devices" && body.is_none() {
                 cli::notify_cmd::handle_notify_devices(
                     cli.server.as_deref(),
@@ -183,6 +183,7 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
                         target,
                         silent,
                         dedupe_key,
+                        webhook,
                     },
                     cli.server.as_deref(),
                     timeout,

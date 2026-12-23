@@ -43,6 +43,6 @@ pub use watcher_git::{
 };
 #[allow(unused_imports)]
 pub use webhooks::{
-    WebhookEntry, add_webhook, dispatch_webhooks, list_webhooks, remove_webhook,
-    validate_webhook_url,
+    WebhookEntry, add_webhook, dispatch_single_webhook, dispatch_webhooks, list_webhooks,
+    remove_webhook, spawn_event_webhook_dispatcher, validate_webhook_url, webhook_pattern_matches,
 };
