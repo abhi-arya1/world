@@ -64,6 +64,12 @@ cargo build --release
 install -m 755 target/release/world ~/.local/bin/world
 ```
 
+## Contributing
+
+World is built with agents, for agents — agent-assisted and agent-authored PRs are very welcome. We care about **tests and real E2E usage**, not pretending a human typed every line.
+
+See [**CONTRIBUTING.md**](CONTRIBUTING.md) for local build & E2E instructions, [**AGENTS.md**](AGENTS.md) if you're pointing a coding agent at this repo, or send quick feedback straight to [**world.abhia.dev/FEEDBACK.md**](https://world.abhia.dev/FEEDBACK.md).
+
 ## License
 
 [MIT](LICENSE)
