@@ -1,7 +1,7 @@
 //! Compact, zero-fluff Multi-Host Switcher & Remote Host Settings UI.
 //! Keeps host_view.rs and settings_view/server_pane.rs well under the 800-LOC cap.
 
-use rune::{Color, El, Tx, col, el, icon, row, text, text_input};
+use rune::{El, PopupItem, PopupMenu, Tx, col, el, icon, row, text, text_input};
 
 use crate::design::{Palette, primary_button, quiet_button, rad, ty, ui_icon};
 use crate::hosts::{HostEntry, HostSource, LOCAL_HOST_ID};
@@ -9,40 +9,62 @@ use crate::icons;
 use crate::settings_view::SettingsSection;
 use crate::HostState;
 
+const ADD_HOST_MENU_ID: &str = "__world_add_host__";
+
 /// Compact host selector pill for the top of the sidebar rail.
-/// Click to expand/collapse the available hosts (Local + Saved + Tailscale peers).
+/// Opens a native floating PopupMenu so the sidebar never shifts and long hostnames never collide.
 pub(crate) fn sidebar_host_switcher(s: &HostState, p: Palette) -> El {
     let active = s.active_host();
     let dot_color = if s.snap.online { p.live } else { p.danger };
-    let label = if active.is_local {
-        active.name.clone()
-    } else {
-        active.name.clone()
-    };
+    let label = active.name.clone();
 
-    let mut wrapper = col().key("sidebar-host-switcher").w_full().mb(8.0).gap(4.0);
-
-    let pill = row()
+    row()
         .key("sidebar-host-pill")
         .role("button")
         .label(format!("Host: {label}"))
         .w_full()
         .h(30.0)
+        .mb(8.0)
         .px(10.0)
         .gap(7.0)
         .center_y()
         .radius(rad::ROW)
         .continuous_corners()
-        .fill(if s.host_switcher_open {
-            p.press
-        } else {
-            p.surface
-        })
+        .fill(p.surface)
         .hover(p.hover)
         .press(p.press)
         .border_gradient(0.5, p.rim_top, p.rim_bottom)
-        .on_press(|s: &mut HostState, _tx: &mut Tx| {
-            s.host_switcher_open = !s.host_switcher_open;
+        .on_press(|s: &mut HostState, tx: &mut Tx| {
+            let mut menu = PopupMenu::new().selected(s.selected_host_id.clone());
+            for host in &s.hosts {
+                let checked = host.id == s.selected_host_id;
+                let badge = if host.is_local {
+                    "Local"
+                } else {
+                    host.source.label()
+                };
+                menu = menu.item(
+                    PopupItem::new(host.id.clone(), host.name.clone())
+                        .checked(checked)
+                        .badge(badge),
+                );
+            }
+            menu = menu
+                .separator()
+                .item(PopupItem::new(ADD_HOST_MENU_ID, "Add Host…"));
+
+            tx.popup_menu(menu, "sidebar-host-pill", |s: &mut HostState, picked, _| {
+                let Some(id) = picked else { return };
+                if id == ADD_HOST_MENU_ID {
+                    s.show_settings = true;
+                    s.show_displays = false;
+                    s.settings_section = SettingsSection::Server;
+                    s.add_host_input.focused = true;
+                    s.sync_stream_target();
+                } else {
+                    s.select_host(id);
+                }
+            });
         })
         .child(el().size(6.0, 6.0).radius(3.0).fill(dot_color))
         .child(
@@ -50,104 +72,10 @@ pub(crate) fn sidebar_host_switcher(s: &HostState, p: Palette) -> El {
                 .font(ty::CONTROL)
                 .color(p.ink)
                 .grow(1.0)
-                .min_w(0.0),
+                .min_w(0.0)
+                .truncate_fade(),
         )
-        .child(
-            icon(
-                if s.host_switcher_open {
-                    &icons::CHEVRON_UP
-                } else {
-                    &icons::CHEVRON_DOWN
-                },
-                12.0,
-            )
-            .color(p.ink_tertiary),
-        );
-
-    wrapper = wrapper.child(pill);
-
-    if s.host_switcher_open {
-        let mut list = col()
-            .key("sidebar-host-list")
-            .w_full()
-            .px(4.0)
-            .py(4.0)
-            .gap(2.0)
-            .radius(rad::CARD)
-            .continuous_corners()
-            .fill(p.surface)
-            .border_gradient(0.5, p.rim_top, p.rim_bottom);
-
-        for host in &s.hosts {
-            let is_selected = host.id == s.selected_host_id;
-            let host_id = host.id.clone();
-            let host_name = host.name.clone();
-            let badge = if host.is_local {
-                "Local"
-            } else {
-                host.source.label()
-            };
-            list = list.child(
-                row()
-                    .key(format!("host-pick-{}", host.id))
-                    .role("button")
-                    .label(&host_name)
-                    .w_full()
-                    .h(28.0)
-                    .px(8.0)
-                    .gap(7.0)
-                    .center_y()
-                    .radius(rad::ROW)
-                    .continuous_corners()
-                    .fill(if is_selected { p.press } else { Color::TRANSPARENT })
-                    .hover(if is_selected { p.press } else { p.hover })
-                    .on_press(move |s: &mut HostState, _tx: &mut Tx| {
-                        s.select_host(&host_id);
-                    })
-                    .child(el().size(5.0, 5.0).radius(3.0).fill(if is_selected {
-                        dot_color
-                    } else {
-                        p.ink_tertiary
-                    }))
-                    .child(
-                        text(host_name)
-                            .font(ty::LABEL)
-                            .color(if is_selected { p.ink } else { p.ink_secondary })
-                            .grow(1.0)
-                            .min_w(0.0),
-                    )
-                    .child(text(badge).font(ty::MONO).color(p.ink_tertiary)),
-            );
-        }
-
-        list = list.child(el().w_full().h(0.5).my(2.0).fill(p.hairline)).child(
-            row()
-                .key("host-add-shortcut")
-                .role("button")
-                .label("Add host")
-                .w_full()
-                .h(26.0)
-                .px(8.0)
-                .gap(6.0)
-                .center_y()
-                .radius(rad::ROW)
-                .continuous_corners()
-                .fill(Color::TRANSPARENT)
-                .hover(p.hover)
-                .on_press(|s: &mut HostState, _tx: &mut Tx| {
-                    s.host_switcher_open = false;
-                    s.show_settings = true;
-                    s.settings_section = SettingsSection::Server;
-                    s.add_host_input.focused = true;
-                    s.sync_stream_target();
-                })
-                .child(text("+ Add host…").font(ty::LABEL).color(p.accent)),
-        );
-
-        wrapper = wrapper.child(list);
-    }
-
-    wrapper
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(p.ink_tertiary))
 }
 
 /// Settings -> Server view when a Remote host is currently selected.

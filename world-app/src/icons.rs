@@ -173,6 +173,7 @@ pub static CHEVRON_DOWN: Icon = Icon {
 };
 
 /// Native macOS-style disclosure chevron up.
+#[allow(dead_code)]
 pub static CHEVRON_UP: Icon = Icon {
     name: "world-chevron-up",
     view: 24.0,

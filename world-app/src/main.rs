@@ -107,6 +107,7 @@ pub(crate) struct HostState {
     pub(crate) launcher: Option<AppHandle<PaletteState>>,
     pub(crate) window_rect: Arc<Mutex<Option<[f32; 4]>>>,
     pub(crate) status_note: Option<String>,
+    pub(crate) skill_copied_at: Option<std::time::Instant>,
     pub(crate) show_whats_new: bool,
     pub(crate) update_phase: updater::UpdatePhase,
     pub(crate) server_restart_target: Option<String>,
@@ -114,7 +115,6 @@ pub(crate) struct HostState {
     pub(crate) saved_hosts: Vec<hosts::HostEntry>,
     pub(crate) discovered_hosts: Vec<hosts::HostEntry>,
     pub(crate) selected_host_id: String,
-    pub(crate) host_switcher_open: bool,
     pub(crate) add_host_input: TextEdit,
     pub(crate) add_host_error: Option<String>,
 }
@@ -160,6 +160,12 @@ fn main() {
             }),
             poll: Some(|s, now, tx| {
                 let mut dirty = false;
+                if let Some(at) = s.skill_copied_at {
+                    if at.elapsed() >= std::time::Duration::from_secs(2) {
+                        s.skill_copied_at = None;
+                        dirty = true;
+                    }
+                }
                 if let Some(script) = &s.script {
                     dirty |= script.poll(now, tx);
                 }

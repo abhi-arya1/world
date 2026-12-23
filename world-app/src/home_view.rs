@@ -273,21 +273,48 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
     }
 
     // Connect an Agent row
+    let skill_copied = s
+        .skill_copied_at
+        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2));
+    let copy_skill_btn = row()
+        .key("home-copy-skill")
+        .role("button")
+        .label(if skill_copied { "Copied" } else { "Copy Skill" })
+        .h(28.0)
+        .px(11.0)
+        .gap(5.0)
+        .center()
+        .radius(rad::CONTROL)
+        .continuous_corners()
+        .fill(if skill_copied { p.press } else { Color::TRANSPARENT })
+        .hover(p.hover)
+        .press(p.press)
+        .border_gradient(0.5, p.rim_top, p.rim_bottom)
+        .on_press(|s: &mut HostState, _tx: &mut Tx| {
+            if copy_to_clipboard(SKILL_COPY_CMD) {
+                s.skill_copied_at = Some(std::time::Instant::now());
+                if let Some(w) = s.waker.clone() {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(2050));
+                        w();
+                    });
+                }
+            } else {
+                s.status_note = Some(format!("Skill URL: {SKILL_COPY_CMD}"));
+            }
+        });
+    let copy_skill_btn = if skill_copied {
+        copy_skill_btn
+            .child(ui_icon(&icons::CHECK, p.live))
+            .child(text("Copied").font(ty::CONTROL).color(p.ink))
+    } else {
+        copy_skill_btn.child(text("Copy Skill").font(ty::CONTROL).color(p.ink))
+    };
+
     let agent_actions = row()
         .gap(8.0)
         .center_y()
-        .child(quiet_button(
-            p,
-            "home-copy-skill",
-            "Copy Skill",
-            |s: &mut HostState, _| {
-                if copy_to_clipboard(SKILL_COPY_CMD) {
-                    s.status_note = Some("Copied skill command".to_string());
-                } else {
-                    s.status_note = Some(format!("Skill URL: {SKILL_COPY_CMD}"));
-                }
-            },
-        ))
+        .child(copy_skill_btn)
         .child(quiet_button(
             p,
             "home-open-docs",

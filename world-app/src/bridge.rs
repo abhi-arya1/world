@@ -172,6 +172,26 @@ pub(crate) fn world_script_options(app_id: String, settings: AppSettings) -> Scr
                 Ok(())
             });
 
+            let decide_approval = ctx.async_fn("decideApproval", move |ctx, args, done| {
+                let id = match Data::from_val(ctx, args.get(0)) {
+                    Data::String(s) => s,
+                    _ => String::new(),
+                };
+                let ok = matches!(Data::from_val(ctx, args.get(1)), Data::Bool(true));
+                let note = match Data::from_val(ctx, args.get(2)) {
+                    Data::String(s) => s,
+                    _ => "space".to_string(),
+                };
+                let verb = if ok { "approve" } else { "deny" };
+                let path = format!("/approvals/{id}/{verb}");
+                let body = serde_json::json!({ "note": note }).to_string();
+                std::thread::spawn(move || {
+                    let resp = daemon::http_post_json(&path, &body).is_some();
+                    done.complete(resp);
+                });
+                Ok(())
+            });
+
             let open_url = ctx.new_local_fn("openUrl", |ctx, args| {
                 if let Data::String(u) = Data::from_val(ctx, args.get(0)) {
                     open_url_detached(&u);
@@ -179,13 +199,14 @@ pub(crate) fn world_script_options(app_id: String, settings: AppSettings) -> Scr
                 Ok(Val::UNDEFINED)
             });
 
-            let obj = ctx.new_object(6);
+            let obj = ctx.new_object(7);
             let id_val = ctx.new_str(&id_setup);
             ctx.obj_set_str(obj, "appId", id_val);
             ctx.obj_set_str(obj, "getState", get_state);
             ctx.obj_set_str(obj, "setState", set_state);
             ctx.obj_set_str(obj, "ask", ask);
             ctx.obj_set_str(obj, "approve", approve);
+            ctx.obj_set_str(obj, "decideApproval", decide_approval);
             ctx.obj_set_str(obj, "openUrl", open_url);
             host.register_module("@world/api", obj);
             Ok(())

@@ -101,7 +101,7 @@ impl HostState {
         } else {
             hosts::LOCAL_HOST_ID.to_string()
         };
-        self.host_switcher_open = false;
+        // Clear any transient UI state on host switch
         if self.selected_host_id == resolved_id {
             return;
         }
@@ -216,6 +216,7 @@ impl HostState {
             launcher: None,
             window_rect: Arc::new(Mutex::new(None)),
             status_note: None,
+            skill_copied_at: None,
             show_whats_new: updater::consume_first_open_after_update(),
             update_phase: updater::UpdatePhase::Idle,
             server_restart_target: None,
@@ -223,7 +224,6 @@ impl HostState {
             saved_hosts: hosts_cfg.saved_hosts,
             discovered_hosts: Vec::new(),
             selected_host_id,
-            host_switcher_open: false,
             add_host_input: TextEdit::new(""),
             add_host_error: None,
         };
@@ -280,25 +280,31 @@ impl HostState {
         };
         let dir = PathBuf::from(&entry.dir);
         let init_js = dir.join("init.js");
-        if daemon::is_local_target() && init_js.is_file() {
-            if let Ok(sources) = Sources::from_dir(&dir) {
-                let opts = world_script_options(entry.id.clone(), self.settings.clone());
-                let script = Script::with_options(&entry.id, sources, opts);
-                if let Some(w) = &self.waker {
-                    script.set_waker(w.clone());
-                }
+        let loaded_sources = if daemon::is_local_target() && init_js.is_file() {
+            Sources::from_dir(&dir).ok().map(|src| (src, true))
+        } else {
+            daemon::http_get(&format!("/apps/{}/init.js", entry.id))
+                .map(|src| (Sources::single(src), false))
+        };
+        if let Some((sources, watch_local)) = loaded_sources {
+            let opts = world_script_options(entry.id.clone(), self.settings.clone());
+            let script = Script::with_options(&entry.id, sources, opts);
+            if let Some(w) = &self.waker {
+                script.set_waker(w.clone());
+            }
+            if watch_local {
                 if let Err(e) = script.watch(&dir) {
                     eprintln!("world-app: watch failed for {}: {e}", dir.display());
                 }
-                self.script = Some(script);
-                self.script_dir = Some(dir);
-                self.active_app = Some(entry.id);
-                self.show_settings = false;
-                self.show_displays = false;
-                self.status_note = None;
-                self.sync_stream_target();
-                return;
             }
+            self.script = Some(script);
+            self.script_dir = Some(dir);
+            self.active_app = Some(entry.id);
+            self.show_settings = false;
+            self.show_displays = false;
+            self.status_note = None;
+            self.sync_stream_target();
+            return;
         }
         self.script = None;
         self.script_dir = Some(dir);
@@ -314,11 +320,17 @@ impl HostState {
             return;
         };
         let dir = PathBuf::from(&entry.dir);
-        if !daemon::is_local_target() || !dir.join("init.js").is_file() {
+        let loaded = if daemon::is_local_target() && dir.join("init.js").is_file() {
+            Sources::from_dir(&dir).ok().map(|s| (s, true))
+        } else {
+            daemon::http_get(&format!("/apps/{}/init.js", entry.id))
+                .map(|s| (Sources::single(s), false))
+        };
+        let Some((sources, watch_local)) = loaded else {
             let url = daemon::app_web_url(&entry.id);
             open_url_detached(&url);
             return;
-        }
+        };
         // Pick an existing slot for this app_id, or the first empty slot, or recycle slot 3
         let slot_idx = self
             .popouts
@@ -327,13 +339,15 @@ impl HostState {
             .or_else(|| self.popouts.iter().position(|p| p.is_none()))
             .unwrap_or(3);
 
-        if let Ok(sources) = Sources::from_dir(&dir) {
+        {
             let opts = world_script_options(entry.id.clone(), self.settings.clone());
             let script = Script::with_options(&format!("{}-win-{slot_idx}", entry.id), sources, opts);
             if let Some(w) = &self.waker {
                 script.set_waker(w.clone());
             }
-            let _ = script.watch(&dir);
+            if watch_local {
+                let _ = script.watch(&dir);
+            }
             self.popouts[slot_idx] = Some(PopoutSlot {
                 app_id: entry.id.clone(),
                 title: entry.title.clone(),
