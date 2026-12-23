@@ -963,14 +963,6 @@ impl CdpWebSession {
     }
 }
 
-/// Explicit browser actions only. Never fall back to another Chrome process or
-/// to typing in the OS window. Only retry the readiness probe, not the action.
-#[allow(dead_code)]
-pub fn web_step(win: &WindowInfo, step: &crate::types::Step) -> Result<()> {
-    let mut sess = CdpWebSession::connect(win)?;
-    sess.run_step(step)
-}
-
 fn run_web_action(ws: &mut CdpWs, step: &crate::types::Step) -> Result<()> {
     use crate::types::Step;
     use serde_json::json;

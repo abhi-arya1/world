@@ -214,7 +214,6 @@ pub fn list_apps() -> Result<Vec<AppManifest>> {
     Ok(apps)
 }
 
-#[allow(dead_code)]
 pub fn get_app(id: &str) -> Result<Option<AppManifest>> {
     let clean = validate_id(id)?;
     let dir = apps_dir().join(&clean);
@@ -805,23 +804,6 @@ pub fn inject_sdk_into_html(app_id: &str, html: &str) -> String {
     } else {
         format!("{head_inject}\n{html}")
     }
-}
-
-#[allow(dead_code)]
-pub fn app_summary_json(m: &AppManifest) -> Value {
-    let mut map = Map::new();
-    map.insert("id".into(), Value::String(m.id.clone()));
-    map.insert("title".into(), Value::String(m.title.clone()));
-    if let Some(d) = &m.description {
-        map.insert("description".into(), Value::String(d.clone()));
-    }
-    if let Some(i) = &m.icon {
-        map.insert("icon".into(), Value::String(i.clone()));
-    }
-    map.insert("order".into(), json!(m.order));
-    map.insert("style".into(), Value::String(m.style.clone()));
-    map.insert("url".into(), Value::String(format!("/apps/{}/", m.id)));
-    Value::Object(map)
 }
 
 

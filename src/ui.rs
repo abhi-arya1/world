@@ -114,13 +114,6 @@ pub fn kv(key: &str, value: &str) {
     println!("{} {value}", dim(&padded));
 }
 
-/// Print an indented sub-row under a key.
-#[allow(dead_code)]
-pub fn sub_kv(key: &str, value: &str) {
-    let padded = format!("    {key:<9}");
-    println!("{} {value}", dim(&padded));
-}
-
 /// Print a crisp one-line header with status dot and primary identity.
 pub fn header(dot: &str, title: &str, subtitle: &str) {
     if subtitle.is_empty() {
@@ -140,7 +133,6 @@ pub fn next_step(action: &str, detail: &str) {
 }
 
 /// Format a boolean permission pill cleanly: green `✓` or yellow `○`.
-#[allow(dead_code)]
 pub fn flag(name: &str, enabled: bool) -> String {
     if enabled {
         format!("{} {}", green("✓"), name)
@@ -152,11 +144,6 @@ pub fn flag(name: &str, enabled: bool) -> String {
 /// Format a crisp status badge like `● running` or `○ off`.
 pub fn dot_ok(label: &str) -> String {
     format!("{} {}", green("●"), bold_green(label))
-}
-
-#[allow(dead_code)]
-pub fn dot_warn(label: &str) -> String {
-    format!("{} {}", yellow("◐"), yellow(label))
 }
 
 pub fn dot_off(label: &str) -> String {
@@ -173,7 +160,6 @@ pub fn print_error(err: &anyhow::Error) {
 }
 
 /// Print a concise section heading.
-#[allow(dead_code)]
 pub fn heading(title: &str) {
     println!("{}", bold(title));
 }

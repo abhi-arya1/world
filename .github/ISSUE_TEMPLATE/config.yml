@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Send quick feedback (no GitHub account needed)
+    url: https://world.abhia.dev/FEEDBACK.md
+    about: Append-only feedback endpoint (POST https://world.abhia.dev/feedback) for humans and agents.
+  - name: Documentation
+    url: https://world.abhia.dev/docs/
+    about: Guides, CLI reference, isolated displays, Tailscale, and telemetry docs.

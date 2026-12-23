@@ -223,12 +223,6 @@ pub mod rad {
     pub const PILL: f32 = 999.0;
 }
 
-/// Clean opacity-only transition (no scale wobble or morphing artifacts).
-#[allow(dead_code)]
-pub fn calm_transition() -> Transition {
-    Transition::opacity()
-}
-
 /// Native floating Liquid Glass panel with overhead top-lit 0.5pt rim.
 /// AppKit owns the continuous squircle clip and system shadow.
 pub fn floating_panel(p: Palette, key: &'static str, radius: f32, content: El) -> El {

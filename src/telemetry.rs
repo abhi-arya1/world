@@ -133,12 +133,10 @@ pub fn track(event: &'static str, meta: Option<BTreeMap<&'static str, Value>>) {
     });
 }
 
-#[allow(dead_code)]
 pub fn track_simple(event: &'static str) {
     track(event, None);
 }
 
-#[allow(dead_code)]
 pub fn track_kv(event: &'static str, key: &'static str, val: impl Into<Value>) {
     let mut m = BTreeMap::new();
     m.insert(key, val.into());

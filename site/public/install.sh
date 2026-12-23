@@ -265,21 +265,6 @@ install_from_prebuilt() {
       fi
     fi
 
-    # macOS fallback: link kit if shipped
-    if [ "$OS_SLUG" = "darwin" ]; then
-      kit_asset="world-${tag}-darwin-kit.tar.gz"
-      kit_archive="$TMP_DIR/$kit_asset"
-      if fetch "${base_url}/${kit_asset}" "$kit_archive" 2>/dev/null; then
-        echo "Linking native macOS binary with Apple Command Line Tools..."
-        mkdir -p "$TMP_DIR/kit"
-        tar -xzf "$kit_archive" -C "$TMP_DIR/kit"
-        kit_script="$(find "$TMP_DIR/kit" -maxdepth 3 -type f -name install.sh | head -n 1 || true)"
-        if [ -n "$kit_script" ]; then
-          WORLD_BIN_DIR="$BIN_DIR" sh "$kit_script"
-          return 0
-        fi
-      fi
-    fi
   fi
 
   # 2. Direct unversioned latest-release asset fallback (zero tag resolution needed)

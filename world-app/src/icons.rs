@@ -88,14 +88,6 @@ pub static CHECK: Icon = Icon {
     body: r#"<path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-/// Right chevron for interactive list/permission rows.
-#[allow(dead_code)]
-pub static CHEVRON_RIGHT: Icon = Icon {
-    name: "world-chevron-right",
-    view: 24.0,
-    body: r#"<path d="M9.5 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 /// Pointer / Accessibility mark.
 pub static POINTER: Icon = Icon {
     name: "world-pointer",

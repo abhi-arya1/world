@@ -1,0 +1,43 @@
+name: Feature request / Feedback
+description: Suggest an improvement, new capability, or share feedback on World.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have a quick thought or agent-generated feedback? You can also `POST https://world.abhia.dev/feedback` (see [FEEDBACK.md](https://world.abhia.dev/FEEDBACK.md)).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI & CUA
+        - Isolated Displays
+        - World desktop app
+        - World iOS app & Widgets
+        - Tailscale / HTTP MCP
+        - Browser extension
+        - Docs & Onboarding
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the workflow or pain point.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should this work from a user or agent perspective?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Screenshots, links, or examples.

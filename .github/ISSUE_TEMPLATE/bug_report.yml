@@ -1,0 +1,66 @@
+name: Bug report
+description: Report something broken in the CLI, desktop app, iOS app, browser extension, or isolated displays.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! For quick, anonymous product feedback you can also `POST https://world.abhia.dev/feedback` (see [FEEDBACK.md](https://world.abhia.dev/FEEDBACK.md)).
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - World CLI (world)
+        - World desktop app (macOS)
+        - Isolated Displays
+        - MCP / Agent integration
+        - Tailscale / Remote desktops
+        - World iOS app
+        - Browser extension
+        - Docs / Website
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (x86_64)
+        - Linux (arm64)
+        - iOS
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: World version
+      description: Output of `world --version` (or app version).
+      placeholder: e.g. 0.4.0
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Run `world ...`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or output
+      description: Output from `world status` or daemon logs (`~/.world/server.log`). Remove any tokens or private info.
+      render: shell
