@@ -550,6 +550,11 @@ async fn handle_request(
         ));
     }
 
+    // Streamable HTTP MCP endpoint at /mcp (authenticated by Tailscale Serve / Unix socket)
+    if path == "/mcp" || path == "/mcp/" {
+        return Ok(handle_mcp_http(state, method, req.into_body()).await);
+    }
+
     // On Tailscale Serve, expose /bridge/* directly using Tailscale identity (zero bridge token needed!)
     if transport == TransportKind::TailscaleServeUnix && path.starts_with("/bridge/") {
         let resp = handle_bridge_request_authed(state, method, &path, &query, req.into_body()).await;
@@ -855,6 +860,153 @@ async fn handle_bridge_request_authed(
             StatusCode::NOT_FOUND,
             &ErrorResponse { ok: false, error: format!("unknown bridge route {path}") },
         ),
+    }
+}
+
+fn is_mcp_http_enabled() -> bool {
+    if let Ok(v) = std::env::var("WORLD_MCP_HTTP") {
+        let low = v.trim().to_ascii_lowercase();
+        if matches!(low.as_str(), "1" | "true" | "yes" | "on") {
+            return true;
+        }
+        if matches!(low.as_str(), "0" | "false" | "no" | "off") {
+            return false;
+        }
+    }
+    let path = config::settings_path();
+    if let Ok(raw) = std::fs::read_to_string(path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(b) = val.get("mcp_http_enabled").and_then(|v| v.as_bool()) {
+                return b;
+            }
+        }
+    }
+    false
+}
+
+/// Streamable HTTP MCP handler at `POST /mcp` (also handles `GET /mcp` status/info and `DELETE /mcp`).
+/// Gated by `mcp_http_enabled: true` in `~/.world/settings.json` (or `WORLD_MCP_HTTP=1`).
+/// Authentication is already enforced by the transport layer (Tailscale Serve owner-only identity or local Unix socket).
+async fn handle_mcp_http(
+    state: Arc<ServerState>,
+    method: Method,
+    body_stream: hyper::body::Incoming,
+) -> Response<RespBody> {
+    if !is_mcp_http_enabled() {
+        return json_resp(
+            StatusCode::FORBIDDEN,
+            &serde_json::json!({
+                "ok": false,
+                "error": "mcp_http_disabled",
+                "hint": "Enable HTTP MCP Endpoint (/mcp) in World.app Settings -> Server -> Tailscale (or set mcp_http_enabled: true in ~/.world/settings.json)."
+            }),
+        );
+    }
+
+    match method {
+        Method::GET | Method::HEAD => {
+            let body = if method == Method::HEAD {
+                Bytes::new()
+            } else {
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "protocol": "mcp-streamable-http",
+                    "protocolVersion": "2024-11-05",
+                    "server": "world",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "hostname": state.hostname,
+                    "exec_enabled": state.exec_enabled,
+                }))
+                .unwrap_or_default()
+                .into()
+            };
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "application/json; charset=utf-8")
+                .header("cache-control", "no-store")
+                .body(full_body(body))
+                .unwrap()
+        }
+        Method::DELETE => Response::builder()
+            .status(StatusCode::NO_CONTENT)
+            .body(full_body(Bytes::new()))
+            .unwrap(),
+        Method::POST => {
+            let body_bytes = match Limited::new(body_stream, MAX_BODY_BYTES).collect().await {
+                Ok(b) => b.to_bytes(),
+                Err(e) => {
+                    return json_resp(
+                        StatusCode::BAD_REQUEST,
+                        &serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": serde_json::Value::Null,
+                            "error": { "code": -32700, "message": format!("body read failed: {e}") }
+                        }),
+                    );
+                }
+            };
+            let req_val: serde_json::Value = match serde_json::from_slice(&body_bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return json_resp(
+                        StatusCode::BAD_REQUEST,
+                        &serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": serde_json::Value::Null,
+                            "error": { "code": -32700, "message": format!("parse error: {e}") }
+                        }),
+                    );
+                }
+            };
+
+            let timeout = Duration::from_secs(60);
+            let expose_fs = state.exec_enabled;
+
+            if let Some(arr) = req_val.as_array() {
+                let mut out = Vec::new();
+                for item in arr {
+                    if let Some(resp) = crate::mcp::handle_jsonrpc_request(
+                        item,
+                        None,
+                        timeout,
+                        false,
+                        expose_fs,
+                    )
+                    .await
+                    {
+                        out.push(resp);
+                    }
+                }
+                if out.is_empty() {
+                    return Response::builder()
+                        .status(StatusCode::ACCEPTED)
+                        .body(full_body(Bytes::new()))
+                        .unwrap();
+                }
+                return json_resp(StatusCode::OK, &serde_json::Value::Array(out));
+            }
+
+            match crate::mcp::handle_jsonrpc_request(
+                &req_val,
+                None,
+                timeout,
+                false,
+                expose_fs,
+            )
+            .await
+            {
+                Some(resp) => json_resp(StatusCode::OK, &resp),
+                None => Response::builder()
+                    .status(StatusCode::ACCEPTED)
+                    .body(full_body(Bytes::new()))
+                    .unwrap(),
+            }
+        }
+        _ => Response::builder()
+            .status(StatusCode::METHOD_NOT_ALLOWED)
+            .header("allow", "POST, GET, DELETE, OPTIONS")
+            .body(full_body(Bytes::new()))
+            .unwrap(),
     }
 }
 
@@ -1711,6 +1863,7 @@ async fn dispatch_v05(
         return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "displays": displays }))));
     }
     if method == Method::POST && path == "/displays" {
+        crate::telemetry::track_simple("display_create");
         let req: crate::displays::CreateDisplayRequest = if body.is_empty() {
             crate::displays::CreateDisplayRequest { name: None, width: None, height: None }
         } else {
@@ -1841,6 +1994,7 @@ async fn dispatch_v05(
         return Ok(Some(json_resp(StatusCode::OK, &serde_json::json!({ "ok": true, "notifications": list }))));
     }
     if method == Method::POST && path == "/notifications" {
+        crate::telemetry::track_simple("notify_send");
         let req: crate::widgets::CreateNotificationRequest = serde_json::from_slice(&body)
             .context("invalid JSON for POST /notifications")?;
         let rec = crate::widgets::push_notification(req)?;

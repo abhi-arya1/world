@@ -1,19 +1,27 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "world-site",
-  "main": "./worker.ts",
+  "main": "worker.ts",
   "compatibility_date": "2026-04-01",
+  "observability": {
+    "enabled": true
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "404-page",
-    "run_worker_first": true
+    "run_worker_first": [
+      "/SKILL.md", "/skill.md", "/Skill.md",
+      "/FEEDBACK.md", "/feedback.md", "/Feedback.md",
+      "/feedback", "/feedback/",
+      "/t", "/t/"
+    ]
   },
   "d1_databases": [
     {
-      "binding": "FEEDBACK_DB",
-      "database_name": "world-feedback",
-      "database_id": "505d5c94-8ce1-4949-8c12-dcb97c3fbc81"
+      "binding": "WORLD_DB",
+      "database_name": "world",
+      "database_id": "e81b4aa2-1407-4a13-9152-865b1f514754"
     }
   ],
   "routes": [

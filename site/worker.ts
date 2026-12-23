@@ -1,300 +1,362 @@
-interface D1PreparedStatement {
-  bind(...values: unknown[]): D1PreparedStatement;
-  first<T = Record<string, unknown>>(colName?: string): Promise<T | null>;
-  run(): Promise<{ success: boolean }>;
-}
-
-interface D1Database {
-  prepare(query: string): D1PreparedStatement;
-}
+// Cloudflare Worker for world.abhia.dev:
+// - Case-insensitive /SKILL.md and /FEEDBACK.md
+// - Append-only POST /feedback backed by unified 'world' D1 (no read routes)
+// - Append-only POST /t for anonymized feature telemetry (no IP stored, strict allowlist)
 
 interface Env {
-  ASSETS: {
-    fetch(request: Request): Promise<Response>;
-  };
-  FEEDBACK_DB: D1Database;
+  ASSETS: Fetcher;
+  WORLD_DB: D1Database;
 }
 
-const MAX_MESSAGE_CHARS = 2000;
-const MIN_MESSAGE_CHARS = 5;
-const MAX_BODY_BYTES = 8192;
-const MAX_FIELD_CHARS = 120;
-const MAX_CONTEXT_CHARS = 500;
-const MAX_LINKS = 3;
+const MIN_CHARS = 5;
+const MAX_CHARS = 2000;
+const MAX_BODY_BYTES = 16 * 1024;
+const MAX_PER_HOUR = 5;
+const MAX_PER_DAY = 20;
+const TELEMETRY_MAX_BYTES = 1024;
+const TELEMETRY_MAX_PER_HOUR = 120;
 
-const RATE_LIMIT_HOUR_MAX = 5;
-const RATE_LIMIT_DAY_MAX = 20;
-const ALLOWED_CATEGORIES = new Set(["bug", "feature", "ux", "docs", "agent", "other"]);
+const ALLOWED_CATEGORIES = new Set(["bug", "feature", "docs", "ux", "general"]);
+const ALLOWED_EVENTS = new Set([
+  "install",
+  "daemon_start",
+  "app_open",
+  "display_create",
+  "display_takeover",
+  "space_create",
+  "mcp_call",
+  "mcp_http_call",
+  "tailscale_enable",
+  "pair_ios",
+  "widget_upsert",
+  "notify_send",
+  "cli_cmd",
+]);
 
-const CORS_HEADERS: Record<string, string> = {
-  "access-control-allow-origin": "*",
-  "access-control-allow-methods": "POST, OPTIONS",
-  "access-control-allow-headers": "content-type",
-  "cache-control": "no-store",
-};
+const SPAM_PATTERNS = [
+  /\b(viagra|cialis|casino|crypto\s+giveaway|forex\s+signals|seo\s+services|buy\s+followers)\b/i,
+  /https?:\/\/.*https?:\/\/.*https?:\/\//i,
+];
 
-function jsonResponse(body: unknown, status: number, extraHeaders?: Record<string, string>): Response {
-  return new Response(JSON.stringify(body), {
+function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
-      ...CORS_HEADERS,
-      ...(extraHeaders ?? {}),
+      "cache-control": "no-store",
+      "access-control-allow-origin": "*",
+      "access-control-allow-methods": "POST, OPTIONS",
+      "access-control-allow-headers": "content-type",
+      ...extraHeaders,
     },
   });
 }
 
 async function sha256Hex(input: string): Promise<string> {
-  const bytes = new TextEncoder().encode(input);
-  const digest = await crypto.subtle.digest("SHA-256", bytes);
-  return Array.from(new Uint8Array(digest))
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
+  return Array.from(new Uint8Array(buf))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
 }
 
-function cleanText(value: unknown, maxLen: number): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
-  if (!trimmed) return null;
-  return trimmed.slice(0, maxLen);
+function cleanStr(val: unknown, maxLen: number): string | null {
+  if (typeof val !== "string") return null;
+  const s = val.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
+  if (!s) return null;
+  return s.length > maxLen ? s.slice(0, maxLen) : s;
 }
 
-function detectSpam(message: string): string | null {
-  const links = message.match(/https?:\/\//gi);
-  if (links && links.length > MAX_LINKS) {
-    return "too_many_links";
+async function checkAndIncrementLimit(
+  db: D1Database,
+  key: string,
+  windowSeconds: number,
+  maxAllowed: number,
+): Promise<{ ok: boolean; retryAfter: number }> {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const windowStart = Math.floor(nowSec / windowSeconds) * windowSeconds;
+  const row = await db
+    .prepare(
+      `INSERT INTO rate_limits (key, window_start, count) VALUES (?, ?, 1)
+       ON CONFLICT(key, window_start) DO UPDATE SET count = count + 1
+       RETURNING count`,
+    )
+    .bind(key, windowStart)
+    .first<{ count: number }>();
+
+  const count = row?.count ?? 1;
+  if (count > maxAllowed) {
+    return { ok: false, retryAfter: windowStart + windowSeconds - nowSec };
   }
-  if (/(.)\1{14,}/.test(message)) {
-    return "repeated_characters";
-  }
-  const lower = message.toLowerCase();
-  const spamPhrases = [
-    "buy viagra",
-    "casino bonus",
-    "crypto giveaway",
-    "whatsapp me at",
-    "seo backlinks",
-    "guaranteed followers",
-  ];
-  if (spamPhrases.some((p) => lower.includes(p))) {
-    return "spam_content";
-  }
-  return null;
+  return { ok: true, retryAfter: 0 };
 }
 
-async function handleFeedbackPost(request: Request, env: Env): Promise<Response> {
+async function handleFeedbackPost(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
   const contentLength = Number(request.headers.get("content-length") || "0");
-  if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
-    return jsonResponse({ ok: false, error: "payload_too_large", max_bytes: MAX_BODY_BYTES }, 413);
+  if (contentLength > MAX_BODY_BYTES) {
+    return json({ error: "payload_too_large", max_bytes: MAX_BODY_BYTES }, 413);
   }
 
-  let rawBody: string;
-  try {
-    rawBody = await request.text();
-  } catch {
-    return jsonResponse({ ok: false, error: "invalid_body" }, 400);
-  }
-
-  if (new TextEncoder().encode(rawBody).byteLength > MAX_BODY_BYTES) {
-    return jsonResponse({ ok: false, error: "payload_too_large", max_bytes: MAX_BODY_BYTES }, 413);
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).length > MAX_BODY_BYTES) {
+    return json({ error: "payload_too_large", max_bytes: MAX_BODY_BYTES }, 413);
   }
 
   const contentType = (request.headers.get("content-type") || "").toLowerCase();
-  let messageRaw = "";
-  let category: string | null = null;
-  let source: string | null = null;
+  let message = "";
+  let category = "general";
+  let source = "unknown";
   let version: string | null = null;
   let os: string | null = null;
   let context: string | null = null;
   let honeypot = "";
 
-  if (contentType.includes("application/json") || rawBody.trim().startsWith("{")) {
+  if (contentType.includes("application/json")) {
     let parsed: Record<string, unknown>;
     try {
       const val = JSON.parse(rawBody);
       if (!val || typeof val !== "object" || Array.isArray(val)) {
-        return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+        return json({ error: "invalid_json", detail: "Body must be a JSON object." }, 400);
       }
       parsed = val as Record<string, unknown>;
     } catch {
-      return jsonResponse({ ok: false, error: "invalid_json" }, 400);
+      return json({ error: "invalid_json", detail: "Malformed JSON body." }, 400);
     }
 
-    // Honeypot fields — silently accept without storing to frustrate naive bots.
-    honeypot = String(parsed.website ?? parsed.url ?? parsed.hp ?? "").trim();
-    messageRaw = typeof parsed.message === "string"
-      ? parsed.message
-      : typeof parsed.feedback === "string"
-        ? parsed.feedback
-        : "";
-    const cat = cleanText(parsed.category, 32)?.toLowerCase() ?? null;
-    category = cat && ALLOWED_CATEGORIES.has(cat) ? cat : "other";
-    source = cleanText(parsed.source, MAX_FIELD_CHARS);
-    version = cleanText(parsed.version, MAX_FIELD_CHARS);
-    os = cleanText(parsed.os, MAX_FIELD_CHARS);
-    context = cleanText(parsed.context, MAX_CONTEXT_CHARS);
+    if (typeof parsed.website === "string" && parsed.website.trim().length > 0) {
+      honeypot = parsed.website.trim();
+    }
+    if (typeof parsed.email_confirm === "string" && parsed.email_confirm.trim().length > 0) {
+      honeypot = parsed.email_confirm.trim();
+    }
+
+    message = cleanStr(parsed.message ?? parsed.feedback ?? parsed.text, MAX_CHARS + 1) ?? "";
+    const cat = cleanStr(parsed.category, 32)?.toLowerCase();
+    if (cat && ALLOWED_CATEGORIES.has(cat)) category = cat;
+    source = cleanStr(parsed.source, 64) ?? "unknown";
+    version = cleanStr(parsed.version, 32);
+    os = cleanStr(parsed.os, 64);
+    context = cleanStr(parsed.context, 240);
+  } else if (contentType.includes("text/plain") || !contentType) {
+    message = cleanStr(rawBody, MAX_CHARS + 1) ?? "";
+    source = "text";
   } else {
-    messageRaw = rawBody;
-    category = "other";
+    return json({ error: "unsupported_media_type", detail: "Use application/json or text/plain." }, 415);
   }
 
-  if (honeypot.length > 0) {
-    return jsonResponse({ ok: true, id: "fb_accepted" }, 201);
+  if (honeypot) {
+    return json({ ok: true, id: "fb_accepted" }, 201);
   }
-
-  const cleaned = messageRaw.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "").trim();
-  if (cleaned.length < MIN_MESSAGE_CHARS) {
-    return jsonResponse(
-      { ok: false, error: "message_too_short", min_chars: MIN_MESSAGE_CHARS },
-      400,
-    );
+  if (message.length < MIN_CHARS) {
+    return json({ error: "message_too_short", min_chars: MIN_CHARS }, 400);
   }
-  if (cleaned.length > MAX_MESSAGE_CHARS) {
-    return jsonResponse(
-      { ok: false, error: "message_too_long", max_chars: MAX_MESSAGE_CHARS, length: cleaned.length },
-      400,
-    );
+  if (message.length > MAX_CHARS) {
+    return json({ error: "message_too_long", max_chars: MAX_CHARS, received: message.length }, 400);
   }
-
-  const spamReason = detectSpam(cleaned);
-  if (spamReason) {
-    return jsonResponse({ ok: false, error: "rejected_spam", reason: spamReason }, 422);
+  if (/(.)\1{24,}/.test(message) || SPAM_PATTERNS.some((re) => re.test(message))) {
+    return json({ error: "rejected_spam" }, 400);
   }
 
   const clientIp =
     request.headers.get("cf-connecting-ip") ||
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
     "unknown";
-  const ipHash = (await sha256Hex(`world-fb-ip-v1:${clientIp}`)).slice(0, 32);
-  const msgHash = (await sha256Hex(cleaned.toLowerCase().replace(/\s+/g, " "))).slice(0, 32);
+  const ipHash = (await sha256Hex(`world-fb-v1:${clientIp}`)).slice(0, 32);
+  const msgHash = (await sha256Hex(message.toLowerCase().replace(/\s+/g, " "))).slice(0, 32);
 
-  const nowSec = Math.floor(Date.now() / 1000);
-  const hourWindow = Math.floor(nowSec / 3600) * 3600;
-  const dayCutoffIso = new Date((nowSec - 86400) * 1000).toISOString();
-  const dedupCutoffIso = new Date((nowSec - 3600) * 1000).toISOString();
-
-  // Hourly per-IP rate limit (atomic increment in D1)
-  const hourRow = await env.FEEDBACK_DB.prepare(
-    `INSERT INTO rate_limits (ip_hash, window_start, count)
-     VALUES (?, ?, 1)
-     ON CONFLICT(ip_hash, window_start) DO UPDATE SET count = count + 1
-     RETURNING count`,
-  )
-    .bind(ipHash, hourWindow)
-    .first<{ count: number }>();
-
-  if ((hourRow?.count ?? 0) > RATE_LIMIT_HOUR_MAX) {
-    const retryAfter = hourWindow + 3600 - nowSec;
-    return jsonResponse(
-      { ok: false, error: "rate_limited", limit: `${RATE_LIMIT_HOUR_MAX}/hour`, retry_after_seconds: retryAfter },
+  const hourCheck = await checkAndIncrementLimit(env.WORLD_DB, `fb:h:${ipHash}`, 3600, MAX_PER_HOUR);
+  if (!hourCheck.ok) {
+    return json(
+      { error: "rate_limited", limit: `${MAX_PER_HOUR} per hour`, retry_after_seconds: hourCheck.retryAfter },
       429,
-      { "retry-after": String(Math.max(60, retryAfter)) },
+      { "retry-after": String(hourCheck.retryAfter) },
+    );
+  }
+  const dayCheck = await checkAndIncrementLimit(env.WORLD_DB, `fb:d:${ipHash}`, 86400, MAX_PER_DAY);
+  if (!dayCheck.ok) {
+    return json(
+      { error: "rate_limited", limit: `${MAX_PER_DAY} per day`, retry_after_seconds: dayCheck.retryAfter },
+      429,
+      { "retry-after": String(dayCheck.retryAfter) },
     );
   }
 
-  // Daily per-IP cap
-  const dayRow = await env.FEEDBACK_DB.prepare(
-    `SELECT COUNT(*) AS cnt FROM feedback WHERE ip_hash = ? AND created_at >= ?`,
+  const dup = await env.WORLD_DB.prepare(
+    `SELECT id FROM feedback WHERE ip_hash = ? AND msg_hash = ? AND created_at > datetime('now', '-1 hour') LIMIT 1`,
   )
-    .bind(ipHash, dayCutoffIso)
-    .first<{ cnt: number }>();
-
-  if ((dayRow?.cnt ?? 0) >= RATE_LIMIT_DAY_MAX) {
-    return jsonResponse(
-      { ok: false, error: "rate_limited", limit: `${RATE_LIMIT_DAY_MAX}/day`, retry_after_seconds: 3600 },
-      429,
-      { "retry-after": "3600" },
-    );
-  }
-
-  // Duplicate suppression (same normalized message within 1 hour)
-  const dupRow = await env.FEEDBACK_DB.prepare(
-    `SELECT id FROM feedback WHERE msg_hash = ? AND created_at >= ? LIMIT 1`,
-  )
-    .bind(msgHash, dedupCutoffIso)
+    .bind(ipHash, msgHash)
     .first<{ id: string }>();
-
-  if (dupRow) {
-    return jsonResponse({ ok: false, error: "duplicate_submission" }, 409);
+  if (dup) {
+    return json({ error: "duplicate_submission", detail: "Same feedback already received recently." }, 409);
   }
 
   const id = `fb_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
   const createdAt = new Date().toISOString();
-  const country = cleanText(request.headers.get("cf-ipcountry"), 8);
-  const userAgent = cleanText(request.headers.get("user-agent"), 160);
+  const country = cleanStr(request.headers.get("cf-ipcountry"), 8);
+  const userAgent = cleanStr(request.headers.get("user-agent"), 160);
 
-  await env.FEEDBACK_DB.prepare(
+  await env.WORLD_DB.prepare(
     `INSERT INTO feedback (id, created_at, message, category, source, version, os, context, ip_hash, country, user_agent, msg_hash)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
-    .bind(id, createdAt, cleaned, category, source, version, os, context, ipHash, country, userAgent, msgHash)
+    .bind(id, createdAt, message, category, source, version, os, context, ipHash, country, userAgent, msgHash)
     .run();
 
-  // Opportunistic cleanup of old rate-limit buckets (> 48h old)
-  if (Math.random() < 0.05) {
-    await env.FEEDBACK_DB.prepare(`DELETE FROM rate_limits WHERE window_start < ?`)
-      .bind(hourWindow - 172800)
+  ctx.waitUntil(
+    env.WORLD_DB.prepare(`DELETE FROM rate_limits WHERE window_start < ?`)
+      .bind(Math.floor(Date.now() / 1000) - 2 * 86400)
       .run()
-      .catch(() => {});
+      .catch(() => {}),
+  );
+
+  return json({ ok: true, id, received_at: createdAt }, 201);
+}
+
+async function handleTelemetryPost(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const contentLength = Number(request.headers.get("content-length") || "0");
+  if (contentLength > TELEMETRY_MAX_BYTES) {
+    return new Response(null, { status: 413 });
   }
 
-  return jsonResponse({ ok: true, id, received_at: createdAt }, 201);
+  const rawBody = await request.text();
+  if (new TextEncoder().encode(rawBody).length > TELEMETRY_MAX_BYTES) {
+    return new Response(null, { status: 413 });
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    const val = JSON.parse(rawBody);
+    if (!val || typeof val !== "object" || Array.isArray(val)) {
+      return new Response(null, { status: 400 });
+    }
+    parsed = val as Record<string, unknown>;
+  } catch {
+    return new Response(null, { status: 400 });
+  }
+
+  const event = cleanStr(parsed.event, 48);
+  const installId = cleanStr(parsed.install_id, 64);
+  if (!event || !ALLOWED_EVENTS.has(event) || !installId || !/^[a-zA-Z0-9_-]{8,64}$/.test(installId)) {
+    return new Response(null, { status: 400 });
+  }
+
+  // Rate limit by hashed IP (never persisted in telemetry table)
+  const clientIp =
+    request.headers.get("cf-connecting-ip") ||
+    request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+    "unknown";
+  const ipHash = (await sha256Hex(`world-t-v1:${clientIp}`)).slice(0, 24);
+  const hourCheck = await checkAndIncrementLimit(env.WORLD_DB, `t:h:${ipHash}`, 3600, TELEMETRY_MAX_PER_HOUR);
+  if (!hourCheck.ok) {
+    return new Response(null, { status: 429 });
+  }
+
+  const version = cleanStr(parsed.version, 32);
+  const os = cleanStr(parsed.os, 32);
+  const arch = cleanStr(parsed.arch, 32);
+  // Strict sanitized metadata (small scalar key/value object only, <= 240 chars)
+  let meta: string | null = null;
+  if (parsed.meta && typeof parsed.meta === "object" && !Array.isArray(parsed.meta)) {
+    const safe: Record<string, string | number | boolean> = {};
+    let keys = 0;
+    for (const [k, v] of Object.entries(parsed.meta as Record<string, unknown>)) {
+      if (keys >= 6) break;
+      if (!/^[a-z0-9_]{1,24}$/.test(k)) continue;
+      if (typeof v === "string") {
+        const cleaned = cleanStr(v, 48);
+        if (cleaned !== null) {
+          safe[k] = cleaned;
+          keys++;
+        }
+      } else if (typeof v === "number" && Number.isFinite(v)) {
+        safe[k] = v;
+        keys++;
+      } else if (typeof v === "boolean") {
+        safe[k] = v;
+        keys++;
+      }
+    }
+    if (keys > 0) {
+      const serialized = JSON.stringify(safe);
+      if (serialized.length <= 240) meta = serialized;
+    }
+  }
+
+  const createdAt = new Date().toISOString();
+  const country = cleanStr(request.headers.get("cf-ipcountry"), 8);
+
+  ctx.waitUntil(
+    env.WORLD_DB.prepare(
+      `INSERT INTO telemetry (created_at, install_id, event, version, os, arch, meta, country)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+      .bind(createdAt, installId, event, version, os, arch, meta, country)
+      .run()
+      .catch(() => {}),
+  );
+
+  return new Response(null, {
+    status: 204,
+    headers: { "cache-control": "no-store" },
+  });
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const lowerPath = url.pathname.toLowerCase();
 
     if (lowerPath === "/skill.md") {
-      const assetUrl = new URL("/SKILL.md", url.origin);
-      const res = await env.ASSETS.fetch(new Request(assetUrl, request));
+      url.pathname = "/SKILL.md";
+      const res = await env.ASSETS.fetch(new Request(url.toString(), request));
       const headers = new Headers(res.headers);
       headers.set("content-type", "text/markdown; charset=utf-8");
       headers.set("cache-control", "public, max-age=300");
-      return new Response(res.body, {
-        status: res.status,
-        statusText: res.statusText,
-        headers,
-      });
+      return new Response(res.body, { status: res.status, headers });
     }
 
     if (lowerPath === "/feedback.md") {
-      const assetUrl = new URL("/FEEDBACK.md", url.origin);
-      const res = await env.ASSETS.fetch(new Request(assetUrl, request));
+      url.pathname = "/FEEDBACK.md";
+      const res = await env.ASSETS.fetch(new Request(url.toString(), request));
       const headers = new Headers(res.headers);
       headers.set("content-type", "text/markdown; charset=utf-8");
       headers.set("cache-control", "public, max-age=300");
-      return new Response(res.body, {
-        status: res.status,
-        statusText: res.statusText,
-        headers,
-      });
+      return new Response(res.body, { status: res.status, headers });
     }
 
     if (lowerPath === "/feedback" || lowerPath === "/feedback/") {
       if (request.method === "OPTIONS") {
-        return new Response(null, { status: 204, headers: CORS_HEADERS });
+        return new Response(null, {
+          status: 204,
+          headers: {
+            "access-control-allow-origin": "*",
+            "access-control-allow-methods": "POST, OPTIONS",
+            "access-control-allow-headers": "content-type",
+            "access-control-max-age": "86400",
+          },
+        });
       }
       if (request.method === "POST") {
-        return handleFeedbackPost(request, env);
+        return handleFeedbackPost(request, env, ctx);
       }
       if (request.method === "GET" || request.method === "HEAD") {
-        // Append-only: never expose submitted feedback. Serve usage docs instead.
-        const assetUrl = new URL("/FEEDBACK.md", url.origin);
-        const res = await env.ASSETS.fetch(new Request(assetUrl, request));
+        url.pathname = "/FEEDBACK.md";
+        const res = await env.ASSETS.fetch(new Request(url.toString(), request));
         const headers = new Headers(res.headers);
         headers.set("content-type", "text/markdown; charset=utf-8");
         headers.set("cache-control", "public, max-age=300");
-        return new Response(res.body, {
-          status: res.status,
-          statusText: res.statusText,
-          headers,
-        });
+        return new Response(request.method === "HEAD" ? null : res.body, { status: res.status, headers });
       }
-      return jsonResponse({ ok: false, error: "method_not_allowed", allowed: ["POST", "GET"] }, 405, {
-        allow: "POST, GET, OPTIONS",
-      });
+      return json({ error: "method_not_allowed", allowed: ["POST"] }, 405, { allow: "POST, OPTIONS" });
+    }
+
+    if (lowerPath === "/t" || lowerPath === "/t/") {
+      if (request.method === "POST") {
+        return handleTelemetryPost(request, env, ctx);
+      }
+      if (request.method === "GET" || request.method === "HEAD") {
+        return Response.redirect("https://world.abhia.dev/docs/telemetry/", 302);
+      }
+      return new Response(null, { status: 405, headers: { allow: "POST" } });
     }
 
     return env.ASSETS.fetch(request);

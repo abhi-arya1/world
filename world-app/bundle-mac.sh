@@ -12,6 +12,7 @@
 #   WORLD_APP_BIN              Optional pre-built World binary path (skips cargo build)
 set -euo pipefail
 
+ORIG_DIR="$(pwd)"
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_DIR="$(cd "$APP_DIR/.." && pwd)"
 
@@ -52,12 +53,10 @@ BIN="${WORLD_APP_BIN:-}"
 if [ -z "$BIN" ]; then
   if [ "$NO_BUILD" = "0" ]; then
     echo "Building World (Rune) release binary..."
-    cd "$APP_DIR"
+    (cd "$APP_DIR" && if [ -n "${CARGO_TARGET:-}" ]; then cargo build --release --locked --target "$CARGO_TARGET"; else cargo build --release --locked; fi)
     if [ -n "${CARGO_TARGET:-}" ]; then
-      cargo build --release --locked --target "$CARGO_TARGET"
       BIN="$APP_DIR/target/$CARGO_TARGET/release/World"
     else
-      cargo build --release --locked
       BIN="$APP_DIR/target/release/World"
     fi
   else

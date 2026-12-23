@@ -15,6 +15,7 @@ mod platform;
 mod sdk;
 mod server;
 mod tailscale;
+mod telemetry;
 mod types;
 mod ui;
 mod update;

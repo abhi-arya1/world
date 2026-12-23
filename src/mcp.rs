@@ -73,80 +73,98 @@ pub async fn run_stdio(
             }
         };
 
-        let id = req.get("id").cloned();
-        let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
-        let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
-
-        // Notifications have no id and must not receive a response
-        if id.is_none() {
-            continue;
+        if let Some(resp) = handle_jsonrpc_request(
+            &req,
+            default_server.as_deref(),
+            timeout,
+            autostart,
+            expose_fs,
+        )
+        .await
+        {
+            write_json_line(&mut out, &resp)?;
         }
-        let id_val = id.unwrap();
-
-        let resp = match method {
-            "initialize" => {
-                let client_ver = params
-                    .get("protocolVersion")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(PROTOCOL_VERSION);
-                json!({
-                    "jsonrpc": "2.0",
-                    "id": id_val,
-                    "result": {
-                        "protocolVersion": client_ver,
-                        "capabilities": {
-                            "tools": { "listChanged": false }
-                        },
-                        "serverInfo": {
-                            "name": "world",
-                            "version": env!("CARGO_PKG_VERSION")
-                        },
-                        "instructions": if expose_fs { MCP_INSTRUCTIONS_FS } else { MCP_INSTRUCTIONS }
-                    }
-                })
-            }
-            "ping" => json!({
-                "jsonrpc": "2.0",
-                "id": id_val,
-                "result": {}
-            }),
-            "tools/list" => json!({
-                "jsonrpc": "2.0",
-                "id": id_val,
-                "result": { "tools": tool_definitions(expose_fs) }
-            }),
-            "tools/call" => {
-                let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-                match call_tool(name, args, default_server.as_deref(), timeout, autostart).await {
-                    Ok(out) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id_val,
-                        "result": {
-                            "content": out.content,
-                            "isError": out.is_error
-                        }
-                    }),
-                    Err(e) => json!({
-                        "jsonrpc": "2.0",
-                        "id": id_val,
-                        "result": {
-                            "content": [{ "type": "text", "text": format!("{e:#}") }],
-                            "isError": true
-                        }
-                    }),
-                }
-            }
-            other => json!({
-                "jsonrpc": "2.0",
-                "id": id_val,
-                "error": { "code": -32601, "message": format!("method not found: {other}") }
-            }),
-        };
-
-        write_json_line(&mut out, &resp)?;
     }
     Ok(())
+}
+
+/// Handle a single MCP JSON-RPC 2.0 request (shared by stdio `world mcp` and HTTP `POST /mcp`).
+/// Returns `None` for JSON-RPC notifications (no `id`), which should produce HTTP 202 Accepted.
+pub async fn handle_jsonrpc_request(
+    req: &Value,
+    default_server: Option<&str>,
+    timeout: Duration,
+    autostart: bool,
+    expose_fs: bool,
+) -> Option<Value> {
+    let id = req.get("id").cloned()?;
+    let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+    let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+
+    let resp = match method {
+        "initialize" => {
+            let client_ver = params
+                .get("protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or(PROTOCOL_VERSION);
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": client_ver,
+                    "capabilities": {
+                        "tools": { "listChanged": false }
+                    },
+                    "serverInfo": {
+                        "name": "world",
+                        "version": env!("CARGO_PKG_VERSION")
+                    },
+                    "instructions": if expose_fs { MCP_INSTRUCTIONS_FS } else { MCP_INSTRUCTIONS }
+                }
+            })
+        }
+        "ping" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {}
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": { "tools": tool_definitions(expose_fs) }
+        }),
+        "tools/call" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+            let ev = if default_server.is_some() && !autostart { "mcp_http_call" } else { "mcp_call" };
+            crate::telemetry::track_kv(ev, "tool", name);
+            match call_tool(name, args, default_server, timeout, autostart).await {
+                Ok(out) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": out.content,
+                        "isError": out.is_error
+                    }
+                }),
+                Err(e) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{ "type": "text", "text": format!("{e:#}") }],
+                        "isError": true
+                    }
+                }),
+            }
+        }
+        other => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("method not found: {other}") }
+        }),
+    };
+
+    Some(resp)
 }
 
 fn write_json_line(out: &mut impl Write, val: &Value) -> Result<()> {
@@ -959,5 +977,19 @@ mod tests {
         let meta: Value = serde_json::from_str(out.content[0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(meta["ok"], json!(false));
         assert_eq!(meta["failed_step"], json!(0));
+    }
+
+    #[tokio::test]
+    async fn handle_jsonrpc_initialize_and_tools_list() {
+        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}});
+        let resp = handle_jsonrpc_request(&init, None, Duration::from_secs(5), false, false).await.unwrap();
+        assert_eq!(resp["result"]["serverInfo"]["name"], json!("world"));
+
+        let notif = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        assert!(handle_jsonrpc_request(&notif, None, Duration::from_secs(5), false, false).await.is_none());
+
+        let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        let lresp = handle_jsonrpc_request(&list, None, Duration::from_secs(5), false, false).await.unwrap();
+        assert!(lresp["result"]["tools"].as_array().unwrap().len() >= 5);
     }
 }

@@ -521,6 +521,52 @@ fn server_pane(s: &HostState, p: Palette) -> El {
         ts_card_body = ts_card_body.child(el().w_full().h(1.0).fill(p.hairline)).child(info_rows);
     }
 
+    let mcp_enabled = s.settings.mcp_http_enabled;
+    let mcp_endpoint = s
+        .snap
+        .tailscale_url
+        .as_deref()
+        .map(|u| format!("{}/mcp", u.trim_end_matches('/')))
+        .unwrap_or_else(|| "https://world-<device>.tailnet.ts.net/mcp".to_string());
+    let mcp_detail = if mcp_enabled {
+        format!("Serving Streamable HTTP MCP at {mcp_endpoint} (Tailscale owner-only auth).")
+    } else {
+        "Expose an HTTP MCP server at /mcp over your Tailscale URL, authenticated by your Tailnet identity.".to_string()
+    };
+
+    ts_card_body = ts_card_body
+        .child(el().w_full().h(1.0).fill(p.hairline))
+        .child(
+            row()
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .gap(12.0)
+                .center_y()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(text("HTTP MCP Endpoint (/mcp)").font(ty::CONTROL).color(p.ink))
+                        .child(
+                            text(mcp_detail)
+                                .font(ty::LABEL)
+                                .color(p.ink_tertiary)
+                                .wrap(),
+                        ),
+                )
+                .child(quiet_button(
+                    p,
+                    "mcp-http-toggle-btn",
+                    if mcp_enabled { "Turn Off" } else { "Turn On" },
+                    |s: &mut HostState, _| {
+                        s.settings.mcp_http_enabled = !s.settings.mcp_http_enabled;
+                        s.settings.save();
+                    },
+                )),
+        );
+
     col()
         .key("settings-server-pane")
         .w_full()
@@ -594,6 +640,44 @@ fn server_pane(s: &HostState, p: Palette) -> El {
                 .gap(8.0)
                 .child(text("Tailscale").font(ty::TITLE).color(p.ink))
                 .child(section_card(p, "tailscale-card", ts_card_body)),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(text("Privacy").font(ty::TITLE).color(p.ink))
+                .child(section_card(
+                    p,
+                    "telemetry-card",
+                    row()
+                        .w_full()
+                        .px(16.0)
+                        .py(12.0)
+                        .gap(12.0)
+                        .center_y()
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .gap(2.0)
+                                .child(text("Anonymous Telemetry").font(ty::CONTROL).color(p.ink))
+                                .child(
+                                    text("Sends coarse, anonymized feature counts (never IPs, titles, URLs, or screen data) so we know what features are used and what to improve.")
+                                        .font(ty::LABEL)
+                                        .color(p.ink_tertiary)
+                                        .wrap(),
+                                ),
+                        )
+                        .child(quiet_button(
+                            p,
+                            "telemetry-toggle-btn",
+                            if s.settings.telemetry_enabled { "Turn Off" } else { "Turn On" },
+                            |s: &mut HostState, _| {
+                                s.settings.telemetry_enabled = !s.settings.telemetry_enabled;
+                                s.settings.save();
+                            },
+                        )),
+                )),
         )
 }
 

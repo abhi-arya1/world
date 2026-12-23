@@ -1,0 +1,84 @@
+---
+title: Telemetry & Privacy
+description: Exactly what anonymized usage telemetry World collects, why we collect it, what we never collect, and how to opt out.
+---
+
+World collects minimal, anonymized usage telemetry so we can see **which features are actually being used** and **where to focus our time improving other features**.
+
+We don't use third-party analytics SDKs (no PostHog, no Google Analytics, no Mixpanel). Events go directly to `https://world.abhia.dev/t` on our own Cloudflare Worker.
+
+## Why we collect telemetry
+
+World has a lot of moving parts — isolated displays, the desktop app, MCP tools, Tailscale remote access, iOS pairing, widgets, and Spaces. Without basic usage counts, we're guessing which workflows people rely on and which ones are rough or ignored.
+
+Telemetry answers simple product questions like:
+- Are people using isolated displays, or mostly the main desktop?
+- Which MCP tools and CLI commands get called most often?
+- Which OS and architecture combinations should we prioritize for testing?
+- Are people adopting Tailscale remote access, HTTP MCP, or iOS pairing?
+
+## Exactly what we collect
+
+Every event is a tiny JSON payload (under 1 KB) sent fire-and-forget in the background. It never blocks a command and silently does nothing if you're offline.
+
+| Field | Example | Purpose |
+| :--- | :--- | :--- |
+| `install_id` | `7c9e6679-7425-40de-944b-e07fc1f90ae7` | Random UUID generated once on your machine (`~/.world/telemetry-id`) so we can count unique installs without identifying you. |
+| `event` | `display_create` | One of a fixed, allowlisted event name (see below). |
+| `version` | `0.4.0` | World CLI / app version. |
+| `os` | `macos` or `linux` | Operating system family. |
+| `arch` | `aarch64` or `x86_64` | CPU architecture. |
+| `meta` | `{"surface":"display"}` | Optional small scalar tags (booleans/enums only, max 6 keys). Never free-form text. |
+| `country` | `US` | 2-letter country code from Cloudflare edge header. |
+
+### Allowlisted events
+
+The server strictly rejects any event name outside this list:
+
+- `install` — `install.sh` completed
+- `daemon_start` — `world server run` started (with `tailscale: true/false`, `mcp_http: true/false`)
+- `app_open` — World desktop app launched
+- `display_create` — an isolated display was created
+- `display_takeover` — user took over or handed back an isolated display
+- `space_create` — a Space app was created
+- `mcp_call` — an MCP tool was invoked over stdio (tool name only, e.g. `world_see`)
+- `mcp_http_call` — an MCP tool was invoked over Tailscale HTTP `/mcp` (tool name only)
+- `tailscale_enable` — Tailscale Serve was enabled
+- `pair_ios` — an iOS pairing code was generated
+- `widget_upsert` — a widget was pushed
+- `notify_send` — a notification was sent via `world notify`
+- `cli_cmd` — top-level CLI subcommand name (e.g. `see`, `run`, `displays`)
+
+## What we NEVER collect
+
+- **No IP addresses** stored in the telemetry table (IPs are only one-way hashed in memory for rate limiting).
+- **No window titles, URLs, app names, or screen contents** — zero screenshots, accessibility trees, or DOM text.
+- **No prompts, file paths, clipboard contents, or command arguments**.
+- **No usernames, emails, hostnames, or Tailscale tailnet names**.
+- **No crash dumps or environment variables**.
+
+The telemetry endpoint is **append-only** and has no public read routes. You can inspect the exact client implementation in `src/telemetry.rs` and the exact server code in `site/worker.ts`.
+
+## How to opt out
+
+Opting out is a single setting and takes effect immediately:
+
+### Option 1: Environment variable (CLI & daemon)
+
+```bash
+export WORLD_NO_TELEMETRY=1
+```
+
+`DO_NOT_TRACK=1` is also respected automatically.
+
+### Option 2: Settings file (`~/.world/settings.json`)
+
+```json
+{
+  "telemetry_enabled": false
+}
+```
+
+### Option 3: World desktop app
+
+Open **World → Settings** and toggle **Anonymous Telemetry** off.
