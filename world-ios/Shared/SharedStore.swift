@@ -13,7 +13,35 @@ public final class SharedStore {
     private let snapshotPrefix = "world.widget.snapshot.v1."
 
     private init() {
-        self.defaults = UserDefaults(suiteName: Self.appGroupID) ?? .standard
+        if let groupDefaults = UserDefaults(suiteName: Self.appGroupID) {
+            self.defaults = groupDefaults
+            // One-time migration: earlier builds without an App Group entitlement fell back
+            // to UserDefaults.standard, so paired servers lived only in the main app's container.
+            // Copy them into the shared App Group container so WidgetKit can see them immediately.
+            if groupDefaults.data(forKey: serversKey) == nil,
+               let legacyServers = UserDefaults.standard.data(forKey: serversKey) {
+                groupDefaults.set(legacyServers, forKey: serversKey)
+                if let active = UserDefaults.standard.string(forKey: activeServerKey) {
+                    groupDefaults.set(active, forKey: activeServerKey)
+                }
+                if let appearance = UserDefaults.standard.string(forKey: appearanceKey) {
+                    groupDefaults.set(appearance, forKey: appearanceKey)
+                }
+                if let theme = UserDefaults.standard.string(forKey: themePresetKey) {
+                    groupDefaults.set(theme, forKey: themePresetKey)
+                }
+                if let list = try? JSONDecoder().decode([WorldServer].self, from: legacyServers) {
+                    for srv in list {
+                        let key = snapshotPrefix + srv.id
+                        if let snap = UserDefaults.standard.data(forKey: key) {
+                            groupDefaults.set(snap, forKey: key)
+                        }
+                    }
+                }
+            }
+        } else {
+            self.defaults = .standard
+        }
     }
 
     public func loadServers() -> [WorldServer] {

@@ -251,6 +251,28 @@ final class AppState: ObservableObject {
             SharedStore.shared.saveSnapshot(snapshot)
             WidgetCenter.shared.reloadAllTimelines()
 
+            // Also warm widget snapshots for other paired servers so Edit Widget picker
+            // can list all widgets from every computer instantaneously from the App Group cache.
+            let otherServers = servers.filter { $0.id != server.id }
+            if !otherServers.isEmpty {
+                Task.detached(priority: .utility) {
+                    for srv in otherServers {
+                        let otherClient = WorldAPIClient(baseURL: srv.baseURL, timeout: 4)
+                        if let list = try? await otherClient.listWidgets() {
+                            let snap = WidgetSnapshot(
+                                serverID: srv.id,
+                                serverName: srv.name,
+                                serverURL: srv.baseURL,
+                                widgets: list,
+                                fetchedAt: Date(),
+                                isOffline: false
+                            )
+                            SharedStore.shared.saveSnapshot(snap)
+                        }
+                    }
+                }
+            }
+
             if let incoming = try? await client.listNotifications() {
                 notifications = incoming
                 if notificationsEnabled {

@@ -59,38 +59,64 @@ struct WorldWidgetEntityQuery: EntityQuery {
         let servers = SharedStore.shared.loadServers()
         guard !servers.isEmpty else { return [] }
 
-        var results: [WorldWidgetEntity] = []
+        // Return cached snapshots immediately so the Edit Widget picker opens in <20ms
+        // instead of timing out on network calls (which makes iOS immediately dismiss the picker).
+        var cachedResults: [WorldWidgetEntity] = []
         for server in servers {
-            var specs: [WidgetSpec] = []
-            let client = WorldAPIClient(baseURL: server.baseURL, timeout: 4)
-            if let live = try? await client.listWidgets(), !live.isEmpty {
-                specs = live
-                let snapshot = WidgetSnapshot(
-                    serverID: server.id,
-                    serverName: server.name,
-                    serverURL: server.baseURL,
-                    widgets: live,
-                    fetchedAt: Date(),
-                    isOffline: false
-                )
-                SharedStore.shared.saveSnapshot(snapshot)
-            } else if let cached = SharedStore.shared.loadSnapshot(serverID: server.id) {
-                specs = cached.widgets
-            }
-
-            for spec in specs {
-                results.append(WorldWidgetEntity(
-                    id: WorldWidgetEntity.compositeID(serverID: server.id, widgetID: spec.id),
-                    serverID: server.id,
-                    serverName: server.name,
-                    widgetID: spec.id,
-                    title: spec.title,
-                    subtitle: spec.subtitle,
-                    icon: spec.icon
-                ))
+            if let cached = SharedStore.shared.loadSnapshot(serverID: server.id) {
+                for spec in cached.widgets {
+                    cachedResults.append(WorldWidgetEntity(
+                        id: WorldWidgetEntity.compositeID(serverID: server.id, widgetID: spec.id),
+                        serverID: server.id,
+                        serverName: server.name,
+                        widgetID: spec.id,
+                        title: spec.title,
+                        subtitle: spec.subtitle,
+                        icon: spec.icon
+                    ))
+                }
             }
         }
-        return results
+        if !cachedResults.isEmpty {
+            return cachedResults
+        }
+
+        // Cold cache fallback: fetch all servers concurrently with a tight 2s timeout.
+        return await withTaskGroup(of: [WorldWidgetEntity].self) { group in
+            for server in servers {
+                group.addTask {
+                    let client = WorldAPIClient(baseURL: server.baseURL, timeout: 2)
+                    guard let live = try? await client.listWidgets(), !live.isEmpty else {
+                        return []
+                    }
+                    let snapshot = WidgetSnapshot(
+                        serverID: server.id,
+                        serverName: server.name,
+                        serverURL: server.baseURL,
+                        widgets: live,
+                        fetchedAt: Date(),
+                        isOffline: false
+                    )
+                    SharedStore.shared.saveSnapshot(snapshot)
+                    return live.map { spec in
+                        WorldWidgetEntity(
+                            id: WorldWidgetEntity.compositeID(serverID: server.id, widgetID: spec.id),
+                            serverID: server.id,
+                            serverName: server.name,
+                            widgetID: spec.id,
+                            title: spec.title,
+                            subtitle: spec.subtitle,
+                            icon: spec.icon
+                        )
+                    }
+                }
+            }
+            var all: [WorldWidgetEntity] = []
+            for await batch in group {
+                all.append(contentsOf: batch)
+            }
+            return all
+        }
     }
 }
 
