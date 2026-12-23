@@ -72,7 +72,7 @@ jobs:
 
   build-cli-macos:
     name: Build CLI darwin (arm64 + x86_64)
-    runs-on: macos-14
+    runs-on: macos-26
 
     steps:
       - uses: actions/checkout@v4
@@ -155,7 +155,7 @@ jobs:
 
   build-desktop-macos:
     name: Build World.app (arm64 + x86_64)
-    runs-on: macos-14
+    runs-on: macos-26
 
     steps:
       - uses: actions/checkout@v4
