@@ -383,14 +383,14 @@ fn relaunch_desktop_app() {
 
 #[cfg(test)]
 mod tests {
-    use super::server_needs_restart;
+    use super::{server_needs_restart, CURRENT_VERSION};
 
     #[test]
     fn server_needs_restart_detects_older_running_daemon() {
-        assert_eq!(server_needs_restart("0.4.2", Some("0.5.0")).as_deref(), Some("0.5.0"));
-        assert_eq!(server_needs_restart("0.5.0", Some("0.5.1")).as_deref(), Some("0.5.1"));
-        assert_eq!(server_needs_restart("0.5.0", Some("0.5.0")), None);
-        assert_eq!(server_needs_restart("0.5.1", Some("0.5.0")), None);
-        assert_eq!(server_needs_restart("", Some("0.5.0")), None);
+        assert_eq!(server_needs_restart("0.4.2", Some(CURRENT_VERSION)).as_deref(), Some(CURRENT_VERSION));
+        assert_eq!(server_needs_restart(CURRENT_VERSION, Some("99.0.0")).as_deref(), Some("99.0.0"));
+        assert_eq!(server_needs_restart(CURRENT_VERSION, Some(CURRENT_VERSION)), None);
+        assert_eq!(server_needs_restart("99.0.0", Some(CURRENT_VERSION)), None);
+        assert_eq!(server_needs_restart("", Some(CURRENT_VERSION)), None);
     }
 }

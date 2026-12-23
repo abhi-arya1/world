@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "World Daemon HTTP API",
-    "version": "0.5.0",
+    "version": "0.5.1",
     "description": "HTTP API exposed by the World daemon over the local Unix socket (~/.world/world.sock), the authenticated local bridge (127.0.0.1:47832 / ~/.world/bridge.sock), and Tailscale Serve (owner-only Tailscale-User-Login). This in-repo spec is contract-tested against src/server/*.rs and client models (world-app, world-ios, browser-extension).",
     "license": {
       "name": "MIT"

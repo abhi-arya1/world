@@ -3,6 +3,25 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
+## v0.5.1
+
+Multi-host desktop app, real display policy enforcement, unified webhooks, richer iPhone widgets, and a cleaner Quickstart Home.
+
+### What's new
+- **Multi-host desktop app:** Switch between your local computer and any remote Mac or Linux machine on your tailnet right from World.app — inspect remote displays, take over with one click, and handle remote approvals from one window.
+- **Cleaner Quickstart Home:** Redesigned the Home screen around server readiness, one-click agent onboarding (Claude, Codex, Cursor), and quick tiles for Displays, Spaces, and Inspect — with a minimum window size so the layout never crushes, and no cluttered macOS menu bar icon.
+- **Unified webhooks:** Subscribe any URL to any World event (displays, approvals, notifications, activities, widgets, and more) with glob filters via `world webhook`, or attach a per-item `--webhook` URL directly when creating widgets, notifications, or activities.
+- **Richer iPhone widgets (WidgetSpec v2):** Build custom Home Screen widgets with flexible layouts, metric strips, sparklines, and status rows instead of rigid single-column cards — backed by live schema and preview support.
+- **Automatic agent event delivery:** Inspect (`⌥⇧ Click`) and app events flow straight into connected agent sessions without manual copy-paste.
+- **Desktop server restart & notifications:** World.app now prompts you when a CLI update needs a server restart and delivers native desktop notifications on both macOS and Linux.
+
+### Security & reliability
+- **Real display network & action policies:** `--allow-domains` now enforces an allowlist egress proxy (blocking off-domain requests and private IPs), `--redact-secrets` blocks secret leaks, `--approve-actions` gates sensitive actions, and idle virtual displays automatically clean up after 30 minutes.
+- **Polished iPhone Live Activities:** Tighter Lock Screen insets, instant visual feedback when tapping Approve or Deny, and automatic 5-second dismissal once resolved.
+- **Clearer errors & diagnostics:** Bad display inputs return clean `400` errors instead of `500`, `world display ls` surfaces active policy tags, and `world notify` reports exact iPhone push delivery counts.
+
+---
+
 ## v0.5.0
 
 Scoped virtual displays, iPhone Live Activities with Lock Screen approvals, session recordings, a cleaner CLI, and stronger security end to end.
