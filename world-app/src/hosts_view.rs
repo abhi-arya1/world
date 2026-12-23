@@ -1,7 +1,7 @@
 //! Compact, zero-fluff Multi-Host Switcher & Remote Host Settings UI.
 //! Keeps host_view.rs and settings_view/server_pane.rs well under the 800-LOC cap.
 
-use rune::{Color, El, Tx, col, el, row, text, text_input};
+use rune::{Color, El, Tx, col, el, icon, row, text, text_input};
 
 use crate::design::{Palette, primary_button, quiet_button, rad, ty, ui_icon};
 use crate::hosts::{HostEntry, HostSource, LOCAL_HOST_ID};
@@ -53,9 +53,15 @@ pub(crate) fn sidebar_host_switcher(s: &HostState, p: Palette) -> El {
                 .min_w(0.0),
         )
         .child(
-            text(if s.host_switcher_open { "▴" } else { "▾" })
-                .font(ty::LABEL)
-                .color(p.ink_tertiary),
+            icon(
+                if s.host_switcher_open {
+                    &icons::CHEVRON_UP
+                } else {
+                    &icons::CHEVRON_DOWN
+                },
+                12.0,
+            )
+            .color(p.ink_tertiary),
         );
 
     wrapper = wrapper.child(pill);

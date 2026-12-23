@@ -29,12 +29,13 @@ use overlays::{
     approval_overlay_view, clamp_hud_rect, inspect_hud_view,
     inspect_ring_view, palette_view, place_palette_centered,
 };
+#[cfg(not(target_os = "macos"))]
 use tray::{build_tray_menu, tray_icon};
 use design::rad;
 pub(crate) use bridge::open_url_detached;
 use rune::{
     Align, App, AppHandle, AppSpec, ColorScheme, DisplayTarget, OverlayHandle, OverlayPlacement,
-    OverlaySpec, Pixels, ScreenEdge, TextEdit, Titlebar, Tray, TrayEvent, TraySpec, Tx, Waker,
+    OverlaySpec, Pixels, ScreenEdge, TextEdit, Titlebar, Tray, Tx, Waker,
     WindowOptions, WindowSpec,
 };
 use settings::{AppSettings, AppearanceMode};
@@ -477,61 +478,66 @@ fn main() {
                 poll_waker.clone(),
             );
 
-            let tray_host = host_handle.clone();
-            let tray_pal = palette_handle.clone();
-            let tray_sup = supervisor.clone();
-            let tray_insp = global_inspector.clone();
-            let tray_slot_cb = tray_slot.clone();
-            let spec = TraySpec::new("dev.world.app", "World", tray_icon())
-                .tooltip("World")
-                .menu(build_tray_menu(&[], true));
-            match Tray::new(spec, move |event| match event {
-                TrayEvent::Activate { token } => {
-                    if let Some(token) = token {
-                        tray_host.activate(token);
-                    } else {
-                        tray_host.open();
+            // No menu bar / status item on macOS (cleaner Dock-only desktop experience).
+            #[cfg(not(target_os = "macos"))]
+            {
+                use rune::{TrayEvent, TraySpec};
+                let tray_host = host_handle.clone();
+                let tray_pal = palette_handle.clone();
+                let tray_sup = supervisor.clone();
+                let tray_insp = global_inspector.clone();
+                let tray_slot_cb = tray_slot.clone();
+                let spec = TraySpec::new("dev.world.app", "World", tray_icon())
+                    .tooltip("World")
+                    .menu(build_tray_menu(&[], true));
+                match Tray::new(spec, move |event| match event {
+                    TrayEvent::Activate { token } => {
+                        if let Some(token) = token {
+                            tray_host.activate(token);
+                        } else {
+                            tray_host.open();
+                        }
                     }
-                }
-                TrayEvent::Menu(id) => match id.as_str() {
-                    "open" => tray_host.open(),
-                    "palette" => tray_pal.open(),
-                    "toggle_inspector" => {
-                        let on = tray_insp.toggle();
-                        if let Ok(guard) = tray_slot_cb.lock() {
-                            if let Some(tray) = guard.as_ref() {
-                                let apps = daemon::fetch_snapshot().apps;
-                                tray.set_menu(build_tray_menu(&apps, on));
+                    TrayEvent::Menu(id) => match id.as_str() {
+                        "open" => tray_host.open(),
+                        "palette" => tray_pal.open(),
+                        "toggle_inspector" => {
+                            let on = tray_insp.toggle();
+                            if let Ok(guard) = tray_slot_cb.lock() {
+                                if let Some(tray) = guard.as_ref() {
+                                    let apps = daemon::fetch_snapshot().apps;
+                                    tray.set_menu(build_tray_menu(&apps, on));
+                                }
                             }
                         }
-                    }
-                    "restart" => {
-                        if let Some(sup) = &tray_sup {
-                            let sup = sup.clone();
-                            let ts = AppSettings::load().tailscale_enabled;
-                            let pw = poll_waker.clone();
-                            std::thread::spawn(move || {
-                                sup.restart(ts);
-                                wake_poll(&Some(pw));
-                            });
+                        "restart" => {
+                            if let Some(sup) = &tray_sup {
+                                let sup = sup.clone();
+                                let ts = AppSettings::load().tailscale_enabled;
+                                let pw = poll_waker.clone();
+                                std::thread::spawn(move || {
+                                    sup.restart(ts);
+                                    wake_poll(&Some(pw));
+                                });
+                            }
+                        }
+                        "quit" => tray_host.quit(),
+                        other if other.starts_with("app:") => {
+                            let app_id = other.trim_start_matches("app:").to_string();
+                            tray_host.update(move |h, _| h.open_app(&app_id));
+                            tray_host.open();
+                        }
+                        _ => {}
+                    },
+                    _ => {}
+                }) {
+                    Ok(tray) => {
+                        if let Ok(mut guard) = tray_slot.lock() {
+                            *guard = Some(tray);
                         }
                     }
-                    "quit" => tray_host.quit(),
-                    other if other.starts_with("app:") => {
-                        let app_id = other.trim_start_matches("app:").to_string();
-                        tray_host.update(move |h, _| h.open_app(&app_id));
-                        tray_host.open();
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }) {
-                Ok(tray) => {
-                    if let Ok(mut guard) = tray_slot.lock() {
-                        *guard = Some(tray);
-                    }
+                    Err(e) => eprintln!("world-app: tray unavailable: {e}"),
                 }
-                Err(e) => eprintln!("world-app: tray unavailable: {e}"),
             }
         }
 

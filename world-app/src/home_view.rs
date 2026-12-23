@@ -5,7 +5,7 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-use rune::{Color, El, Tx, col, el, row, text};
+use rune::{Color, El, Tx, col, el, icon, row, text};
 
 use crate::bridge::open_url_detached;
 use crate::design::{
@@ -47,17 +47,24 @@ fn copy_to_clipboard(content: &str) -> bool {
     false
 }
 
-fn status_pill(p: Palette, dot_color: Color, label: String) -> El {
+fn agent_logo_badge(p: Palette, ic: &'static rune::Icon, color: Color) -> El {
     row()
-        .h(24.0)
-        .px(9.0)
-        .gap(6.0)
-        .center_y()
+        .size(20.0, 20.0)
+        .center()
         .radius(rad::PILL)
-        .fill(p.surface)
+        .fill(p.canvas)
         .border_gradient(0.5, p.rim_top, p.rim_bottom)
-        .child(el().w(7.0).h(7.0).radius(rad::PILL).fill(dot_color))
-        .child(text(label).font(ty::LABEL).color(p.ink_secondary))
+        .child(icon(ic, 12.0).color(color))
+}
+
+fn agent_logos_cluster(p: Palette) -> El {
+    let claude = Color::srgb_u8(0xD9, 0x77, 0x57);
+    row()
+        .gap(3.0)
+        .center_y()
+        .child(agent_logo_badge(p, &icons::AGENT_CLAUDE, claude))
+        .child(agent_logo_badge(p, &icons::AGENT_CODEX, p.ink))
+        .child(agent_logo_badge(p, &icons::AGENT_CURSOR, p.ink))
 }
 
 fn checklist_row(
@@ -65,9 +72,17 @@ fn checklist_row(
     key: &'static str,
     dot_or_icon: El,
     title: &'static str,
-    detail: String,
+    detail: Option<String>,
     trailing: El,
 ) -> El {
+    let mut body = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(title).font(ty::CONTROL).color(p.ink));
+    if let Some(d) = detail {
+        body = body.child(text(d).font(ty::LABEL).color(p.ink_tertiary).wrap());
+    }
     row()
         .key(key)
         .w_full()
@@ -76,14 +91,7 @@ fn checklist_row(
         .gap(12.0)
         .center_y()
         .child(dot_or_icon)
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(text(title).font(ty::CONTROL).color(p.ink))
-                .child(text(detail).font(ty::LABEL).color(p.ink_tertiary).wrap()),
-        )
+        .child(body)
         .child(trailing)
 }
 
@@ -92,7 +100,7 @@ fn quick_tile(
     key: &'static str,
     label: &'static str,
     ic: &'static rune::Icon,
-    subtitle: String,
+    subtitle: Option<String>,
     badge: Option<El>,
     on_press: impl Fn(&mut HostState, &mut Tx) + 'static,
 ) -> El {
@@ -104,6 +112,14 @@ fn quick_tile(
         .child(el().grow(1.0));
     if let Some(b) = badge {
         top = top.child(b);
+    }
+
+    let mut body = col()
+        .w_full()
+        .gap(2.0)
+        .child(text(label).font(ty::CONTROL).color(p.ink));
+    if let Some(sub) = subtitle {
+        body = body.child(text(sub).font(ty::LABEL).color(p.ink_tertiary));
     }
 
     col()
@@ -123,13 +139,7 @@ fn quick_tile(
         .border_gradient(0.5, p.rim_top, p.rim_bottom)
         .on_press(on_press)
         .child(top)
-        .child(
-            col()
-                .w_full()
-                .gap(2.0)
-                .child(text(label).font(ty::CONTROL).color(p.ink))
-                .child(text(subtitle).font(ty::LABEL).color(p.ink_tertiary)),
-        )
+        .child(body)
 }
 
 pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
@@ -140,63 +150,19 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
         active_host.name.clone()
     };
 
-    let (status_dot, status_label) = match &s.daemon_transition {
-        Some((DaemonTransition::Starting, _)) => (p.pending, "Starting…".to_string()),
-        Some((DaemonTransition::Stopping, _)) => (p.pending, "Stopping…".to_string()),
-        Some((DaemonTransition::Restarting { .. }, _)) => (p.pending, "Restarting…".to_string()),
-        Some((DaemonTransition::SwitchingTailscale { .. }, _)) => {
-            (p.pending, "Switching Tailscale…".to_string())
-        }
-        None if s.snap.online => {
-            let ver = if s.snap.version.is_empty() {
-                "Online".to_string()
-            } else {
-                format!("Online · v{}", s.snap.version)
-            };
-            (p.live, ver)
-        }
-        None => (p.ink_tertiary, "Offline".to_string()),
+    let status_dot = match &s.daemon_transition {
+        Some(_) => p.pending,
+        None if s.snap.online => p.live,
+        None => p.ink_tertiary,
     };
 
-    let tailscale_addr = s
-        .snap
-        .tailscale_dns
-        .clone()
-        .or_else(|| s.snap.tailscale_ip.clone());
-
-    let mut pills = row()
-        .gap(8.0)
-        .center_y()
-        .child(status_pill(p, status_dot, status_label));
-
-    if let Some(addr) = tailscale_addr {
-        pills = pills.child(
-            row()
-                .h(24.0)
-                .px(9.0)
-                .gap(5.0)
-                .center_y()
-                .radius(rad::PILL)
-                .fill(p.surface)
-                .border_gradient(0.5, p.rim_top, p.rim_bottom)
-                .child(ui_icon(&icons::TAILSCALE, p.ink_secondary))
-                .child(text(addr).font(ty::MONO).color(p.ink_secondary)),
-        );
-    }
-
-    let header = col()
+    let header = row()
         .key("home-header")
         .w_full()
-        .gap(10.0)
-        .child(
-            row()
-                .w_full()
-                .gap(12.0)
-                .center_y()
-                .child(orbital_mark(30.0, p.dark))
-                .child(text(host_title).font(ty::DISPLAY).color(p.ink)),
-        )
-        .child(pills);
+        .gap(12.0)
+        .center_y()
+        .child(orbital_mark(30.0, p.dark))
+        .child(text(host_title).font(ty::DISPLAY).color(p.ink));
 
     // Readiness Card
     let daemon_detail = if s.snap.online {
@@ -249,7 +215,7 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
             .radius(rad::PILL)
             .fill(if s.snap.online { p.live } else { status_dot }),
         "World Daemon",
-        daemon_detail,
+        Some(daemon_detail),
         daemon_trailing,
     ));
 
@@ -302,17 +268,12 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
                     if perms_ok { p.live } else { p.pending },
                 ),
                 "Permissions",
-                perm_detail,
+                Some(perm_detail),
                 perm_trailing,
             ));
     }
 
     // Connect an Agent row
-    let mcp_note = if s.settings.mcp_http_enabled {
-        "MCP over Tailscale enabled · world skill · world displays create".to_string()
-    } else {
-        "world skill · world doctor · world displays create".to_string()
-    };
     let agent_actions = row()
         .gap(8.0)
         .center_y()
@@ -340,9 +301,9 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
         .child(checklist_row(
             p,
             "home-check-agent",
-            ui_icon(&icons::SPARKLES, p.accent),
+            agent_logos_cluster(p),
             "Connect an Agent",
-            mcp_note,
+            None,
             agent_actions,
         ));
 
@@ -358,7 +319,6 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
     // Quick Jump tiles row
     let disp_count = s.snap.displays.len();
     let spaces_count = s.snap.apps.len();
-    let hosts_count = s.hosts.len();
     let first_space_id = s.snap.apps.first().map(|a| a.id.clone());
 
     let tiles = row()
@@ -370,7 +330,7 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
             "home-tile-displays",
             "Displays",
             &icons::SCREEN,
-            format!("{disp_count} active"),
+            Some(format!("{disp_count} active")),
             None,
             |s: &mut HostState, _| {
                 s.active_app = None;
@@ -390,11 +350,11 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
             "home-tile-spaces",
             "Spaces",
             &icons::SPACE,
-            if spaces_count == 1 {
+            Some(if spaces_count == 1 {
                 "1 space".to_string()
             } else {
                 format!("{spaces_count} spaces")
-            },
+            }),
             None,
             move |s: &mut HostState, _| {
                 if let Some(id) = first_space_id.as_deref() {
@@ -412,11 +372,7 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
             "home-tile-inspect",
             "Inspect",
             &icons::INSPECT,
-            if hosts_count == 1 {
-                "1 host".to_string()
-            } else {
-                format!("{hosts_count} hosts")
-            },
+            None,
             Some(shortcut_badge(
                 p,
                 &[&icons::OPTION, &icons::SHIFT],
@@ -430,51 +386,18 @@ pub(crate) fn home_view(s: &HostState, p: Palette) -> El {
             },
         ));
 
-    // Footer shortcut hints + optional status note
-    let mut footer = col().key("home-footer").w_full().gap(6.0).child(
-        row()
-            .w_full()
-            .gap(12.0)
-            .center_y()
-            .child(
-                row()
-                    .gap(5.0)
-                    .center_y()
-                    .child(shortcut_badge(p, &[&icons::COMMAND], Some("K")))
-                    .child(text("Jump").font(ty::LABEL).color(p.ink_tertiary)),
-            )
-            .child(
-                row()
-                    .gap(5.0)
-                    .center_y()
-                    .child(shortcut_badge(
-                        p,
-                        &[&icons::OPTION, &icons::SHIFT],
-                        Some("Click"),
-                    ))
-                    .child(text("Inspect").font(ty::LABEL).color(p.ink_tertiary)),
-            )
-            .child(
-                row()
-                    .gap(5.0)
-                    .center_y()
-                    .child(shortcut_badge(p, &[&icons::COMMAND], Some(",")))
-                    .child(text("Settings").font(ty::LABEL).color(p.ink_tertiary)),
-            )
-            .child(el().grow(1.0)),
-    );
-
-    if let Some(note) = &s.status_note {
-        footer = footer.child(text(note.clone()).font(ty::LABEL).color(p.ink_secondary));
-    }
-
-    col()
+    let mut root = col()
         .key("home-column")
         .w(560.0)
         .max_w(560.0)
         .gap(18.0)
         .child(header)
         .child(readiness_card)
-        .child(tiles)
-        .child(footer)
+        .child(tiles);
+
+    if let Some(note) = &s.status_note {
+        root = root.child(text(note.clone()).font(ty::LABEL).color(p.ink_secondary));
+    }
+
+    root
 }
