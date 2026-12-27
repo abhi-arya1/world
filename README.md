@@ -18,10 +18,10 @@ world setup
 ```sh
 # Run commands or copy files on another computer over Tailscale
 world -S mac sh "xcodebuild -scheme MyApp build"
-world -S mac fs pull ~/build/MyApp.ipa ./MyApp.ipa
+world cp -r mac:~/build/MyApp.app ./MyApp.app
 
 # Give an agent its own offscreen display so it never steals your mouse
-DISP=$(world display new --name "verify" --json | jq -r '.id')
+DISP=$(world display new --name "verify" --json | jq -r '.display.id')
 world -D "$DISP" open "http://127.0.0.1:3000"
 world -D "$DISP" do "click 'Sign in'" "fill 'Email' 'test@example.com' --enter" --then ax
 world display rm "$DISP"

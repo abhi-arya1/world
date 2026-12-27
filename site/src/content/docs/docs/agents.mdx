@@ -26,7 +26,7 @@ world skill
    ```
 2. **Use a virtual display for UI work:**
    ```bash
-   DISP=$(world display new --name "verify" --json | jq -r '.id')
+   DISP=$(world display new --name "verify" --json | jq -r '.display.id')
    world -D "$DISP" open "http://127.0.0.1:3000"
    world -D "$DISP" see --ax --json
    ```

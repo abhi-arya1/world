@@ -1,4 +1,4 @@
-# World API & Module Map (v0.6.0)
+# World API & Module Map (v0.6.3)
 
 ## Layers
 

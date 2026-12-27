@@ -27,18 +27,18 @@ const tabs = [
   {
     id: 'remote',
     label: 'Cross-machine',
-    code: `# Run builds on your Mac from Linux, and stream the artifact back
+    code: `# Run builds on your Mac from Linux, and copy the output back
 world -S mac sh "xcodebuild -scheme MyApp -configuration Release build"
-world -S mac fs pull ~/build/MyApp.ipa ./MyApp.ipa
+world cp -r mac:~/build/MyApp.app ./MyApp.app
 
 # Share clipboards across machines over Tailscale
-world -S mac clipboard | world clipboard --set`,
+world -S mac clipboard | world clipboard -`,
   },
   {
     id: 'display',
     label: 'Offscreen display',
     code: `# Give an agent its own private screen so it never steals your cursor
-DISP=$(world display new --name "verify" --json | jq -r '.id')
+DISP=$(world display new --name "verify" --json | jq -r '.display.id')
 world -D "$DISP" open "http://127.0.0.1:3000"
 world -D "$DISP" do \
   "click 'Sign in'" \
@@ -49,20 +49,22 @@ world -D "$DISP" do \
     id: 'native',
     label: 'Native apps',
     code: `# Inspect UI elements from the OS accessibility tree, then act in one call
-world ax --app "System Settings" --interactive
-world do --app "Simulator" \
+world ax --query "General"
+world do \
+  "focus 'Simulator'" \
   "click 'Continue'" \
-  "wait 'Welcome'" \
-  --then see --out ./after.png`,
+  "wait text:'Welcome' 5s" \
+  --then see -o ./after.png`,
   },
   {
     id: 'record',
-    label: 'Record & takeover',
+    label: 'Watch & takeover',
     code: `# Record what an agent does as MP4 + action trace
 world display record start "$DISP"
 
-# Step in for a 2FA prompt, then hand control back
+# Pause the agent and open the live Tailscale viewer for 2FA or logins
 world display takeover "$DISP"
+# → open https://world-mac.tailXXXX.ts.net/displays/$DISP
 world display handback "$DISP"
 world display record stop "$DISP"`,
   },
@@ -90,7 +92,7 @@ const faqItems = [
   },
   {
     q: 'Does it hijack my mouse?',
-    a: 'No. Agents can work inside offscreen virtual displays while you keep using your computer. Run world display takeover anytime to pause agent input immediately.',
+    a: 'No. Agents can work inside offscreen virtual displays while you keep using your computer. Open the display link in your browser to watch live, or click Take control anytime to pause the agent and type yourself.',
   },
   {
     q: 'Is it locked to one agent or cloud?',
@@ -112,6 +114,23 @@ const faqItems = [
       name="description"
       content="Give your AI agents access to your Mac and Linux computers. Run commands, copy files, control native apps, and open offscreen virtual displays over Tailscale."
     />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://world.abhia.dev/" />
+    <meta property="og:title" content="World — Give your agent your computer" />
+    <meta
+      property="og:description"
+      content="Give your AI agents access to your Mac and Linux computers. Shell, files, native apps, and offscreen virtual displays over Tailscale."
+    />
+    <meta property="og:image" content="https://world.abhia.dev/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="World — Give your agent your computer" />
+    <meta
+      name="twitter:description"
+      content="Give your AI agents access to your Mac and Linux computers. Shell, files, native apps, and offscreen virtual displays over Tailscale."
+    />
+    <meta name="twitter:image" content="https://world.abhia.dev/og.png" />
     <link rel="icon" href={`${base}/favicon.ico`} sizes="any" />
     <link rel="icon" type="image/png" href={`${base}/favicon-32.png`} sizes="32x32" />
     <link rel="apple-touch-icon" href={`${base}/apple-touch-icon.png`} />
@@ -968,7 +987,7 @@ const faqItems = [
               <span class="icon-badge"><Layers size={14} stroke-width={1.9} aria-hidden="true" /></span>
               <h3>Offscreen virtual displays</h3>
             </div>
-            <p>Give agents their own private screen so they never steal your mouse or windows. Pause them anytime with <code>takeover</code>, or record a video and action log of what they did.</p>
+            <p>Give agents their own private screen so they never steal your mouse or windows. Watch live or step in from your browser over Tailscale, or record an MP4 and action log of what they did.</p>
           </div>
           <div class="item">
             <div class="item-head">

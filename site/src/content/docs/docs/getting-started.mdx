@@ -29,7 +29,7 @@ description: Install World on macOS or Linux and run your first command in under
     Create an offscreen display so an agent can open apps without touching your mouse or windows:
 
     ```bash
-    DISP=$(world display new --name "verify" --json | jq -r '.id')
+    DISP=$(world display new --name "verify" --json | jq -r '.display.id')
     world -D "$DISP" open "https://github.com"
     world -D "$DISP" see --ax -o ~/Temp/frame.jpg
     world display rm "$DISP"
