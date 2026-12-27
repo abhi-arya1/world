@@ -15,19 +15,27 @@ Displays stay open until you delete them with `world display rm <id>` or stop Wo
 Pass `-D <id>` to any command (or set `WORLD_DISPLAY=<id>`) to run inside that display:
 
 ```bash
-DISP=$(world display new --name "work" --json | jq -r '.id')
+DISP=$(world display new --name "work" --json | jq -r '.display.id')
 world -D "$DISP" open "http://127.0.0.1:3000"
 world -D "$DISP" see --ax --json
 world -D "$DISP" do "click 'Sign in'" "key enter" --then ax --json
 world display rm "$DISP"
 ```
 
-## Pause the agent and take over
+## Watch live or take over in your browser
 
-Every display is either in `agent` mode or `human` mode. When you take over, agent actions are blocked until you hand control back:
+When Tailscale is enabled, every virtual display has a private URL on your Tailscale network:
+
+```text
+https://<your-world-host>.ts.net/displays/<display-id>
+```
+
+`world display new` and `world display takeover` print the link automatically. Open it from any device on your tailnet to watch the screen live, click **Take control** to pause the agent and click or type directly (handy for 2FA or logins), then click **Hand back to agent** when you're done.
+
+You can also toggle control from the CLI:
 
 ```bash
-world display takeover "$DISP"   # pause agent control
+world display takeover "$DISP"   # pause agent control and print viewer URL
 world display handback "$DISP"   # resume agent control
 ```
 

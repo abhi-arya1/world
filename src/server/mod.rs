@@ -2,6 +2,7 @@
 //! with automatic owner-only authentication via tailscaled LocalAPI / Tailscale Serve / userspace node.
 
 mod desktop_routes;
+mod display_viewer;
 mod displays_routes;
 mod fs_routes;
 mod run_engine;
@@ -177,6 +178,38 @@ fn err_resp(code: StatusCode, msg: impl Into<String>) -> Response<RespBody> {
     json_resp(code, &ErrorResponse { ok: false, error: msg.into() })
 }
 
+/// Allow browser `Origin` headers only when they match this server's own Tailscale URL
+/// (or the verified forwarded Host on the Tailscale Serve socket), blocking cross-site CSRF.
+fn is_same_origin_request(
+    origin: &str,
+    headers: &hyper::HeaderMap,
+    state: &ServerState,
+) -> bool {
+    let origin = origin.trim().trim_end_matches('/');
+    if origin.is_empty() {
+        return false;
+    }
+    if let Ok(g) = state.ts.read()
+        && let Some(ref url) = g.url
+        && origin.eq_ignore_ascii_case(url.trim_end_matches('/'))
+    {
+        return true;
+    }
+    let forwarded_host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| !h.is_empty() && !h.eq_ignore_ascii_case("world.local"));
+    let Some(host) = forwarded_host else {
+        return false;
+    };
+    let origin_host = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"));
+    origin_host.is_some_and(|oh| oh.eq_ignore_ascii_case(host))
+}
+
 pub fn get_hostname() -> String {
     if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
         let t = h.trim();
@@ -206,11 +239,15 @@ async fn handle_request(
     if headers.contains_key("upgrade") {
         return Ok(err_resp(StatusCode::FORBIDDEN, "upgrade requests rejected"));
     }
-    if headers.contains_key("origin") {
-        return Ok(err_resp(
-            StatusCode::FORBIDDEN,
-            "cross-origin browser requests rejected",
-        ));
+    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+        let allowed = transport == TransportKind::TailscaleServeUnix
+            && is_same_origin_request(origin, &headers, &state);
+        if !allowed {
+            return Ok(err_resp(
+                StatusCode::FORBIDDEN,
+                "cross-origin browser requests rejected",
+            ));
+        }
     }
 
     let target_display = headers
@@ -295,11 +332,17 @@ async fn handle_request(
         }
     };
 
+    let accept = headers
+        .get("accept")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
     let res = dispatch(
         state,
         method,
         &path,
         &query,
+        accept.as_deref(),
         body,
         effective_caller,
         target_display,
@@ -318,13 +361,14 @@ async fn dispatch(
     method: Method,
     path: &str,
     query: &str,
+    accept: Option<&str>,
     body: Bytes,
     caller: String,
     target_display: Option<String>,
     is_local_unix: bool,
 ) -> Result<Response<RespBody>> {
-    // 1. Virtual display management & recording routes
-    if let Some(resp) = displays_routes::dispatch_displays(&state, method.clone(), path, query, body.clone()).await? {
+    // 1. Virtual display management, live viewer & recording routes
+    if let Some(resp) = displays_routes::dispatch_displays(&state, method.clone(), path, query, accept, body.clone()).await? {
         return Ok(resp);
     }
 

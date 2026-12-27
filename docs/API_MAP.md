@@ -26,8 +26,9 @@
 | `GET/PUT /fs/raw` | Stream raw binary files directly to/from disk (arbitrary size, atomic write, O(64 KiB) RAM) |
 | `GET/PUT /fs/tar` | Stream directories as TAR archives with strict path-traversal rejection (used by `fs push/pull -r` and `world cp -r`) |
 | `POST /fs/read`, `POST /fs/write` | Legacy JSON/base64 file read/write (20 MiB cap) |
-| `GET/POST /displays` | List or create virtual displays |
-| `GET/DELETE /displays/:id` | Inspect or destroy a virtual display |
+| `GET/POST /displays` | List (HTML index for browsers, JSON for CLI) or create virtual displays |
+| `GET/DELETE /displays/:id` | Inspect (JSON) / open live browser viewer (HTML) or destroy a virtual display |
+| `GET /displays/:id/stream` | Live MJPEG stream (`multipart/x-mixed-replace`) for the browser viewer |
 | `GET /displays/:id/frame`, `frame.json` | Capture JPEG frame from a virtual display |
 | `GET /displays/:id/windows` | List windows inside a virtual display |
 | `POST /displays/:id/open`, `input` | Launch target or send direct input to a virtual display |

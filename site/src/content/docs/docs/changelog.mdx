@@ -3,6 +3,18 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
+## v0.6.3
+
+Live browser viewer for virtual displays over Tailscale, plus faster release builds.
+
+### What's new
+- **Live display viewer & takeover in your browser:** Open `https://<your-host>.ts.net/displays/<id>` (or `/displays` for the list) from any device on your tailnet to watch a virtual display live, click **Take control** to pause the agent and click, scroll, type, or paste directly, then click **Hand back to agent**.
+- **Direct links from the CLI:** `world display new` and `world display takeover` print the viewer URL automatically when Tailscale is enabled (and return `url` in `--json`).
+- **Same-origin protection:** Browser controls on the viewer page require Tailscale owner auth plus a strict same-origin check; cross-origin requests remain blocked.
+- **Faster release builds:** Switched release builds to ThinLTO with `opt-level = "s"` and parallelized macOS `arm64`/`x86_64` CI jobs (~3× faster releases, smaller binary).
+
+---
+
 ## v0.6.2
 
 CLI polish pass: directory transfers (`-r` and `world cp`), human-friendly duration flags, grouped plain-English help, JSON error envelopes with semantic exit codes, and shell completions.

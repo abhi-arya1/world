@@ -1,5 +1,6 @@
 //! Virtual display HTTP routes: lifecycle, frames, windows, open, input, takeover/handback, and recording.
 
+use super::display_viewer::{display_viewer_url, render_index_page, render_viewer_page, stream_mjpeg, wants_html};
 use super::{RespBody, ServerState, err_resp, full_body, json_resp};
 use crate::displays::{
     CreateDisplayRequest, DisplayControl, DisplayInputRequest, DisplayOpenRequest,
@@ -55,14 +56,28 @@ pub(super) async fn dispatch_displays(
     method: Method,
     path: &str,
     query: &str,
+    accept: Option<&str>,
     body: Bytes,
 ) -> Result<Option<Response<RespBody>>> {
-    if path == "/displays" {
+    if path == "/displays" || path == "/displays/" {
         if method == Method::GET {
             let displays = state.displays.list();
+            if wants_html(accept) {
+                return Ok(Some(render_index_page(&displays, &state.hostname)));
+            }
+            let base = state
+                .ts
+                .read()
+                .ok()
+                .and_then(|g| g.url.clone())
+                .filter(|u| u.starts_with("https://") || u.starts_with("http://"));
             return Ok(Some(json_resp(
                 StatusCode::OK,
-                &serde_json::json!({ "ok": true, "displays": displays }),
+                &serde_json::json!({
+                    "ok": true,
+                    "displays": displays,
+                    "viewer_base": base,
+                }),
             )));
         }
         if method == Method::POST {
@@ -73,9 +88,10 @@ pub(super) async fn dispatch_displays(
             };
             let mgr = state.displays.clone();
             let info = tokio::task::spawn_blocking(move || mgr.create(req)).await??;
+            let url = display_viewer_url(state, &info.id);
             return Ok(Some(json_resp(
                 StatusCode::OK,
-                &serde_json::json!({ "ok": true, "display": info }),
+                &serde_json::json!({ "ok": true, "display": info, "url": url }),
             )));
         }
         return Ok(None);
@@ -98,9 +114,13 @@ pub(super) async fn dispatch_displays(
                 Ok(d) => d,
                 Err(e) => return Ok(Some(err_resp(StatusCode::NOT_FOUND, format!("{e:#}")))),
             };
+            if wants_html(accept) {
+                return Ok(Some(render_viewer_page(&info, &state.hostname)));
+            }
+            let url = display_viewer_url(state, &info.id);
             return Ok(Some(json_resp(
                 StatusCode::OK,
-                &serde_json::json!({ "ok": true, "display": info }),
+                &serde_json::json!({ "ok": true, "display": info, "url": url }),
             )));
         }
         if method == Method::DELETE {
@@ -123,6 +143,19 @@ pub(super) async fn dispatch_displays(
             }
         }
         return Ok(None);
+    }
+
+    if method == Method::GET && sub == "stream" {
+        let fps = parse_query_u32(query, "fps");
+        let max_w = parse_query_u32(query, "max_width");
+        let quality = parse_query_u32(query, "quality").map(|q| q.clamp(20, 92) as u8);
+        return Ok(Some(stream_mjpeg(
+            state.clone(),
+            disp_id.to_string(),
+            fps,
+            max_w,
+            quality,
+        )));
     }
 
     if method == Method::GET && sub == "frame" {
@@ -233,9 +266,10 @@ pub(super) async fn dispatch_displays(
             "display_takeover",
             serde_json::json!({ "control": "human" }),
         );
+        let url = display_viewer_url(state, &info.id);
         return Ok(Some(json_resp(
             StatusCode::OK,
-            &serde_json::json!({ "ok": true, "display": info }),
+            &serde_json::json!({ "ok": true, "display": info, "url": url }),
         )));
     }
 

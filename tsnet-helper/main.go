@@ -279,6 +279,7 @@ func main() {
 		r.Header.Set("Tailscale-User-Login", who.UserProfile.LoginName)
 		r.Header.Set("Tailscale-User-Name", who.UserProfile.DisplayName)
 		r.Header.Set("Tailscale-Node-Name", strings.TrimSuffix(who.Node.Name, "."))
+		r.Header.Set("X-Forwarded-Host", r.Host)
 		proxy.ServeHTTP(w, r)
 	})
 

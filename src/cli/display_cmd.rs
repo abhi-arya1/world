@@ -76,6 +76,9 @@ pub(crate) async fn handle_displays(
                     "created display {} ({w}x{h} · {dref})",
                     ui::bold_cyan(id)
                 ));
+                if let Some(url) = v["url"].as_str() {
+                    ui::kv("view", &ui::cyan(url));
+                }
             }
             Ok(())
         }
@@ -147,9 +150,12 @@ pub(crate) async fn handle_displays(
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 ui::ok_line(&format!(
-                    "human takeover active on {} (agent mutations return 423)",
+                    "you have control of {} (agent paused)",
                     ui::cyan(&id)
                 ));
+                if let Some(url) = v["url"].as_str() {
+                    ui::kv("open", &ui::cyan(url));
+                }
             }
             Ok(())
         }

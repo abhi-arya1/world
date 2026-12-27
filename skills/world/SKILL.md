@@ -41,7 +41,7 @@ description: Control local or Tailscale-connected macOS & Linux machines via the
 - `world display new [--name <name>] [--width 1280] [--height 800]`
 - `world display ls` / `world display rm <id>`
 - `world display open <id> <target>` / `world display frame <id> [-o path]`
-- `world display takeover <id>` (pauses agent mutations with HTTP 423) / `world display handback <id>`
+- `world display takeover <id>` (pauses agent mutations & prints the live `https://<host>.ts.net/displays/<id>` viewer URL) / `world display handback <id>`
 - `world display record start <id> [--fps 6] [--out path.mp4]`
 - `world display record status <id>` / `world display record stop <id>`
 
