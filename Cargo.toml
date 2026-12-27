@@ -37,7 +37,7 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "t
 opt-level = 1
 
 [profile.release]
-lto = "fat"
-codegen-units = 1
+opt-level = "s"
+lto = "thin"
 strip = "symbols"
 panic = "abort"

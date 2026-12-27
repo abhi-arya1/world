@@ -137,31 +137,39 @@ jobs:
             world-*.tar.gz.sha256
 
   build-cli-macos:
-    name: Build CLI darwin (arm64 + x86_64)
+    name: Build CLI darwin-${{ matrix.arch_slug }}
     needs: preflight
-    # Use macos-15-intel (x64) to cross-build both aarch64-apple-darwin and x86_64-apple-darwin.
+    # Use macos-15-intel (x64) in parallel for both darwin architectures.
     # GitHub's hosted macOS arm64 pools (macos-15, macos-26) suffer severe queue starvation
     # (actions/runner-images#15291), while macos-15-intel has full Xcode/Apple SDK + codesign/notarytool
     # and acquires immediately.
     runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch_slug: arm64
+            goarch: arm64
+          - target: x86_64-apple-darwin
+            arch_slug: x86_64
+            goarch: amd64
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
         with:
-          key: release-cli-darwin-universal
+          key: release-cli-${{ matrix.target }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: tsnet-helper/go.mod
           cache-dependency-path: tsnet-helper/go.sum
-      - name: Build release binaries (arm64 + x86_64)
+      - name: Build release binaries
         run: |
-          cargo build --release --locked --target aarch64-apple-darwin
-          cargo build --release --locked --target x86_64-apple-darwin
-          (cd tsnet-helper && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../target/aarch64-apple-darwin/release/world-tsnet .)
-          (cd tsnet-helper && CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o ../target/x86_64-apple-darwin/release/world-tsnet .)
+          cargo build --release --locked --target ${{ matrix.target }}
+          (cd tsnet-helper && CGO_ENABLED=0 GOOS=darwin GOARCH=${{ matrix.goarch }} go build -trimpath -ldflags="-s -w" -o ../target/${{ matrix.target }}/release/world-tsnet .)
       - name: Sign & notarize macOS binaries (when Developer ID secrets are configured)
         shell: bash
         env:
@@ -199,31 +207,27 @@ jobs:
           security list-keychain -d user -s "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PW" "$KEYCHAIN"
           chmod +x scripts/sign-macos.sh
-          ./scripts/sign-macos.sh "target/aarch64-apple-darwin/release/world" "dev.abhia.world.cli"
-          ./scripts/sign-macos.sh "target/x86_64-apple-darwin/release/world" "dev.abhia.world.cli"
-          ./scripts/sign-macos.sh "target/aarch64-apple-darwin/release/world-tsnet" "dev.abhia.world.tsnet"
-          ./scripts/sign-macos.sh "target/x86_64-apple-darwin/release/world-tsnet" "dev.abhia.world.tsnet"
-      - name: Package tarballs
+          ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/world" "dev.abhia.world.cli"
+          ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/world-tsnet" "dev.abhia.world.tsnet"
+      - name: Package tarball
         shell: bash
         run: |
           TAG="${{ needs.preflight.outputs.tag }}"
-          for pair in "aarch64-apple-darwin:arm64" "x86_64-apple-darwin:x86_64"; do
-            TARGET="${pair%%:*}"
-            ARCH_SLUG="${pair##*:}"
-            NAME="world-${TAG}-darwin-${ARCH_SLUG}"
-            LATEST_NAME="world-darwin-${ARCH_SLUG}"
-            mkdir -p "dist/${NAME}"
-            cp "target/${TARGET}/release/world" "dist/${NAME}/world"
-            cp "target/${TARGET}/release/world-tsnet" "dist/${NAME}/world-tsnet"
-            cp LICENSE README.md "dist/${NAME}/"
-            chmod 755 "dist/${NAME}/world" "dist/${NAME}/world-tsnet"
-            tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
-            cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
-            shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
-          done
+          TARGET="${{ matrix.target }}"
+          ARCH_SLUG="${{ matrix.arch_slug }}"
+          NAME="world-${TAG}-darwin-${ARCH_SLUG}"
+          LATEST_NAME="world-darwin-${ARCH_SLUG}"
+          mkdir -p "dist/${NAME}"
+          cp "target/${TARGET}/release/world" "dist/${NAME}/world"
+          cp "target/${TARGET}/release/world-tsnet" "dist/${NAME}/world-tsnet"
+          cp LICENSE README.md "dist/${NAME}/"
+          chmod 755 "dist/${NAME}/world" "dist/${NAME}/world-tsnet"
+          tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
+          cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
+          shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4
         with:
-          name: darwin-cli
+          name: darwin-${{ matrix.arch_slug }}
           path: |
             world-*.tar.gz
             world-*.tar.gz.sha256
