@@ -29,12 +29,12 @@ world display rm "$DISP"
 
 ## Commands
 
-Global flags: `-S <host>` (target another machine), `-D <id>` (target a virtual display), `--json`, `--timeout <seconds>`.
+Global flags: `-S <host>` (target another machine), `-D <id>` (target a virtual display), `--json`, `-q`/`-v`, `--timeout 30s`.
 
 | Group | Commands |
 | --- | --- |
-| **Setup & health** | `world setup`, `world doctor`, `world update`, `world skill` |
-| **Shell, files & clipboard** | `world sh "<cmd>"`, `world fs read \| write \| push \| pull`, `world clipboard [text]` |
+| **Setup & health** | `world setup`, `world doctor`, `world update`, `world skill`, `world completion <shell>` |
+| **Shell, files & clipboard** | `world sh "<cmd>"`, `world fs read \| write \| push [-r] \| pull [-r]`, `world cp [-r]`, `world clipboard [text]` |
 | **Screen & UI** | `world status`, `world windows`, `world see`, `world ax`, `world open`, `world focus`, `world do`, `world run` |
 | **Virtual displays** | `world display ls \| new \| rm \| open \| frame \| takeover \| handback \| record` |
 | **Background service** | `world server start \| stop \| status \| logs \| install \| uninstall \| tailscale` |

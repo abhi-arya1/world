@@ -21,10 +21,11 @@ description: Control local or Tailscale-connected macOS & Linux machines via the
 - `world hosts ls | add | rm | default | check | discover --add`
 
 ### Shell, files & clipboard
-- `world sh "<command>" [--cwd <dir>] [--timeout-ms <ms>]`
+- `world sh "<command>" [--cwd <dir>] [--cmd-timeout 30s]`
 - `world fs read <remote>`
 - `world fs write <remote> --content "<text>"` (or pipe stdin)
-- `world fs push <local> <remote>` / `world fs pull <remote> [local]`
+- `world fs push [-r] <local> <remote>` / `world fs pull [-r] <remote> [local]`
+- `world cp [-r] <src> <dst>` (scp-style: `world cp -r ./dist mac:~/dist`)
 - `world clipboard` / `world clipboard "<text>"`
 
 ### Native GUI & accessibility
@@ -47,4 +48,4 @@ description: Control local or Tailscale-connected macOS & Linux machines via the
 ### Daemon & maintenance
 - `world server start [--tailscale] | stop | status | logs | install | uninstall`
 - `world server tailscale on | off | status | rename <name> | logout`
-- `world doctor` / `world setup --connect-all` / `world update [--check]`
+- `world doctor` / `world setup --connect-all` / `world update [--check]` / `world completion zsh|bash|fish`

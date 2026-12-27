@@ -20,7 +20,7 @@ mod ui;
 mod update;
 
 use anyhow::Result;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use std::time::Duration;
 
 use cli::commands::{Cli, Command};
@@ -30,36 +30,56 @@ use cli::subcommands::{HostsCmd, ServerCmd};
 use server_cmd::handle_server;
 
 fn main() {
+    let cli = Cli::parse();
+    let json_mode = cli.json;
+    ui::set_color(if json_mode { ui::ColorChoice::Never } else { cli.color });
+    ui::set_quiet(cli.quiet);
+
+    let env_filter = if std::env::var_os("RUST_LOG").is_some() {
+        tracing_subscriber::EnvFilter::from_default_env()
+    } else if cli.verbose {
+        tracing_subscriber::EnvFilter::new("world=debug")
+    } else {
+        tracing_subscriber::EnvFilter::new("warn")
+    };
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(env_filter)
         .with_writer(std::io::stderr)
         .init();
 
-    let cli = Cli::parse();
-    ui::set_color(if cli.json { ui::ColorChoice::Never } else { cli.color });
-    let timeout = Duration::from_secs(cli.timeout.clamp(1, 120));
+    let timeout = match cli_parse::parse_duration(&cli.timeout) {
+        Ok(d) if !d.is_zero() => d.clamp(Duration::from_millis(250), Duration::from_secs(600)),
+        Ok(_) => {
+            let err = anyhow::anyhow!("invalid --timeout {:?}: must be > 0", cli.timeout);
+            std::process::exit(ui::report_error(&err, json_mode));
+        }
+        Err(err) => {
+            std::process::exit(ui::report_error(&err, json_mode));
+        }
+    };
     let autostart = !cli.no_autostart;
 
     let rt = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            ui::print_error(&e.into());
-            std::process::exit(1);
+            let err: anyhow::Error = e.into();
+            std::process::exit(ui::report_error(&err, json_mode));
         }
     };
     if let Err(err) = rt.block_on(run_cli(cli, timeout, autostart)) {
-        ui::print_error(&err);
-        std::process::exit(1);
+        std::process::exit(ui::report_error(&err, json_mode));
     }
 }
 
 async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
-    let skip_update_notice = matches!(
-        cli.cmd.as_ref(),
-        Command::Update { .. }
-            | Command::Skill { .. }
-            | Command::Server { cmd: ServerCmd::Run { .. } }
-    );
+    let skip_update_notice = cli.quiet
+        || matches!(
+            cli.cmd.as_ref(),
+            Command::Update { .. }
+                | Command::Skill { .. }
+                | Command::Completion { .. }
+                | Command::Server { cmd: ServerCmd::Run { .. } }
+        );
     if !skip_update_notice {
         update::maybe_notify_update(cli.json);
     }
@@ -118,6 +138,29 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         Command::Fs { cmd } => {
             cli::fs_cmd::handle_fs(*cmd, server_arg, display_arg, timeout, autostart, cli.json)
                 .await
+        }
+        Command::Cp { src, dst, recursive } => {
+            cli::fs_cmd::handle_cp(
+                cli::fs_cmd::CpArgs { src, dst, recursive },
+                server_arg,
+                display_arg,
+                timeout,
+                autostart,
+                cli.json,
+            )
+            .await
+        }
+        Command::Completion { shell } => {
+            use std::io::Write;
+            let mut cmd = Cli::command();
+            let mut buf = Vec::new();
+            clap_complete::generate(shell, &mut cmd, "world", &mut buf);
+            if let Err(e) = std::io::stdout().write_all(&buf)
+                && e.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                return Err(e.into());
+            }
+            Ok(())
         }
         other => {
             cli::desktop_cmd::handle_desktop(

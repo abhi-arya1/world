@@ -6,24 +6,63 @@ use clap::{Parser, Subcommand};
 use crate::{cli, skill, ui};
 use super::subcommands::*;
 
+const TOP_HELP_TEMPLATE: &str = r#"{about-with-newline}
+Usage: {usage}
+
+Shell & Files:
+  sh          Run a shell command on the target machine
+  fs          Read, write, push, or pull files & directories (-r)
+  cp          Copy files or directories across machines (world cp -r ./dist mac:~/dist)
+  clipboard   Read or set the clipboard on the target machine
+
+Screen & Native Apps:
+  see         Capture a screenshot (and interactive UI controls with --ax)
+  windows     List open windows, active window, and pointer position
+  do          Execute GUI steps ("click 'Sign in'", "fill 'Search' 'hi' --enter")
+  open        Open a URL, file path, or installed application natively
+  focus       Focus a window by ID or title/app substring
+  ax          Inspect or press native UI controls (accessibility tree)
+  run         Run a JSON or DSL batch of GUI steps
+
+Offscreen Displays:
+  display     Create, control, and record offscreen displays that never steal your cursor
+
+Machines & Setup:
+  status      Show target host status, permissions, screen size, and Tailscale identity
+  hosts       Manage saved remote hosts and discover World servers on Tailscale
+  server      Manage the local or Tailscale background server
+  setup       Set up local daemon, macOS permissions, agent skills, and run checks
+  doctor      Run fast local diagnostics (binary, server, permissions, agent skills)
+  skill       Manage World's built-in agent SKILL.md
+  update      Check for or install a new World release from GitHub
+  completion  Generate shell completion scripts (bash, zsh, fish, elvish, powershell)
+
+Options:
+{options}
+{after-help}"#;
+
 #[derive(Parser)]
 #[command(
     name = "world",
     version,
     styles = ui::clap_styles(),
-    about = "Native pure-Rust computer-use & cross-machine CLI daemon for macOS and Linux.",
+    help_template = TOP_HELP_TEMPLATE,
+    about = "Give your AI agents access to your Mac and Linux computers — shell, files, native apps, and offscreen displays.",
     after_help = r#"Examples:
-  world status                            Show target host screen, permissions, and Tailscale status
-  world -S macbook sh "xcodebuild ..."    Run a shell command on another machine over Tailscale
-  world -S macbook fs push a.txt ~/a.txt  Copy files across machines
-  world display new --name qa             Create an isolated virtual display (Xvfb / CGVirtualDisplay)
-  world -D disp-a1b2 open https://...     Launch an app or URL inside a virtual display
-  world -D disp-a1b2 see --ax             Screenshot + interactive native AX controls
+  world status                            Check local or remote host status and permissions
+  world -S mac sh "xcodebuild ..."        Run a shell command on another machine over Tailscale
+  world cp -r ./dist mac:~/dist           Copy files or directories across machines
+  world display new --name qa             Create an offscreen display that won't steal your mouse
+  world -D disp-a1b2 open https://...     Launch an app or URL inside an offscreen display
+  world -D disp-a1b2 see --ax             Screenshot + interactive UI controls
   world -D disp-a1b2 do "click 'Submit'" "wait text:'Done' 5s" --then ax
-  world display record start disp-a1b2    Record frames + trace.jsonl (+ MP4 on stop)"#
+  world display record start disp-a1b2    Record frames + trace.jsonl (+ MP4 on stop)
+
+Exit codes:
+  0  ok    1  error    2  usage/args    3  unreachable/timeout    4  permission denied    5  not found"#
 )]
 pub(crate) struct Cli {
-    /// Target host label, Tailscale MagicDNS name, 100.x IP, or unix:// socket (-S / -H / --host / --server)
+    /// Target host label, Tailscale DNS name, 100.x IP, or unix:// socket
     #[arg(
         short = 'S',
         long = "server",
@@ -34,21 +73,29 @@ pub(crate) struct Cli {
     )]
     pub(crate) server: Option<String>,
 
-    /// Target an isolated virtual display ID (e.g. disp-xxxxxx) for CUA & shell commands
+    /// Target an offscreen display ID (e.g. disp-a1b2c3)
     #[arg(short = 'D', long = "display", env = "WORLD_DISPLAY", global = true)]
     pub(crate) display: Option<String>,
 
-    /// Output machine-readable JSON
+    /// Output machine-readable JSON (including errors)
     #[arg(long, global = true)]
     pub(crate) json: bool,
+
+    /// Suppress non-essential status lines
+    #[arg(short = 'q', long, global = true)]
+    pub(crate) quiet: bool,
+
+    /// Enable verbose diagnostic logging on stderr
+    #[arg(short = 'v', long, global = true)]
+    pub(crate) verbose: bool,
 
     /// Set color output: auto, always, or never
     #[arg(long, value_enum, default_value_t = ui::ColorChoice::Auto, global = true)]
     pub(crate) color: ui::ColorChoice,
 
-    /// Request timeout in seconds
-    #[arg(long, default_value_t = 30, global = true)]
-    pub(crate) timeout: u64,
+    /// Request timeout (e.g. 500ms, 30s, 2m, or plain seconds)
+    #[arg(long, default_value = "30s", global = true)]
+    pub(crate) timeout: String,
 
     /// Do not autostart a missing local server
     #[arg(long, global = true)]
@@ -60,15 +107,53 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Show server status, permissions, screen size, and Tailscale identity
-    Status,
+    // ── Core (Shell, Files, Clipboard) ────────────────────────────────────────
+    /// Run a shell command on the target machine
+    Sh {
+        /// Command to run via the target user's shell
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        command: Vec<String>,
+        /// Working directory on the target machine (supports ~/...)
+        #[arg(long)]
+        cwd: Option<String>,
+        /// Command timeout (e.g. 30s, 5m, 1000ms)
+        #[arg(long = "cmd-timeout")]
+        cmd_timeout: Option<String>,
+        /// Command timeout in ms (default 30000, max 300000)
+        #[arg(long, default_value_t = 30_000, hide = true)]
+        timeout_ms: u64,
+    },
 
-    /// Capture the screen (saves JPEG or PNG and prints active window + cursor + scale + path)
+    /// Read, write, push, or pull files & directories on the target machine
+    Fs {
+        #[command(subcommand)]
+        cmd: Box<cli::fs_cmd::FsCmd>,
+    },
+
+    /// Copy files or directories between local and remote machines (scp-style: world cp -r ./dist mac:~/dist)
+    Cp {
+        /// Source path (prefix remote with ':' or '<host>:', e.g. mac:~/out.log)
+        src: String,
+        /// Destination path (prefix remote with ':' or '<host>:', e.g. mac:~/dist)
+        dst: String,
+        /// Recursively copy directories (streaming tar)
+        #[arg(short = 'r', long = "recursive")]
+        recursive: bool,
+    },
+
+    /// Read or set the clipboard on the target machine
+    Clipboard {
+        /// Text to write to the clipboard (omit to read, or pass '-' for stdin)
+        text: Option<String>,
+    },
+
+    // ── Native Apps & Screen ──────────────────────────────────────────────────
+    /// Capture a screenshot (and optionally interactive UI controls with --ax)
     See {
-        /// Output image path (defaults to ~/Temp/world-shots/shot-<ts>.<ext>; .png implies PNG format)
+        /// Output image path (defaults to ~/Temp/world-shots/shot-<ts>.<ext>; .png implies PNG)
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Max output image width in pixels (0 = native logical resolution)
+        /// Max output image width in pixels (0 = native resolution)
         #[arg(long, default_value_t = 1024)]
         max_width: u32,
         /// JPEG quality (30..95)
@@ -77,19 +162,19 @@ pub(crate) enum Command {
         /// Image format: jpeg or png (default jpeg; auto-detected from -o *.png)
         #[arg(long)]
         format: Option<String>,
-        /// Crop region as x,y,w,h in logical desktop coordinates
+        /// Crop region as x,y,w,h in desktop coordinates
         #[arg(long)]
         region: Option<String>,
         /// Include full window list in output
         #[arg(long)]
         windows: bool,
-        /// Draw a cursor overlay at the current pointer position on the screenshot
+        /// Draw a cursor overlay at the current pointer position
         #[arg(long)]
         cursor: bool,
-        /// Include interactive native AX controls alongside the screenshot
+        /// Include interactive UI controls alongside the screenshot
         #[arg(long, num_args = 0..=1, default_missing_value = "full")]
         ax: Option<String>,
-        /// Max inline AX controls when --ax is enabled (default 80)
+        /// Max inline UI controls when --ax is enabled (default 80)
         #[arg(long)]
         ax_limit: Option<usize>,
     },
@@ -113,7 +198,7 @@ pub(crate) enum Command {
         /// Max image width when --then includes a screenshot
         #[arg(long, default_value_t = 1024)]
         max_width: u32,
-        /// Max AX controls when --then ax|both
+        /// Max UI controls when --then ax|both
         #[arg(long)]
         ax_limit: Option<usize>,
         /// Optional output path for screenshot
@@ -121,34 +206,9 @@ pub(crate) enum Command {
         out: Option<PathBuf>,
     },
 
-    /// Run a shell command on the target machine
-    Sh {
-        /// Command to run via the target user's shell
-        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
-        command: Vec<String>,
-        /// Working directory on the target machine (supports ~/...)
-        #[arg(long)]
-        cwd: Option<String>,
-        /// Command timeout in ms (default 30000, max 300000)
-        #[arg(long, default_value_t = 30_000)]
-        timeout_ms: u64,
-    },
-
-    /// Read, write, push, or pull files on the target machine
-    Fs {
-        #[command(subcommand)]
-        cmd: Box<cli::fs_cmd::FsCmd>,
-    },
-
-    /// Read or set the clipboard on the target machine
-    Clipboard {
-        /// Optional text to write to the clipboard (reads clipboard when omitted)
-        text: Option<String>,
-    },
-
-    /// Open a URL, file path, or installed application natively (optional --wait & --see)
+    /// Open a URL, file path, or installed application natively
     Open {
-        /// App name (e.g. "Google Chrome"), URL (https://...), or file path
+        /// App name (e.g. "Safari"), URL (https://...), or file path
         target: String,
         /// Wait until a window title/app contains this substring
         #[arg(long)]
@@ -194,7 +254,7 @@ pub(crate) enum Command {
         out: Option<PathBuf>,
     },
 
-    /// Inspect or press native accessibility controls (macOS AX / Linux AT-SPI2)
+    /// Inspect or press native UI controls (accessibility tree)
     Ax {
         /// Optional substring filter on control name/role/id
         #[arg(long)]
@@ -263,14 +323,91 @@ pub(crate) enum Command {
         /// Optional path for trailing --see screenshot
         #[arg(short, long)]
         out: Option<PathBuf>,
-        /// Include inline AX controls in the response
+        /// Include inline UI controls in the response
         #[arg(long, num_args = 0..=1, default_missing_value = "full")]
         ax: Option<String>,
-        /// Max inline AX controls
+        /// Max inline UI controls
         #[arg(long)]
         ax_limit: Option<usize>,
     },
 
+    // ── Offscreen Displays ────────────────────────────────────────────────────
+    /// Create, control, and record offscreen displays that never steal your cursor
+    #[command(name = "display", alias = "displays")]
+    Displays {
+        #[command(subcommand)]
+        cmd: DisplaysCmd,
+    },
+
+    // ── Machines, Server & Setup ──────────────────────────────────────────────
+    /// Show target host status, permissions, screen size, and Tailscale identity
+    Status,
+
+    /// Manage saved remote hosts and discover World servers on Tailscale
+    #[command(alias = "host")]
+    Hosts {
+        #[command(subcommand)]
+        cmd: Option<HostsCmd>,
+    },
+
+    /// Manage the local or Tailscale background server
+    Server {
+        #[command(subcommand)]
+        cmd: ServerCmd,
+    },
+
+    /// Set up local daemon, macOS permissions, agent skills, and run checks
+    Setup {
+        /// Install World's skill for all detected agents without prompting
+        #[arg(long)]
+        connect_all: bool,
+        /// Accept defaults without prompting
+        #[arg(short = 'y', long)]
+        yes: bool,
+        /// Skip macOS permission prompts & System Settings check
+        #[arg(long)]
+        skip_permissions: bool,
+        /// Only check/request macOS Screen Recording & Accessibility permissions
+        #[arg(long)]
+        permissions: bool,
+        /// Also install the login daemon service (macOS LaunchAgent / Linux systemd --user)
+        #[arg(long)]
+        service: bool,
+    },
+
+    /// Run fast local diagnostics (binary, server, permissions, agent skills)
+    Doctor,
+
+    /// Manage World's built-in agent SKILL.md
+    Skill {
+        #[command(subcommand)]
+        cmd: Option<skill::SkillCmd>,
+    },
+
+    /// Check for or install a new World release from GitHub
+    Update {
+        /// Check whether an update is available without installing
+        #[arg(long)]
+        check: bool,
+        /// Install a specific release tag (e.g. v0.6.2)
+        #[arg(long)]
+        version: Option<String>,
+        /// Reinstall even if already on the same or newer version
+        #[arg(long)]
+        force: bool,
+        /// Internal background cache refresh
+        #[arg(long, hide = true)]
+        check_background: bool,
+    },
+
+    /// Generate shell completion scripts (bash, zsh, fish, elvish, powershell)
+    Completion {
+        /// Shell to generate completions for
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+
+    // ── Hidden backward-compatibility aliases ─────────────────────────────────
     /// Click at coordinates (x, y)
     #[command(hide = true)]
     Click {
@@ -412,71 +549,7 @@ pub(crate) enum Command {
         out: Option<PathBuf>,
     },
 
-    /// Manage isolated virtual displays (Xvfb on Linux, CGVirtualDisplay on macOS)
-    #[command(name = "display", alias = "displays")]
-    Displays {
-        #[command(subcommand)]
-        cmd: DisplaysCmd,
-    },
-
-    /// Manage the local/Tailscale World daemon
-    Server {
-        #[command(subcommand)]
-        cmd: ServerCmd,
-    },
-
-    /// Manage saved remote hosts and discover World servers on your tailnet
-    #[command(alias = "host")]
-    Hosts {
-        #[command(subcommand)]
-        cmd: Option<HostsCmd>,
-    },
-
     /// Set the default target host (shortcut for world hosts default <LABEL>)
     #[command(hide = true)]
     Use { label: String },
-
-    /// Run fast local diagnostics (binary, daemon, world-tsnet, permissions, agent skills)
-    Doctor,
-
-    /// Bootstrap local binary, daemon, macOS permissions, agent skills, and run doctor
-    Setup {
-        /// Install World's skill for all detected agents without prompting
-        #[arg(long)]
-        connect_all: bool,
-        /// Accept defaults without prompting
-        #[arg(short = 'y', long)]
-        yes: bool,
-        /// Skip macOS permission prompts & System Settings check
-        #[arg(long)]
-        skip_permissions: bool,
-        /// Only check/request macOS Screen Recording & Accessibility permissions
-        #[arg(long)]
-        permissions: bool,
-        /// Also install the login daemon service (macOS LaunchAgent / Linux systemd --user)
-        #[arg(long)]
-        service: bool,
-    },
-
-    /// Manage World's built-in agent SKILL.md
-    Skill {
-        #[command(subcommand)]
-        cmd: Option<skill::SkillCmd>,
-    },
-
-    /// Check for or install a new World release from GitHub
-    Update {
-        /// Check whether an update is available without installing
-        #[arg(long)]
-        check: bool,
-        /// Install a specific release tag (e.g. v0.6.0)
-        #[arg(long)]
-        version: Option<String>,
-        /// Reinstall even if already on the same or newer version
-        #[arg(long)]
-        force: bool,
-        /// Internal background cache refresh
-        #[arg(long, hide = true)]
-        check_background: bool,
-    },
 }

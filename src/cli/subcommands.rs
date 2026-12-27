@@ -11,7 +11,7 @@ pub(crate) enum DisplaysCmd {
     /// List active virtual agent displays
     #[command(name = "ls", alias = "list")]
     List,
-    /// Create a new isolated virtual display (Xvfb on Linux, CGVirtualDisplay on macOS)
+    /// Create a new offscreen display
     #[command(name = "new", alias = "create")]
     Create {
         /// Display name
@@ -56,7 +56,7 @@ pub(crate) enum DisplaysCmd {
         #[arg(long)]
         human: bool,
     },
-    /// Human takes over a virtual display (pauses agent mutations with HTTP 423)
+    /// Pause agent actions on an offscreen display so you can take over
     Takeover { id: String },
     /// Hand control of a virtual display back to the agent
     Handback { id: String },
@@ -65,7 +65,7 @@ pub(crate) enum DisplaysCmd {
         #[command(subcommand)]
         cmd: cli::record_cmd::RecordCommand,
     },
-    /// Destroy a virtual display and stop its Xvfb / virtual screen
+    /// Remove an offscreen display
     #[command(name = "rm", alias = "destroy")]
     Destroy { id: String },
 }

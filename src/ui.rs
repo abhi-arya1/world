@@ -4,13 +4,22 @@
 //! `FORCE_COLOR`, and `--color auto|always|never`. Never emits ANSI in `--json` mode
 //! or piped stdout so agent scripts always stay clean.
 use std::io::IsTerminal;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 const MODE_AUTO: u8 = 0;
 const MODE_ALWAYS: u8 = 1;
 const MODE_NEVER: u8 = 2;
 
 static COLOR_MODE: AtomicU8 = AtomicU8::new(MODE_AUTO);
+static QUIET_MODE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_quiet(quiet: bool) {
+    QUIET_MODE.store(quiet, Ordering::Relaxed);
+}
+
+pub fn is_quiet() -> bool {
+    QUIET_MODE.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum ColorChoice {
@@ -153,22 +162,105 @@ pub fn dot_err(label: &str) -> String {
     format!("{} {}", red("●"), bold_red(label))
 }
 
-/// Print a crisp top-level error to stderr matching `rex`.
-pub fn print_error(err: &anyhow::Error) {
-    eprintln!("{} {err:#}", paint_err("1;31", "Error:"));
+/// Classify an error into a stable machine-readable code and semantic exit code:
+/// - `2`: usage / invalid arguments
+/// - `3`: host unreachable / connection / timeout
+/// - `4`: permission / auth denied
+/// - `5`: not found
+/// - `1`: general runtime error
+pub fn classify_error(err: &anyhow::Error) -> (&'static str, i32) {
+    let msg = format!("{err:#}").to_ascii_lowercase();
+    if msg.starts_with("invalid ")
+        || msg.contains(": invalid ")
+        || msg.starts_with("expected ")
+        || msg.contains(": expected ")
+        || msg.starts_with("unsupported ")
+        || msg.contains(": unsupported ")
+        || msg.contains("pass -r")
+        || msg.contains("cannot copy between two remote")
+    {
+        return ("invalid_argument", 2);
+    }
+    if msg.contains("timed out") || msg.contains("deadline has elapsed") {
+        return ("timeout", 3);
+    }
+    if msg.contains("failed to connect")
+        || msg.contains("connection refused")
+        || msg.contains("cannot resolve")
+        || msg.contains("not reachable")
+        || msg.contains("broken pipe")
+        || msg.contains("server unavailable")
+        || msg.contains("no route to host")
+        || msg.contains("host is down")
+    {
+        return ("unreachable", 3);
+    }
+    if msg.contains("http 403")
+        || msg.contains("http 401")
+        || msg.contains("permission required")
+        || msg.contains("permission not granted")
+        || msg.contains("permission denied")
+        || msg.contains("is not the node owner")
+        || msg.contains("--no-exec")
+    {
+        return ("permission_denied", 4);
+    }
+    if msg.contains("http 404") || msg.contains("not found") || msg.contains("no such file") {
+        return ("not_found", 5);
+    }
+    ("error", 1)
+}
+
+/// Print a top-level error (JSON to stdout when `--json`, styled human line to stderr otherwise)
+/// and return the semantic exit code.
+pub fn report_error(err: &anyhow::Error, json_mode: bool) -> i32 {
+    let (code, exit_code) = classify_error(err);
+    if json_mode {
+        let payload = serde_json::json!({
+            "ok": false,
+            "code": code,
+            "exit_code": exit_code,
+            "error": format!("{err:#}"),
+        });
+        println!("{payload}");
+    } else {
+        eprintln!("{} {err:#}", paint_err("1;31", "Error:"));
+    }
+    exit_code
 }
 
 /// Print a concise section heading.
 pub fn heading(title: &str) {
-    println!("{}", bold(title));
+    if !is_quiet() {
+        println!("{}", bold(title));
+    }
 }
 
-/// Print a one-line success confirmation with a green checkmark.
+/// Print a one-line success confirmation with a green checkmark (suppressed in `-q` mode).
 pub fn ok_line(msg: &str) {
-    println!("{} {msg}", green("✓"));
+    if !is_quiet() {
+        println!("{} {msg}", green("✓"));
+    }
 }
 
-/// Print a hint line with muted prefix.
+/// Print a hint line with muted prefix (suppressed in `-q` mode).
 pub fn hint_line(msg: &str) {
-    println!("{} {}", dim("hint:"), msg);
+    if !is_quiet() {
+        println!("{} {}", dim("hint:"), msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_error_maps_semantic_exit_codes() {
+        assert_eq!(classify_error(&anyhow::anyhow!("request timed out")), ("timeout", 3));
+        assert_eq!(classify_error(&anyhow::anyhow!("failed to connect to 100.64.0.2")), ("unreachable", 3));
+        assert_eq!(classify_error(&anyhow::anyhow!("HTTP 403: Screen Recording permission required")), ("permission_denied", 4));
+        assert_eq!(classify_error(&anyhow::anyhow!("HTTP 404: display not found")), ("not_found", 5));
+        assert_eq!(classify_error(&anyhow::anyhow!("invalid --timeout")), ("invalid_argument", 2));
+        assert_eq!(classify_error(&anyhow::anyhow!("unexpected boom")), ("error", 1));
+    }
 }

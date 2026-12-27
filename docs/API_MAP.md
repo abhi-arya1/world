@@ -24,6 +24,7 @@
 | `POST /exec` | Run shell command with bounded 4 MiB stdout/stderr capture (scoped to display on Linux when `X-World-Display` is set) |
 | `POST /exec/stream` | Stream live shell stdout/stderr/exit events as `application/x-ndjson` |
 | `GET/PUT /fs/raw` | Stream raw binary files directly to/from disk (arbitrary size, atomic write, O(64 KiB) RAM) |
+| `GET/PUT /fs/tar` | Stream directories as TAR archives with strict path-traversal rejection (used by `fs push/pull -r` and `world cp -r`) |
 | `POST /fs/read`, `POST /fs/write` | Legacy JSON/base64 file read/write (20 MiB cap) |
 | `GET/POST /displays` | List or create virtual displays |
 | `GET/DELETE /displays/:id` | Inspect or destroy a virtual display |

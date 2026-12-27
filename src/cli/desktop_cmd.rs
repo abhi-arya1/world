@@ -140,9 +140,14 @@ pub(crate) async fn handle_desktop(
             }
             Ok(())
         }
-        Command::Sh { command, cwd, timeout_ms } => {
+        Command::Sh { command, cwd, cmd_timeout, timeout_ms } => {
             let cmd_str = command.join(" ");
-            let req_timeout = timeout.max(Duration::from_millis(timeout_ms.clamp(1000, 300_000) + 5000));
+            let effective_ms = match cmd_timeout.as_deref() {
+                Some(raw) => (crate::cli_parse::parse_duration(raw)?.as_millis() as u64).clamp(250, 300_000),
+                None => timeout_ms.clamp(250, 300_000),
+            };
+            let req_timeout = timeout.max(Duration::from_millis(effective_ms + 5000));
+            let timeout_ms = effective_ms;
             let c = Client::resolve(server_arg, display_arg, req_timeout, autostart).await?;
             let req = ExecRequest { command: cmd_str, cwd, timeout_ms, stdin: None };
             if json_mode {

@@ -68,7 +68,7 @@ fn hex_val(b: u8) -> Option<u8> {
     }
 }
 
-fn parse_query_param(query: &str, key: &str) -> Option<String> {
+pub(super) fn parse_query_param(query: &str, key: &str) -> Option<String> {
     query.split('&').find_map(|pair| {
         let (k, v) = pair.split_once('=')?;
         (k == key).then(|| percent_decode(v))

@@ -7,6 +7,7 @@ mod fs_routes;
 mod run_engine;
 mod runtime;
 mod service;
+pub(crate) mod tar_stream;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -260,20 +261,22 @@ async fn handle_request(
         caller
     };
 
-    // Streaming binary file routes bypass MAX_BODY_BYTES buffering completely (O(64 KiB) RAM for arbitrary file sizes).
-    if path == "/fs/raw" {
+    // Streaming binary file & tar directory routes bypass MAX_BODY_BYTES buffering completely (O(64 KiB) RAM).
+    if path == "/fs/raw" || path == "/fs/tar" {
         if !state.exec_enabled {
             return Ok(err_resp(
                 StatusCode::FORBIDDEN,
                 "file transfer is disabled on this server (--no-exec)",
             ));
         }
-        let res = match method {
-            Method::GET => fs_routes::stream_fs_read(&query).await,
-            Method::PUT => fs_routes::stream_fs_write(&query, req.into_body()).await,
+        let res = match (path.as_str(), method) {
+            ("/fs/raw", Method::GET) => fs_routes::stream_fs_read(&query).await,
+            ("/fs/raw", Method::PUT) => fs_routes::stream_fs_write(&query, req.into_body()).await,
+            ("/fs/tar", Method::GET) => tar_stream::stream_fs_tar_read(&query).await,
+            ("/fs/tar", Method::PUT) => tar_stream::stream_fs_tar_write(&query, req.into_body()).await,
             _ => Ok(err_resp(
                 StatusCode::METHOD_NOT_ALLOWED,
-                "use GET or PUT on /fs/raw",
+                "use GET or PUT on /fs/raw or /fs/tar",
             )),
         };
         return Ok(match res {

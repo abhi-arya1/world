@@ -11,19 +11,22 @@ Every command supports `--json` for structured output, `-S <host>` to target ano
 | --- | --- |
 | `-S, --server <name\|ip\|url>` | Target another machine (alias: `--host`, env: `WORLD_SERVER`) |
 | `-D, --display <id>` | Target a virtual display (env: `WORLD_DISPLAY`) |
-| `--json` | Print machine-readable JSON |
-| `--timeout <seconds>` | Request timeout in seconds (default `30`) |
+| `--json` | Print machine-readable JSON (including errors) |
+| `-q, --quiet` | Suppress non-essential status lines |
+| `-v, --verbose` | Enable verbose diagnostic logging on stderr |
+| `--timeout <duration>` | Request timeout (e.g. `500ms`, `30s`, `2m`, or plain seconds; default `30s`) |
 | `--no-autostart` | Fail instead of auto-starting the local service |
 
 ## Shell, Files & Clipboard
 
 | Command | Description |
 | --- | --- |
-| `world sh "<cmd>" [--cwd <dir>] [--timeout-ms <ms>]` | Run a shell command |
+| `world sh "<cmd>" [--cwd <dir>] [--cmd-timeout <dur>]` | Run a shell command (streams stdout/stderr live) |
 | `world fs read <path>` | Print a text file to stdout |
 | `world fs write <path> --content "<text>"` | Write text (or stdin) to a file |
-| `world fs push <local> <remote>` | Copy a local file to a remote machine |
-| `world fs pull <remote> [local]` | Copy a remote file to your local machine |
+| `world fs push [-r] <local> <remote>` | Copy a local file or directory (`-r`) to a remote machine |
+| `world fs pull [-r] <remote> [local]` | Copy a remote file or directory (`-r`) to your local machine |
+| `world cp [-r] <src> <dst>` | scp-style copy across machines (`world cp -r ./dist mac:~/dist`) |
 | `world clipboard [text]` | Read or set the clipboard |
 
 ## Screen & UI Control
@@ -64,3 +67,4 @@ Every command supports `--json` for structured output, `-S <host>` to target ano
 | `world doctor` | Check service, permissions, display tools, and Tailscale health |
 | `world skill` | Print the built-in agent skill |
 | `world update` | Update `world` to the latest GitHub release |
+| `world completion <shell>` | Generate shell completions (`bash`, `zsh`, `fish`, `elvish`, `powershell`) |

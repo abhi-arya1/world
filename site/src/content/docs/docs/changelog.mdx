@@ -3,6 +3,18 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
+## v0.6.2
+
+CLI polish pass: directory transfers (`-r` and `world cp`), human-friendly duration flags, grouped plain-English help, JSON error envelopes with semantic exit codes, and shell completions.
+
+### What's new
+- **Streaming directory transfers (`-r` & `world cp`):** `world fs push -r`, `world fs pull -r`, and `world cp [-r] ./dist mac:~/dist` stream directories over `GET/PUT /fs/tar` in 64 KiB chunks with strict path-traversal and unsafe-symlink rejection.
+- **Human-friendly durations:** `--timeout` (and `world sh --cmd-timeout`) now accept `500ms`, `30s`, `2m`, `1h`, or plain seconds.
+- **JSON errors & semantic exit codes:** `--json` failures now emit `{"ok": false, "code": ..., "exit_code": ..., "error": ...}` with deterministic exit codes (`0` ok, `1` error, `2` usage/args, `3` unreachable/timeout, `4` permission denied, `5` not found).
+- **Grouped help, `-q`/`-v`, and shell completions:** `world --help` groups commands into clear sections, `-q` / `-v` control output verbosity, and `world completion zsh|bash|fish|elvish|powershell` generates tab completions.
+
+---
+
 ## v0.6.1
 
 Streaming file transfers, live shell output, daemon connection hardening, and a 32% smaller binary.
