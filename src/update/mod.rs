@@ -4,9 +4,6 @@ mod check;
 mod install;
 mod verify;
 
-#[cfg(test)]
-mod tests;
-
 use serde::{Deserialize, Serialize};
 
 #[allow(unused_imports)]
@@ -41,3 +38,6 @@ pub struct UpdateReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
+
+#[cfg(test)]
+mod tests;

@@ -50,22 +50,6 @@ impl LumaSample {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn luma_diff_exact_and_mismatch() {
-        let a = LumaSample { width: 2, height: 2, luma: vec![10, 20, 30, 40] };
-        let b = LumaSample { width: 2, height: 2, luma: vec![10, 20, 30, 40] };
-        let c = LumaSample { width: 2, height: 2, luma: vec![20, 30, 40, 50] };
-        let d = LumaSample { width: 1, height: 1, luma: vec![10] };
-        assert_eq!(a.diff(&b), 0.0);
-        assert!((a.diff(&c) - 10.0).abs() < 1e-4);
-        assert_eq!(a.diff(&d), 255.0);
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct PlatformStatus {
     pub platform: &'static str,
@@ -275,4 +259,20 @@ pub trait DesktopDriver: Send + Sync {
     fn ax_press(&self, id: &str, window_id: Option<u32>) -> Result<bool>;
     fn ax_fill(&self, id: &str, text: &str, enter: bool, window_id: Option<u32>) -> Result<String>;
     fn ax_text(&self, window_id: Option<u32>, max_chars: usize) -> Result<Option<String>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn luma_diff_exact_and_mismatch() {
+        let a = LumaSample { width: 2, height: 2, luma: vec![10, 20, 30, 40] };
+        let b = LumaSample { width: 2, height: 2, luma: vec![10, 20, 30, 40] };
+        let c = LumaSample { width: 2, height: 2, luma: vec![20, 30, 40, 50] };
+        let d = LumaSample { width: 1, height: 1, luma: vec![10] };
+        assert_eq!(a.diff(&b), 0.0);
+        assert!((a.diff(&c) - 10.0).abs() < 1e-4);
+        assert_eq!(a.diff(&d), 255.0);
+    }
 }
