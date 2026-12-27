@@ -1,25 +1,120 @@
 ---
 import { Code } from 'astro:components';
-import { ArrowRight, Check, Copy, Monitor, Moon, Star, Sun } from '@lucide/astro';
+import {
+  ArrowRight,
+  Check,
+  Copy,
+  Folder,
+  Laptop,
+  Layers,
+  Monitor,
+  Moon,
+  MousePointerClick,
+  Network,
+  Server,
+  ShieldCheck,
+  Star,
+  Sun,
+  Terminal,
+  Video,
+  Zap,
+} from '@lucide/astro';
 
 const repo = 'abhi-arya1/world';
 const base = '';
-
-const cliExample = `# Run commands or copy files on another computer over Tailscale
-world -S mac sh "xcodebuild -scheme MyApp build"
-world -S mac fs pull ~/build/MyApp.ipa ./MyApp.ipa
-
-# Or give an agent its own offscreen display
-DISP=$(world display new --name "verify" --json | jq -r '.id')
-world -D "$DISP" open "http://127.0.0.1:3000"
-world -D "$DISP" do "click 'Sign in'" "fill 'Email' 'test@example.com' --enter" --then ax
-world display takeover "$DISP"   # pause the agent and step in`;
 
 const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
 
 const agentOnboardPrompt = `Read https://world.abhia.dev/SKILL.md and help me set up World on this computer.
 
 Install World, run world setup to start it and configure permissions, and verify everything with world doctor.`;
+
+const tabs = [
+  {
+    id: 'remote',
+    label: 'Cross-machine',
+    code: `# Run builds on your Mac from Linux, and stream the artifact back
+world -S mac sh "xcodebuild -scheme MyApp -configuration Release build"
+world -S mac fs pull ~/build/MyApp.ipa ./MyApp.ipa
+
+# Share clipboards across machines over Tailscale
+world -S mac clipboard | world clipboard --set`,
+    output: `[mac] Build Succeeded (14.2s)
+pulled 48.6 MiB -> ./MyApp.ipa (sha256 verified)`,
+  },
+  {
+    id: 'display',
+    label: 'Offscreen display',
+    code: `# Give an agent its own private screen so it never steals your cursor
+DISP=$(world display new --name "verify" --json | jq -r '.id')
+world -D "$DISP" open "http://127.0.0.1:3000"
+world -D "$DISP" do \
+  "click 'Sign in'" \
+  "fill 'Email' 'test@example.com' --enter" \
+  --then ax`,
+    output: `display verify (1440x900) · isolated · 0 main-screen focus changes
+2/2 steps ok · ax tree returned (18 elements, 0 screenshots)`,
+  },
+  {
+    id: 'native',
+    label: 'Native apps',
+    code: `# Inspect UI elements from the OS accessibility tree, then act in one call
+world ax --app "System Settings" --interactive
+world do --app "Simulator" \
+  "click 'Continue'" \
+  "wait 'Welcome'" \
+  --then see --out ./after.png`,
+    output: `12 interactive elements found (AXButton, AXTextField)
+2/2 steps ok (340ms) · wrote ./after.png`,
+  },
+  {
+    id: 'record',
+    label: 'Record & takeover',
+    code: `# Record what an agent does as MP4 + action trace
+world display record start "$DISP"
+
+# Step in for a 2FA prompt, then hand control back
+world display takeover "$DISP"
+world display handback "$DISP"
+world display record stop "$DISP"`,
+    output: `takeover active · agent input paused
+saved ~/.world/recordings/verify.mp4 + trace.jsonl (42 events)`,
+  },
+];
+
+const promptExamples = [
+  {
+    tag: 'Mac + Linux',
+    text: '“Run the iOS build on my Mac over Tailscale, stream the archive back here, and tell me if any tests fail.”',
+  },
+  {
+    tag: 'Offscreen QA',
+    text: '“Open our local app on a new virtual display, test the signup flow, and save a video recording for the PR.”',
+  },
+  {
+    tag: 'Native apps',
+    text: '“Check my Mac’s Xcode Simulator, click through onboarding, and hand the display back if it asks for Apple ID.”',
+  },
+];
+
+const faqItems = [
+  {
+    q: 'Why not just SSH?',
+    a: 'SSH gives you a shell. World gives you streaming shell, raw binary file transfer, clipboard sync, native UI control, and isolated virtual displays — all behind one flag (-S mac) with structured --json output.',
+  },
+  {
+    q: 'Does it hijack my mouse?',
+    a: 'No. Agents can work inside offscreen virtual displays while you keep using your computer. Run world display takeover anytime to pause agent input immediately.',
+  },
+  {
+    q: 'Is it locked to one agent or cloud?',
+    a: 'No. It is a single MIT-licensed Rust CLI that works with Claude Code, Codex, Pi, OpenCode, Cursor, or plain shell scripts. Everything stays on your machines over Tailscale.',
+  },
+  {
+    q: 'Why a CLI instead of MCP?',
+    a: 'Zero schema overhead in your context window, composable with pipes and jq, and every command returns clean --json. One SKILL.md teaches any coding agent how to use it.',
+  },
+];
 ---
 <!doctype html>
 <html lang="en">
@@ -60,7 +155,9 @@ Install World, run world setup to start it and configure permissions, and verify
         --muted: rgba(17, 17, 19, 0.58);
         --faint: rgba(17, 17, 19, 0.42);
         --line: rgba(17, 17, 19, 0.08);
+        --line-strong: rgba(17, 17, 19, 0.18);
         --accent: #2563eb;
+        --accent-soft: rgba(37, 99, 235, 0.09);
         --btn-bg: #111113;
         --btn-ink: #ffffff;
         --radius: 10px;
@@ -74,7 +171,9 @@ Install World, run world setup to start it and configure permissions, and verify
         --muted: rgba(255, 255, 255, 0.58);
         --faint: rgba(255, 255, 255, 0.40);
         --line: rgba(255, 255, 255, 0.08);
+        --line-strong: rgba(255, 255, 255, 0.2);
         --accent: #5294ff;
+        --accent-soft: rgba(82, 148, 255, 0.12);
         --btn-bg: #ffffff;
         --btn-ink: #111113;
       }
@@ -101,6 +200,16 @@ Install World, run world setup to start it and configure permissions, and verify
       a {
         color: inherit;
         text-decoration: none;
+      }
+
+      code {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 0.88em;
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        color: var(--ink);
       }
 
       .wrap {
@@ -199,7 +308,7 @@ Install World, run world setup to start it and configure permissions, and verify
 
       /* Hero */
       .hero {
-        padding: 96px 0 24px;
+        padding: 84px 0 18px;
       }
 
       h1 {
@@ -294,6 +403,9 @@ Install World, run world setup to start it and configure permissions, and verify
 
       .install-box :global(code) {
         white-space: nowrap;
+        border: 0;
+        padding: 0;
+        background: transparent;
       }
 
       .copy-btn {
@@ -441,83 +553,155 @@ Install World, run world setup to start it and configure permissions, and verify
         display: inline-block;
       }
 
-      .meta-line {
-        margin-top: 12px;
-        font-size: 12.5px;
-        color: var(--faint);
-      }
-
-      /* App Screenshot Showcase */
-      .shot-wrap {
+      /* Architecture diagram */
+      .arch-card {
         margin-top: 38px;
-      }
-
-      .shot-tabs {
-        display: inline-flex;
-        gap: 4px;
-        padding: 3px;
-        border-radius: 8px;
-        background: var(--surface);
+        padding: 20px;
+        border-radius: 12px;
         border: 1px solid var(--line);
-        margin-bottom: 12px;
+        background: var(--surface);
       }
 
-      .shot-tab {
-        border: 0;
-        background: transparent;
+      .arch-flow {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1.15fr);
+        align-items: center;
+        gap: 10px;
+      }
+
+      .arch-node {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 12px 13px;
+        border-radius: 9px;
+        border: 1px solid var(--line);
+        background: var(--bg);
+        min-width: 0;
+      }
+
+      .arch-node.is-hub {
+        border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+        box-shadow: 0 0 0 3px var(--accent-soft);
+      }
+
+      .arch-node-head {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink);
+      }
+
+      .arch-node-head svg {
+        color: var(--accent);
+        flex-shrink: 0;
+      }
+
+      .arch-node-sub {
+        font-size: 12px;
         color: var(--muted);
-        font: inherit;
+        line-height: 1.4;
+      }
+
+      .arch-machines {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .arch-machine {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 8px 11px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--bg);
         font-size: 12.5px;
         font-weight: 500;
-        padding: 5px 11px;
-        border-radius: 6px;
-        cursor: pointer;
       }
 
-      .shot-tab[aria-selected='true'] {
-        background: var(--bg);
-        color: var(--ink);
-        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+      .arch-machine-left {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        min-width: 0;
       }
 
-      .shot-frame {
-        border-radius: 12px;
-        overflow: hidden;
+      .arch-machine-left svg {
+        color: var(--muted);
+        flex-shrink: 0;
+      }
+
+      .arch-machine-meta {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 11px;
+        color: var(--faint);
+        white-space: nowrap;
+      }
+
+      .arch-edge {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 3px;
+        color: var(--faint);
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 10.5px;
+        white-space: nowrap;
+      }
+
+      .arch-edge-line {
+        width: 28px;
+        height: 1px;
+        background: var(--line-strong);
+        position: relative;
+      }
+
+      .arch-edge-line::after {
+        content: '';
+        position: absolute;
+        right: -1px;
+        top: -2.5px;
+        width: 5px;
+        height: 5px;
+        border-top: 1.5px solid var(--faint);
+        border-right: 1.5px solid var(--faint);
+        transform: rotate(45deg);
+      }
+
+      .arch-caps {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 14px;
+        padding-top: 14px;
+        border-top: 1px solid var(--line);
+      }
+
+      .cap-chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 9px;
+        border-radius: 999px;
         border: 1px solid var(--line);
-        background: var(--surface);
-      }
-
-      .shot-frame img {
-        width: 100%;
-        height: auto;
-        display: block;
-      }
-
-      .shot-caption {
-        margin-top: 10px;
-        font-size: 13px;
+        background: var(--bg);
+        font-size: 12px;
         color: var(--muted);
       }
 
-      .shot-frame img.img-dark {
-        display: none;
-      }
-      .shot-frame img.img-light {
-        display: block;
-      }
-      :root[data-theme='dark'] .shot-frame img.img-dark {
-        display: block;
-      }
-      :root[data-theme='dark'] .shot-frame img.img-light {
-        display: none;
-      }
-      .hidden {
-        display: none !important;
+      .cap-chip svg {
+        color: var(--faint);
+        flex-shrink: 0;
       }
 
-      /* Sections — clean vertical rhythm, no horizontal divider lines */
+      /* Sections */
       section {
-        padding: 56px 0 0;
+        padding: 58px 0 0;
       }
 
       .sec-head {
@@ -549,16 +733,41 @@ Install World, run world setup to start it and configure permissions, and verify
         color: var(--ink);
       }
 
+      /* Feature 2x2 grid with restrained icon badges */
       .grid {
         display: grid;
         grid-template-columns: repeat(2, minmax(0, 1fr));
         gap: 24px 32px;
       }
 
+      .item {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+
+      .item-head {
+        display: flex;
+        align-items: center;
+        gap: 9px;
+      }
+
+      .icon-badge {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 7px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        color: var(--ink);
+        flex-shrink: 0;
+      }
+
       .item h3 {
         font-size: 14.5px;
         font-weight: 600;
-        margin-bottom: 5px;
       }
 
       .item p {
@@ -567,16 +776,60 @@ Install World, run world setup to start it and configure permissions, and verify
         line-height: 1.55;
       }
 
-      /* Shiki syntax-highlighted code blocks (dual theme) */
-      .code-card {
-        position: relative;
+      /* Tabbed terminal showcase */
+      .demo-shell {
         border-radius: var(--radius);
         border: 1px solid var(--line);
         background: var(--surface);
         overflow: hidden;
       }
 
-      .code-card :global(pre.astro-code) {
+      .demo-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 10px;
+        border-bottom: 1px solid var(--line);
+        background: color-mix(in srgb, var(--surface) 60%, var(--bg));
+        overflow-x: auto;
+      }
+
+      .demo-tabs {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+      }
+
+      .demo-tab {
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font: inherit;
+        font-size: 12.5px;
+        font-weight: 500;
+        padding: 5px 10px;
+        border-radius: 6px;
+        cursor: pointer;
+        white-space: nowrap;
+        transition: color 120ms ease, background 120ms ease;
+      }
+
+      .demo-tab:hover {
+        color: var(--ink);
+      }
+
+      .demo-tab[aria-selected='true'] {
+        background: var(--bg);
+        color: var(--ink);
+        box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--line);
+      }
+
+      .demo-panel[hidden] {
+        display: none;
+      }
+
+      .demo-code :global(pre.astro-code) {
         background: transparent !important;
         padding: 16px 18px;
         margin: 0;
@@ -586,15 +839,55 @@ Install World, run world setup to start it and configure permissions, and verify
         overflow-x: auto;
       }
 
+      .demo-code :global(code) {
+        border: 0;
+        padding: 0;
+        background: transparent;
+      }
+
+      .demo-output {
+        padding: 10px 18px 12px;
+        border-top: 1px dashed var(--line);
+        background: color-mix(in srgb, var(--bg) 55%, var(--surface));
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 11.5px;
+        line-height: 1.65;
+        color: var(--muted);
+        white-space: pre-wrap;
+      }
+
       :root[data-theme='dark'] :global(.astro-code),
       :root[data-theme='dark'] :global(.astro-code span) {
         color: var(--shiki-dark) !important;
       }
 
-      .code-copy {
-        position: absolute;
-        top: 10px;
-        right: 10px;
+      /* Agent prompt examples */
+      .prompt-grid {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 12px;
+      }
+
+      .prompt-card {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        padding: 14px 15px;
+        border-radius: var(--radius);
+        border: 1px solid var(--line);
+        background: var(--surface);
+      }
+
+      .prompt-tag {
+        font-family: 'JetBrains Mono', monospace;
+        font-size: 11px;
+        color: var(--faint);
+      }
+
+      .prompt-card p {
+        font-size: 13.5px;
+        line-height: 1.5;
+        color: var(--ink);
       }
 
       .inline-link {
@@ -664,6 +957,25 @@ Install World, run world setup to start it and configure permissions, and verify
         font-weight: 500;
       }
 
+      /* Compact What it is, and isn't */
+      .faq-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 20px 32px;
+      }
+
+      .faq-item h3 {
+        font-size: 14px;
+        font-weight: 600;
+        margin-bottom: 5px;
+      }
+
+      .faq-item p {
+        font-size: 13.5px;
+        color: var(--muted);
+        line-height: 1.55;
+      }
+
       /* Footer */
       footer {
         margin-top: 72px;
@@ -719,16 +1031,30 @@ Install World, run world setup to start it and configure permissions, and verify
         font-weight: 500;
       }
 
-      @media (max-width: 640px) {
+      @media (max-width: 680px) {
         .hero {
-          padding: 42px 0 16px;
+          padding: 42px 0 12px;
         }
         section {
           padding: 44px 0 0;
         }
-        .grid {
+        .arch-flow {
           grid-template-columns: 1fr;
-          gap: 20px;
+          gap: 8px;
+        }
+        .arch-edge {
+          flex-direction: row;
+          justify-content: center;
+          padding: 2px 0;
+        }
+        .arch-edge-line {
+          width: 14px;
+        }
+        .grid,
+        .faq-grid,
+        .prompt-grid {
+          grid-template-columns: 1fr;
+          gap: 16px;
         }
         .cta-actions {
           width: 100%;
@@ -777,7 +1103,7 @@ Install World, run world setup to start it and configure permissions, and verify
       <div class="hero">
         <h1>Give your agent <span class="graffiti-swap"><span class="struck" aria-hidden="true">a<svg class="strike-svg" viewBox="0 0 36 28" fill="none" aria-hidden="true"><path d="M2 23 C11 16, 22 10, 34 4" stroke="currentColor" stroke-width="4" stroke-linecap="round" /></svg></span><span class="graffiti-tag">your</span></span> computer.</h1>
         <p class="lead">
-          One CLI for your Mac and Linux machines. Run commands, copy files, control native apps, and give agents their own offscreen displays — privately over Tailscale, with no cloud servers or telemetry.
+          One CLI for your Mac and Linux machines. Run commands, stream files, control native apps, and give agents their own offscreen displays — privately over Tailscale, with no cloud servers or telemetry.
         </p>
 
         <div class="install-row">
@@ -806,7 +1132,60 @@ Install World, run world setup to start it and configure permissions, and verify
           </button>
         </div>
 
+        <div class="arch-card" aria-label="How World connects agents to your computers">
+          <div class="arch-flow">
+            <div class="arch-node">
+              <div class="arch-node-head">
+                <Terminal size={14} stroke-width={2} aria-hidden="true" />
+                <span>Your agents</span>
+              </div>
+              <div class="arch-node-sub">Claude Code, Codex, Pi, Cursor, or any shell script</div>
+            </div>
 
+            <div class="arch-edge" aria-hidden="true">
+              <span>CLI · JSON</span>
+              <div class="arch-edge-line"></div>
+            </div>
+
+            <div class="arch-node is-hub">
+              <div class="arch-node-head">
+                <Network size={14} stroke-width={2} aria-hidden="true" />
+                <span>world</span>
+              </div>
+              <div class="arch-node-sub">Local socket or private Tailscale mesh</div>
+            </div>
+
+            <div class="arch-edge" aria-hidden="true">
+              <span>owner auth</span>
+              <div class="arch-edge-line"></div>
+            </div>
+
+            <div class="arch-machines">
+              <div class="arch-machine">
+                <span class="arch-machine-left">
+                  <Laptop size={14} stroke-width={1.8} aria-hidden="true" />
+                  <span>MacBook</span>
+                </span>
+                <span class="arch-machine-meta">-S mac</span>
+              </div>
+              <div class="arch-machine">
+                <span class="arch-machine-left">
+                  <Server size={14} stroke-width={1.8} aria-hidden="true" />
+                  <span>Linux box</span>
+                </span>
+                <span class="arch-machine-meta">-S linux</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="arch-caps">
+            <span class="cap-chip"><Terminal size={12} stroke-width={1.8} aria-hidden="true" />Streaming shell</span>
+            <span class="cap-chip"><Folder size={12} stroke-width={1.8} aria-hidden="true" />Raw file sync</span>
+            <span class="cap-chip"><MousePointerClick size={12} stroke-width={1.8} aria-hidden="true" />Native UI &amp; AX</span>
+            <span class="cap-chip"><Layers size={12} stroke-width={1.8} aria-hidden="true" />Offscreen displays</span>
+            <span class="cap-chip"><Video size={12} stroke-width={1.8} aria-hidden="true" />MP4 + action traces</span>
+          </div>
+        </div>
       </div>
 
       <section>
@@ -815,20 +1194,32 @@ Install World, run world setup to start it and configure permissions, and verify
         </div>
         <div class="grid">
           <div class="item">
-            <h3>Your machines, one CLI</h3>
-            <p>Run shell commands (<code>world -S mac sh</code>), copy files, and share clipboards across your Mac and Linux machines over <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a>.</p>
+            <div class="item-head">
+              <span class="icon-badge"><Laptop size={14} stroke-width={1.9} aria-hidden="true" /></span>
+              <h3>Your machines, one CLI</h3>
+            </div>
+            <p>Stream shell commands (<code>world -S mac sh</code>), transfer raw binary files, and sync clipboards across your Mac and Linux machines over <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a>.</p>
           </div>
           <div class="item">
-            <h3>Offscreen virtual displays</h3>
+            <div class="item-head">
+              <span class="icon-badge"><Layers size={14} stroke-width={1.9} aria-hidden="true" /></span>
+              <h3>Offscreen virtual displays</h3>
+            </div>
             <p>Give agents their own private screen so they never steal your mouse or windows. Pause them anytime with <code>takeover</code>, or record a video and action log of what they did.</p>
           </div>
           <div class="item">
-            <h3>6.6× cheaper than screenshot loops</h3>
+            <div class="item-head">
+              <span class="icon-badge"><Zap size={14} stroke-width={1.9} aria-hidden="true" /></span>
+              <h3>6.6× cheaper than screenshot loops</h3>
+            </div>
             <p>Reads buttons and text fields directly from the OS accessibility tree and runs multi-step actions in one <code>world do</code> call instead of taking a screenshot after every click.</p>
           </div>
           <div class="item">
-            <h3>Private and simple</h3>
-            <p>Plain CLI with <code>--json</code> for Claude Code, Codex, Pi, OpenCode, and Cursor. Only your account can connect — locally or over Tailscale. No cloud, no telemetry.</p>
+            <div class="item-head">
+              <span class="icon-badge"><ShieldCheck size={14} stroke-width={1.9} aria-hidden="true" /></span>
+              <h3>Private and simple</h3>
+            </div>
+            <p>Single 6 MB Rust binary with <code>--json</code> everywhere. Only your account can connect — locally or over Tailscale. No cloud servers, no telemetry.</p>
           </div>
         </div>
       </section>
@@ -838,13 +1229,61 @@ Install World, run world setup to start it and configure permissions, and verify
           <h2>How it looks</h2>
           <a class="sec-link" href={`${base}/docs/cli-reference/`}>CLI reference <ArrowRight size={14} stroke-width={1.75} aria-hidden="true" /></a>
         </div>
-        <div class="code-card">
-          <Code code={cliExample} lang="sh" themes={{ light: 'github-light', dark: 'github-dark-default' }} />
-          <button class="copy-btn code-copy" data-copy={cliExample} type="button">
-            <Copy class="icon-copy" size={13} stroke-width={2} aria-hidden="true" />
-            <Check class="icon-check" size={13} stroke-width={2} aria-hidden="true" />
-            <span class="copy-label">Copy</span>
-          </button>
+        <div class="demo-shell">
+          <div class="demo-bar">
+            <div class="demo-tabs" role="tablist" aria-label="CLI workflow examples">
+              {tabs.map((tab, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  class="demo-tab"
+                  id={`tab-${tab.id}`}
+                  aria-selected={i === 0 ? 'true' : 'false'}
+                  aria-controls={`panel-${tab.id}`}
+                  data-demo-tab={tab.id}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <button class="copy-btn" id="demo-copy-btn" data-copy={tabs[0].code} type="button">
+              <Copy class="icon-copy" size={13} stroke-width={2} aria-hidden="true" />
+              <Check class="icon-check" size={13} stroke-width={2} aria-hidden="true" />
+              <span class="copy-label">Copy</span>
+            </button>
+          </div>
+
+          {tabs.map((tab, i) => (
+            <div
+              class="demo-panel"
+              role="tabpanel"
+              id={`panel-${tab.id}`}
+              aria-labelledby={`tab-${tab.id}`}
+              data-demo-panel={tab.id}
+              data-demo-code={tab.code}
+              hidden={i !== 0}
+            >
+              <div class="demo-code">
+                <Code code={tab.code} lang="sh" themes={{ light: 'github-light', dark: 'github-dark-default' }} />
+              </div>
+              <div class="demo-output">{tab.output}</div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section>
+        <div class="sec-head">
+          <h2>Things you can ask your agent</h2>
+          <a class="sec-link" href={`${base}/docs/agents/`}>Agent guide <ArrowRight size={14} stroke-width={1.75} aria-hidden="true" /></a>
+        </div>
+        <div class="prompt-grid">
+          {promptExamples.map((ex) => (
+            <div class="prompt-card">
+              <span class="prompt-tag">{ex.tag}</span>
+              <p>{ex.text}</p>
+            </div>
+          ))}
         </div>
       </section>
 
@@ -872,6 +1311,20 @@ Install World, run world setup to start it and configure permissions, and verify
             <div class="bench-bar-track"><div class="bench-bar" style="width: 100%;"></div></div>
             <span class="bench-val">$0.392 · 10/10</span>
           </div>
+        </div>
+      </section>
+
+      <section>
+        <div class="sec-head">
+          <h2>What it is, and isn't</h2>
+        </div>
+        <div class="faq-grid">
+          {faqItems.map((item) => (
+            <div class="faq-item">
+              <h3>{item.q}</h3>
+              <p>{item.a}</p>
+            </div>
+          ))}
         </div>
       </section>
     </main>
@@ -908,6 +1361,24 @@ Install World, run world setup to start it and configure permissions, and verify
               if (label) label.textContent = orig;
             }, 1600);
           } catch {}
+        });
+      });
+
+      // Interactive CLI workflow tabs
+      const demoTabs = document.querySelectorAll('[data-demo-tab]');
+      const demoPanels = document.querySelectorAll('[data-demo-panel]');
+      const demoCopyBtn = document.getElementById('demo-copy-btn');
+      demoTabs.forEach((tab) => {
+        tab.addEventListener('click', () => {
+          const target = tab.dataset.demoTab;
+          demoTabs.forEach((t) => t.setAttribute('aria-selected', String(t.dataset.demoTab === target)));
+          demoPanels.forEach((p) => {
+            const active = p.dataset.demoPanel === target;
+            p.hidden = !active;
+            if (active && demoCopyBtn) {
+              demoCopyBtn.dataset.copy = p.dataset.demoCode || '';
+            }
+          });
         });
       });
 

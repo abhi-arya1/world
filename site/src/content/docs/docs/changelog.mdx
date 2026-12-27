@@ -3,6 +3,22 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
+## v0.6.1
+
+Streaming file transfers, live shell output, daemon connection hardening, and a 32% smaller binary.
+
+### What's new
+- **Streaming binary file transfers (`/fs/raw`):** `world fs push`, `pull`, `read`, and `write` now stream raw bytes in 64 KiB chunks directly to disk (with atomic temp-file renames on write), removing the 20 MiB base64 JSON cap.
+- **Live streaming shell output (`/exec/stream`):** `world sh` now streams `stdout` and `stderr` line-by-line over NDJSON as commands run, with `FlushInterval = -1` in `world-tsnet` so remote Tailscale output arrives immediately.
+- **Bounded buffered `/exec`:** `world sh --json` caps buffered output at 4 MiB per stream with explicit `stdout_truncated` / `stderr_truncated` flags instead of buffering unboundedly in memory.
+- **Backward compatibility:** New CLIs automatically fall back to legacy `/exec`, `/fs/read`, and `/fs/write` when talking to `v0.6.0` daemons.
+
+### Reliability & size
+- **Connection bulkheads & header timeouts:** All local Unix, Tailscale Serve, and TCP listeners enforce a 256-connection bulkhead and a 15-second HTTP header read timeout.
+- **32% smaller release binary:** Narrowed `tokio` features (enforced by CI guardrails), pruned dead code, and switched release builds to fat LTO + `panic = "abort"` (Linux binary dropped from 8.8 MB to 6.0 MB).
+
+---
+
 ## v0.6.0
 
 Back to a sharp, single-binary primitive: pure-Rust daemon & CLI for multi-machine shell, file transfer, native desktop control, and isolated virtual displays over Tailscale.
