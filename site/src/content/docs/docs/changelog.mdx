@@ -21,79 +21,18 @@ Streaming file transfers, live shell output, daemon connection hardening, and a 
 
 ## v0.6.0
 
-Back to a sharp, single-binary primitive: pure-Rust daemon & CLI for multi-machine shell, file transfer, native desktop control, and isolated virtual displays over Tailscale.
+Single-binary CLI and background service for multi-machine shell, file transfer, native desktop control, and offscreen displays over Tailscale.
 
 ### What's new
-- **Single-binary CLI & daemon:** Cut World down to one focused `world` binary (+ optional `world-tsnet` helper) with a clean, flat command surface and `--json` output everywhere.
-- **Explicit state only:** Removed implicit server-side caches, background TTL display reapers, auto-handoff heuristics, silent daemon auto-starts, and localhost TCP bridge listeners. Displays live until you remove them, and `takeover` / `handback` deterministically gates agent input with HTTP `423 Locked`.
-- **Virtual displays & session recording:** Keep isolated `CGVirtualDisplay` (macOS) and `Xvfb` + `xfwm4` (Linux) displays, plus `world display record start|stop|status` for MP4 + `trace.jsonl` agent traces.
-- **Guided macOS permission setup:** `world setup` starts the daemon, triggers macOS Accessibility and Screen Recording prompts directly from the daemon process (via a local Unix-socket-only `/permissions/prompt` route), opens the exact System Settings pane if needed, polls until granted, and restarts the daemon automatically.
-- **Cross-machine over Tailscale:** Run shell commands (`world -S <host> sh`), transfer files (`world -S <host> fs push|pull`), and control remote displays over your private tailnet with owner-only Tailscale auth.
-- **Zero telemetry, zero warnings:** Removed telemetry, desktop/iOS/browser companions (archived separately), MCP server, and CDP injection. Passes `cargo clippy --all-targets -- -D warnings`.
-
----
-
-## v0.5.1
-
-Multi-host desktop app, real display policy enforcement, unified webhooks, richer iPhone widgets, and a cleaner Quickstart Home.
-
-### What's new
-- **Multi-host desktop app:** Switch between your local computer and any remote Mac or Linux machine on your tailnet right from World.app — inspect remote displays, take over with one click, and handle remote approvals from one window.
-- **Cleaner Quickstart Home:** Redesigned the Home screen around server readiness, one-click agent onboarding (Claude, Codex, Cursor), and quick tiles for Displays, Spaces, and Inspect — with a minimum window size so the layout never crushes, and no cluttered macOS menu bar icon.
-- **Unified webhooks:** Subscribe any URL to any World event (displays, approvals, notifications, activities, widgets, and more) with glob filters via `world webhook`, or attach a per-item `--webhook` URL directly when creating widgets, notifications, or activities.
-- **Richer iPhone widgets (WidgetSpec v2):** Build custom Home Screen widgets with flexible layouts, metric strips, sparklines, and status rows instead of rigid single-column cards — backed by live schema and preview support.
-- **Automatic agent event delivery:** Inspect (`⌥⇧ Click`) and app events flow straight into connected agent sessions without manual copy-paste.
-- **Desktop server restart & notifications:** World.app now prompts you when a CLI update needs a server restart and delivers native desktop notifications on both macOS and Linux.
-
-### Security & reliability
-- **Real display network & action policies:** `--allow-domains` now enforces an allowlist egress proxy (blocking off-domain requests and private IPs), `--redact-secrets` blocks secret leaks, `--approve-actions` gates sensitive actions, and idle virtual displays automatically clean up after 30 minutes.
-- **Polished iPhone Live Activities:** Tighter Lock Screen insets, instant visual feedback when tapping Approve or Deny, and automatic 5-second dismissal once resolved.
-- **Clearer errors & diagnostics:** Bad display inputs return clean `400` errors instead of `500`, `world display ls` surfaces active policy tags, and `world notify` reports exact iPhone push delivery counts.
-
----
-
-## v0.5.0
-
-Scoped virtual displays, iPhone Live Activities with Lock Screen approvals, session recordings, a cleaner CLI, and stronger security end to end.
-
-### What's new
-- **Scoped virtual displays:** Restrict any virtual display to specific websites, require your approval before sensitive actions, and automatically pause and hand control back to you whenever a password, 2FA code, or passkey screen appears.
-- **iPhone Live Activities & Lock Screen approvals:** Watch long-running agent tasks progress right on your iPhone Lock Screen and Dynamic Island — including automatic start from a push notification — and approve or deny requests with a single tap.
-- **Display recordings:** Capture any virtual display session as an MP4 video alongside a step-by-step action timeline, making it easy to review what happened or attach proof to a pull request.
-- **Simpler commands:** Trimmed the CLI down to a clean ~14-command core (`world see`, `do`, `open`, `web`, `display`, `event`, `notify`, `approve`, `widget`, `sh`, `fs`, `host`, `doctor`, `setup`, `activity`). Old commands still work so nothing breaks.
-- **One-command setup & health check:** Run `world setup` to connect Claude Code, Pi, Codex, Cursor, or OpenCode automatically, and `world doctor` anytime to check if everything is healthy.
-- **Faster, cheaper actions:** `world do --then ax` skips taking a screenshot when only the page structure is needed, cutting latency and token cost.
-- **Linux displays out of the box:** Virtual displays on Linux launch with a built-in window manager, clean browser logins without keyring popups, and working software graphics.
-- **Smarter notifications:** `world notify` reports where each alert landed (iPhone push, Mac/Linux banner, or both) and avoids sending duplicates.
-- **Built-in verification guide for agents:** Connected agents can read World's verification guide directly over MCP (`world://skill/verify`) so they check their own work before reporting done.
-
-### Security & reliability
-- **Authenticated push relay:** iPhone push notifications and Live Activity updates require a per-device secret, backed by per-IP rate limits and strict local file permissions.
-- **Locked-down local bridge:** Local browser and app connections require a private token and strict origin checks, blocking malicious websites from talking to your computer.
-- **Verified updates:** `world update` checks SHA-256 checksums before replacing your binary.
-- **Safer approvals:** Approval requests can no longer be self-approved by the same agent session that asked for them.
-- **Automated release checks:** Added pre-release checks covering version lockstep, plain-English release notes, architectural boundaries, and safe credential handling.
-
----
-
-## v0.4.1
-
-- **Instant iPhone notifications & smoother live view:** Added real push notifications via Apple Push Notification service, desktop notifications on Mac and Linux, and smoother 8 FPS live screen streaming.
-- **Pick widgets by name:** Choose your Home Screen widgets from a simple picker instead of typing widget IDs.
-- **Cleaner install:** Polished the one-line installer, bundled the Tailscale helper automatically, and consolidated binaries into `~/.world/bin`.
-- **More reliable iPhone app:** Fixed pull-to-refresh falsely showing your computer as offline, and fixed Home Screen widgets snapping back to blank when editing.
-
----
-
-## v0.4.0
-
-- **First signed release:** Notarized macOS desktop app and CLI, plus the first iOS TestFlight companion app with live display streaming, 1-tap Take Over / Hand Back, and Home Screen widgets.
-- **Zero-cursor macOS displays:** Agents work on their own virtual screen without moving your mouse or stealing focus from what you're doing.
+- **Single-binary CLI:** One focused `world` binary (+ optional `world-tsnet` helper) with a flat command surface and `--json` output everywhere.
+- **Explicit state only:** Displays live until you remove them, and `takeover` / `handback` deterministically pause and resume agent input.
+- **Offscreen displays & session recording:** Isolated virtual displays on macOS and Linux, plus `world display record start|stop|status` for MP4 video and `trace.jsonl` action logs.
+- **Guided macOS permission setup:** `world setup` starts the service, triggers macOS Accessibility and Screen Recording prompts directly, opens the right System Settings pane if needed, waits until granted, and restarts automatically.
+- **Cross-machine over Tailscale:** Run shell commands (`world -S <host> sh`), transfer files (`world -S <host> fs push|pull`), and control remote displays over your private Tailscale network with owner-only auth.
+- **Zero telemetry, zero warnings:** No tracking, no browser extensions, no companion apps. Passes `cargo clippy --all-targets -- -D warnings`.
 
 ---
 
 ### Stay up to date
 
-- **Desktop app** — checks for updates automatically and lets you restart to install new versions.
-- **CLI** — run `world update` anytime to update both the CLI and desktop app.
-- **iOS** — updates automatically through TestFlight / the App Store.
+Run `world update` anytime to download and verify the latest release.
