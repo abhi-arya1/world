@@ -1,41 +1,41 @@
 ---
 title: Using with AI Agents
-description: Give Claude Code, Codex, Pi, OpenCode, or Cursor direct access to World via plain CLI (--json).
+description: Use World with Claude Code, Codex, Pi, OpenCode, Cursor, or any agent that can run shell commands.
 ---
 
-World is **CLI-only** by design. Modern coding agents already excel at running bash commands — no MCP glue or harness-specific plugin required.
+World is a plain CLI. Coding agents already know how to run shell commands and parse `--json`, so you don't need an MCP server or custom plugins.
 
-Install World's built-in agent skills automatically for detected harnesses (Claude Code, Codex, Pi, OpenCode, Cursor):
+Install World's built-in skill for your installed agents (Claude Code, Codex, Pi, OpenCode, Cursor):
 
 ```bash
 world setup
 ```
 
-Or print the skill directly at any time:
+Or print the skill text directly:
 
 ```bash
 world skill
 ```
 
-## Recommended Agent Loop
+## How agents get the best results
 
-1. **Prefer shell & files when GUI isn't needed:**
+1. **Use shell and files first when you don't need a GUI:**
    ```bash
    world -S mac sh "cargo test" --json
    world -S mac fs read ~/project/Cargo.toml --json
    ```
-2. **Use isolated displays for GUI & visual verification:**
+2. **Use a virtual display for UI work:**
    ```bash
    DISP=$(world display new --name "verify" --json | jq -r '.id')
    world -D "$DISP" open "http://127.0.0.1:3000"
    world -D "$DISP" see --ax --json
    ```
-3. **Batch actions with `--then ax` (zero-JPEG default):**
+3. **Batch multiple UI steps into one call:**
    ```bash
    world -D "$DISP" do \
-     -s "click @e12" \
-     -s "type hello" \
-     -s "key enter" \
+     "click 'Search'" \
+     "type 'hello'" \
+     "key enter" \
      --then ax --json
    ```
-   Skip screenshot capture until pixels actually matter (`--then see` or `world -D "$DISP" see -o frame.jpg`).
+   Using `--then ax` returns the updated buttons and text fields without taking a screenshot. Add `--then see` (or run `world see`) only when the agent actually needs to look at the pixels.

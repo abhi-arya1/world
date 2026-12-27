@@ -1,42 +1,42 @@
 ---
-title: Isolated Displays
-description: Give agents their own private virtual screens on macOS and Linux with explicit takeover locks and session recordings.
+title: Virtual Displays
+description: Give an agent its own offscreen display on macOS or Linux, pause it anytime, and record what it did.
 ---
 
-When an agent drives your real desktop, it steals your mouse and fights your window focus. **Isolated Displays** give an agent its own offscreen display:
+When an agent controls your main desktop, it steals your mouse and interrupts what you're doing. **Virtual displays** give each agent its own offscreen screen:
 
-- **macOS:** creates a hardware-backed virtual monitor via CoreGraphics (`CGVirtualDisplay`).
-- **Linux:** launches an offscreen `Xvfb` display with `xfwm4`.
+- **macOS:** creates a virtual monitor using macOS CoreGraphics (`CGVirtualDisplay`).
+- **Linux:** creates an offscreen X11 screen using `Xvfb` and `xfwm4`.
 
-Displays have an **explicit lifecycle** — there is no hidden TTL reaper killing long-running sessions. A display lives until you call `world display rm <id>` or stop the daemon.
+Displays stay open until you delete them with `world display rm <id>` or stop World — nothing quietly closes them behind your back.
 
-## Lifecycle & Targeting
+## Create and use a display
 
-Create a display and target it with `-D <id>` (or `export WORLD_DISPLAY=<id>`):
+Pass `-D <id>` to any command (or set `WORLD_DISPLAY=<id>`) to run inside that display:
 
 ```bash
 DISP=$(world display new --name "work" --json | jq -r '.id')
 world -D "$DISP" open "http://127.0.0.1:3000"
 world -D "$DISP" see --ax --json
-world -D "$DISP" do -s "click @e12" -s "key enter" --then ax --json
+world -D "$DISP" do "click 'Sign in'" "key enter" --then ax --json
 world display rm "$DISP"
 ```
 
-## Explicit Human Takeover (`423 Locked`)
+## Pause the agent and take over
 
-Display control has two explicit states: `agent` and `human`.
+Every display is either in `agent` mode or `human` mode. When you take over, agent actions are blocked until you hand control back:
 
 ```bash
-world display takeover "$DISP"   # pauses all agent actions (HTTP 423 Locked)
-world display handback "$DISP"   # returns control to the agent
+world display takeover "$DISP"   # pause agent control
+world display handback "$DISP"   # resume agent control
 ```
 
-## Session Recording (MP4 + Action Trace)
+## Record what the agent did
 
-Capture proof of what an agent did inside a virtual display — keyframes plus a structured `trace.jsonl` timeline (and an MP4 video when `ffmpeg` is installed):
+Record frames, a structured action log (`trace.jsonl`), and an MP4 video (when `ffmpeg` is installed):
 
 ```bash
 world display record start "$DISP" --out ~/Temp/demo.mp4
-# ... run agent actions ...
+# ... agent runs actions ...
 world display record stop "$DISP" --json
 ```

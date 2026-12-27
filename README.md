@@ -1,53 +1,65 @@
 # world
 
-Native pure-Rust computer-use & cross-machine CLI daemon for macOS and Linux.
+Give your AI agents access to your Mac and Linux computers.
 
-One binary serves locally over a `0600` Unix socket and optionally over Tailscale (owner-only auth via `tailscaled` LocalAPI, Tailscale Serve, or a dedicated `world-<device>` userspace node).
+Run shell commands, move files, click through native apps, and spin up offscreen virtual displays across your own machines — from one CLI.
 
-## What it does
+## Install
 
-- **Cross-machine shell & files** — `world -S macbook sh "xcodebuild ..."`, `world -S macbook fs push/pull/read/write`, `world -S macbook clipboard`
-- **Native desktop GUI & accessibility** — CoreGraphics/AXUIElement on macOS, X11 (`x11rb`)/AT-SPI2 on Linux: `see`, `windows`, `open`, `focus`, `ax`, `do`, `run`
-- **Isolated virtual displays** — `Xvfb` on Linux and `CGVirtualDisplay` on macOS (`world display new`), scoped via `-D <id>`, with explicit `takeover` / `handback` (HTTP 423 lock) and `world display record` (frames + `trace.jsonl` + MP4)
-- **Zero-config Tailscale discovery** — `world hosts discover --add`, `world server tailscale on`
+```sh
+curl -fsSL https://world.abhia.dev/install.sh | sh
+world setup
+```
+
+`world setup` starts the background service, walks you through macOS Accessibility and Screen Recording permissions, installs the agent skill, and checks that everything works.
 
 ## Quick start
 
-```bash
-# Build & install locally
-cargo build --release
-mkdir -p ~/.world/bin && cp target/release/world ~/.world/bin/world
+```sh
+# Run commands or copy files on another computer over Tailscale
+world -S mac sh "xcodebuild -scheme MyApp build"
+world -S mac fs pull ~/build/MyApp.ipa ./MyApp.ipa
 
-# Start daemon (local Unix socket, or with --tailscale for cross-machine use)
-world server start --tailscale
-world status
-
-# Discover other machines on your tailnet
-world hosts discover --add
-world -S macbook sh "uname -a"
-
-# Spin up an isolated virtual display and record an agent run
-world display new --name qa
-world display record start <disp-id>
-world -D <disp-id> open https://example.com
-world -D <disp-id> see --ax
-world -D <disp-id> do "click 'More information'" --then see
-world display record stop <disp-id>
-world display rm <disp-id>
+# Give an agent its own offscreen display so it never steals your mouse
+DISP=$(world display new --name "verify" --json | jq -r '.id')
+world -D "$DISP" open "http://127.0.0.1:3000"
+world -D "$DISP" do "click 'Sign in'" "fill 'Email' 'test@example.com' --enter" --then ax
+world display rm "$DISP"
 ```
 
-## CLI surface
+## Commands
 
-Global flags: `-S/--server <host>`, `-D/--display <id>`, `--json`, `--timeout <secs>`, `--no-autostart`.
+Global flags: `-S <host>` (target another machine), `-D <id>` (target a virtual display), `--json`, `--timeout <seconds>`.
 
 | Group | Commands |
 | --- | --- |
-| **Daemon** | `world server start \| stop \| run \| status \| logs \| install \| uninstall \| tailscale` |
-| **Hosts** | `world hosts ls \| add \| rm \| default \| check \| discover [--add]` |
-| **Shell & Files** | `world sh <cmd>`, `world fs read \| write \| push \| pull`, `world clipboard [text]` |
-| **Desktop / GUI** | `world status`, `world see`, `world windows`, `world open`, `world focus`, `world ax`, `world do`, `world run` |
-| **Virtual displays** | `world display ls \| new \| rm \| open \| frame \| input \| takeover \| handback \| record` |
-| **Maintenance** | `world doctor`, `world setup`, `world skill`, `world update` |
+| **Setup & health** | `world setup`, `world doctor`, `world update`, `world skill` |
+| **Shell, files & clipboard** | `world sh "<cmd>"`, `world fs read \| write \| push \| pull`, `world clipboard [text]` |
+| **Screen & UI** | `world status`, `world windows`, `world see`, `world ax`, `world open`, `world focus`, `world do`, `world run` |
+| **Virtual displays** | `world display ls \| new \| rm \| open \| frame \| takeover \| handback \| record` |
+| **Background service** | `world server start \| stop \| status \| logs \| install \| uninstall \| tailscale` |
+| **Other machines** | `world hosts ls \| add \| rm \| default \| check \| discover [--add]` |
+
+## Connect another computer
+
+On the machine you want to reach:
+
+```sh
+world server tailscale on
+```
+
+From your main machine:
+
+```sh
+world hosts discover --add
+world -S <name> sh "uname -a"
+```
+
+Connections stay inside your private [Tailscale](https://tailscale.com) network and only accept requests from your own Tailscale account.
+
+## Documentation
+
+Full docs and benchmarks: [world.abhia.dev](https://world.abhia.dev)
 
 ## License
 

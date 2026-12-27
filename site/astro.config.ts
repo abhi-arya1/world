@@ -9,7 +9,7 @@ const nimbusConfig = defineNimbusConfig({
   site: "https://world.abhia.dev",
   title: "World",
   description:
-    "Minimal multi-machine computer-use daemon and CLI for macOS & Linux. Isolated virtual displays, native accessibility control, shell & file transport over Tailscale.",
+    "Give your AI agents access to your Mac and Linux computers. Run commands, copy files, control native apps, and open offscreen virtual displays over Tailscale.",
   locale: "en",
   homeLabel: "Docs",
   github: "https://github.com/abhi-arya1/world",

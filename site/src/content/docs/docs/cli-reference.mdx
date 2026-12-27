@@ -1,64 +1,66 @@
 ---
 title: CLI Reference
-description: Complete World v0.6.0 CLI reference and global flags.
+description: Every World command and global flag.
 ---
 
-Every command supports `--json` for structured output, `-S <host>` to target a remote Tailscale machine, and `-D <id>` to target an isolated virtual display.
+Every command supports `--json` for structured output, `-S <host>` to target another computer over Tailscale, and `-D <id>` to target a virtual display.
 
 ## Global Flags
 
 | Flag | Description |
 | --- | --- |
-| `-S, --host <name\|ip\|url>` | Target a remote Tailscale host (or set `WORLD_SERVER`) |
-| `-D, --display <id>` | Scope command to an isolated display (or set `WORLD_DISPLAY`) |
-| `--json` | Emit machine-readable JSON output |
-| `--timeout <duration>` | Request timeout (`500ms`, `30s`, `5m`) |
+| `-S, --server <name\|ip\|url>` | Target another machine (alias: `--host`, env: `WORLD_SERVER`) |
+| `-D, --display <id>` | Target a virtual display (env: `WORLD_DISPLAY`) |
+| `--json` | Print machine-readable JSON |
+| `--timeout <seconds>` | Request timeout in seconds (default `30`) |
+| `--no-autostart` | Fail instead of auto-starting the local service |
 
 ## Shell, Files & Clipboard
 
 | Command | Description |
 | --- | --- |
-| `world sh "<cmd>"` | Run a shell command on the local or remote machine |
-| `world fs read <path>` | Read a file |
-| `world fs write <path> <text>` | Write text to a file |
-| `world fs push <local> <remote>` | Upload a local file to a remote host |
-| `world fs pull <remote> <local>` | Download a remote file to the local machine |
-| `world clipboard [set <text>]` | Get or set the system clipboard |
+| `world sh "<cmd>" [--cwd <dir>] [--timeout-ms <ms>]` | Run a shell command |
+| `world fs read <path>` | Print a text file to stdout |
+| `world fs write <path> --content "<text>"` | Write text (or stdin) to a file |
+| `world fs push <local> <remote>` | Copy a local file to a remote machine |
+| `world fs pull <remote> [local]` | Copy a remote file to your local machine |
+| `world clipboard [text]` | Read or set the clipboard |
 
-## Observe & Act
+## Screen & UI Control
 
 | Command | Description |
 | --- | --- |
-| `world status` | Daemon status, screen dimensions, Tailscale info |
-| `world windows` | List visible windows |
-| `world see [--ax] [-o shot.jpg]` | Capture screen JPEG and/or native accessibility tree |
-| `world ax [--query <str>]` | Query native macOS AX / Linux AT-SPI controls |
-| `world open <target>` | Open a URL, app, or file |
-| `world focus <app>` | Focus an application or window |
-| `world do -s "<step>" [--then ax\|see\|none]` | Run batched actions with semantic targets |
-| `world run <steps-json>` | Run structured JSON step batches |
+| `world status` | Show machine info, screen size, permissions, and Tailscale status |
+| `world windows` | List open windows and pointer position |
+| `world see [--ax] [-o shot.jpg]` | Capture a screenshot and/or clickable UI controls |
+| `world ax [--query <text>] [--press <id>]` | List or press native UI controls |
+| `world open <url\|app\|path>` | Open a URL, app, or file |
+| `world focus <id\|title\|app>` | Focus a window or app |
+| `world do "<step1>" "<step2>" ... [--then ax\|see\|both\|none]` | Run one or more UI steps in a single call |
+| `world run <steps-json>` | Run a JSON batch of UI steps |
 
 ## Virtual Displays & Recording
 
 | Command | Description |
 | --- | --- |
 | `world display ls` | List active virtual displays |
-| `world display new [--name <name>]` | Create a new isolated virtual display |
-| `world display rm <id>` | Destroy a virtual display |
-| `world display takeover <id>` | Lock display to human control (agents get HTTP `423`) |
-| `world display handback <id>` | Return display control to agents |
-| `world display record start <id> [--out <mp4>]` | Start recording frames + `trace.jsonl` |
-| `world display record status <id>` | Show active recording status |
-| `world display record stop <id>` | Stop recording and finalize MP4 / trace |
+| `world display new [--name <name>] [--width 1280] [--height 800]` | Create a virtual display |
+| `world display rm <id>` | Delete a virtual display |
+| `world display takeover <id>` | Pause agent control on this display |
+| `world display handback <id>` | Return control to the agent |
+| `world display record start <id> [--out <mp4>]` | Start recording frames and `trace.jsonl` |
+| `world display record status <id>` | Check recording status |
+| `world display record stop <id>` | Stop recording and save the MP4 / trace |
 
-## Daemon, Hosts & Maintenance
+## Service, Hosts & Maintenance
 
 | Command | Description |
 | --- | --- |
-| `world server start \| stop \| status \| run` | Manage the background daemon |
-| `world server tailscale on \| off \| status` | Toggle owner-only Tailscale remote access |
-| `world hosts ls \| add \| rm \| discover \| check` | Manage remote Tailscale hosts |
-| `world setup [--service] [--permissions]` | Start daemon, guide macOS permissions, install agent skills, run doctor |
-| `world doctor` | Check daemon, permissions, Xvfb/WM, and Tailscale health |
-| `world skill` | Print the embedded agent skill Markdown |
-| `world update` | Self-update `world` and `world-tsnet` with SHA-256 verification |
+| `world server start \| stop \| status \| logs \| run` | Manage the background service |
+| `world server install \| uninstall` | Start World automatically at login |
+| `world server tailscale on \| off \| status` | Turn Tailscale access on or off |
+| `world hosts list \| add \| remove \| default \| check \| discover [--add]` | Manage connected machines |
+| `world setup [--service] [--permissions]` | Start World, guide macOS permissions, install skills, run doctor |
+| `world doctor` | Check service, permissions, display tools, and Tailscale health |
+| `world skill` | Print the built-in agent skill |
+| `world update` | Update `world` to the latest GitHub release |

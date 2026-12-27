@@ -1,33 +1,33 @@
 ---
 title: World docs
-description: Minimal pure-Rust multi-machine computer-use daemon and CLI for macOS and Linux.
+description: Give your AI agents access to your Mac and Linux computers from one CLI.
 sidebar:
   label: Overview
 ---
 
-World is a single-binary daemon and CLI that lets coding agents work across your own Mac and Linux machines — running shell commands, transferring files, reading native accessibility trees, and driving isolated virtual displays over your private Tailscale mesh.
+World is a command-line tool that lets AI agents use your own Mac and Linux computers. Agents can run shell commands, read and copy files, click through native apps, and open offscreen virtual displays — locally or across your machines over Tailscale.
 
 <CardGrid cols={2}>
   <Card title="Getting Started" icon="ph:rocket-launch" href="/docs/getting-started/">
-    Install World in one command, start the daemon, and run your first isolated display.
+    Install World, grant macOS permissions, and run your first command in a minute.
   </Card>
-  <Card title="Isolated Displays" icon="ph:monitor" href="/docs/displays/">
-    Virtual screens on macOS & Linux, explicit takeover locks, and MP4 + trace recording.
+  <Card title="Virtual Displays" icon="ph:monitor" href="/docs/displays/">
+    Give an agent its own offscreen screen, pause it when you step in, and record what it did.
   </Card>
-  <Card title="Tailscale & Remote Hosts" icon="ph:globe" href="/docs/tailscale/">
-    Connect your Mac and Linux machines privately over Tailscale with owner-only auth.
+  <Card title="Connecting Machines" icon="ph:globe" href="/docs/tailscale/">
+    Reach your Mac or Linux machines over your private Tailscale network.
   </Card>
   <Card title="Using with AI Agents" icon="ph:terminal" href="/docs/agents/">
-    Use World via plain CLI (`--json`) with Claude Code, Codex, Pi, OpenCode, or Cursor.
+    Works out of the box with Claude Code, Codex, Pi, OpenCode, and Cursor.
   </Card>
   <Card title="CLI Reference" icon="ph:code" href="/docs/cli-reference/">
-    Complete reference for every `world` command and global flag.
+    Every `world` command and flag in one place.
   </Card>
   <Card title="Benchmarks" icon="ph:chart-bar" href="/docs/benchmarks/">
-    10/10 pass rate and 6.6× lower cost on CUA Driver Bench.
+    10/10 tasks passed at 6.6× lower cost than screenshot-only computer use.
   </Card>
 </CardGrid>
 
 <Aside type="tip" title="For AI agents">
-  Every page in these docs is also published as Markdown (append `index.md` to any URL), and the full index is at [`/llms.txt`](/llms.txt). For agent instructions, point your agent at [`world.abhia.dev/SKILL.md`](/SKILL.md).
+  Every docs page is available as plain Markdown (append `index.md` to any URL), with an index at [`/llms.txt`](/llms.txt). Give your agent [`world.abhia.dev/SKILL.md`](/SKILL.md) to get started.
 </Aside>

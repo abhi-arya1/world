@@ -1,17 +1,17 @@
 ---
 title: Getting Started
-description: Install World on macOS or Linux, start the daemon, and run your first command in under a minute.
+description: Install World on macOS or Linux and run your first command in under a minute.
 ---
 
 <Steps>
-  <Step title="Install World">
-    Run the installer on macOS or Linux:
+  <Step title="Install">
+    Run this on macOS or Linux:
 
     ```bash
     curl -fsSL https://world.abhia.dev/install.sh | sh
     ```
 
-    This installs `world` and `world-tsnet` into `~/.world/bin`. ([View `install.sh` on GitHub](https://github.com/abhi-arya1/world/blob/main/install.sh))
+    This installs `world` into `~/.world/bin`. ([View `install.sh`](https://github.com/abhi-arya1/world/blob/main/install.sh))
   </Step>
 
   <Step title="Run setup">
@@ -19,12 +19,15 @@ description: Install World on macOS or Linux, start the daemon, and run your fir
     world setup
     ```
 
-    `world setup` starts the local daemon, guides you through **Accessibility** and **Screen Recording** permissions on macOS (opening the exact System Settings panes and verifying automatically as you toggle them on), installs World's agent skill, and runs `world doctor`.
+    `world setup` starts the background service, opens macOS **Accessibility** and **Screen Recording** settings if needed (and checks them off automatically as you turn them on), installs World's agent skill, and verifies everything with `world doctor`.
 
-    To also install the login daemon (macOS LaunchAgent / Linux `systemd --user`), run `world setup --service`. To re-run only macOS permission onboarding, run `world setup --permissions`.
+    - Want World to start automatically when you log in? Run `world setup --service`.
+    - Need to re-check macOS permissions later? Run `world setup --permissions`.
   </Step>
 
-  <Step title="Create an isolated virtual display">
+  <Step title="Try a virtual display">
+    Create an offscreen display so an agent can open apps without touching your mouse or windows:
+
     ```bash
     DISP=$(world display new --name "verify" --json | jq -r '.id')
     world -D "$DISP" open "https://github.com"
@@ -33,11 +36,17 @@ description: Install World on macOS or Linux, start the daemon, and run your fir
     ```
   </Step>
 
-  <Step title="Connect another machine over Tailscale (optional)">
-    Enable Tailscale on any remote machine (`world server tailscale on`), then register it from your workstation:
+  <Step title="Connect another computer (optional)">
+    On the other machine, turn on Tailscale access:
 
     ```bash
-    world hosts discover
+    world server tailscale on
+    ```
+
+    Then discover and use it from your main machine:
+
+    ```bash
+    world hosts discover --add
     world -S <host> status
     world -S <host> sh "uname -a"
     ```

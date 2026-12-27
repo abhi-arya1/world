@@ -1,21 +1,23 @@
 ---
 title: Benchmarks
-description: World vs computer-use-linux and cua-driver across 10 public CUA Driver Bench desktop tasks.
+description: World vs computer-use-linux and cua-driver on 10 public CUA Driver Bench desktop tasks.
 ---
 
-We ran World against [`computer-use-linux`](https://github.com/agent-sh/computer-use-linux) and [`cua-driver`](https://github.com/trycua/cua) on 10 public [CUA Driver Bench](https://github.com/trycua/cua/tree/main/libs/cua-driver-bench) desktop tasks on Linux X11, using the same model (`claude-haiku-5.5`, low thinking) and identical prompts.
+We tested World against [`computer-use-linux`](https://github.com/agent-sh/computer-use-linux) and [`cua-driver`](https://github.com/trycua/cua) on 10 public [CUA Driver Bench](https://github.com/trycua/cua/tree/main/libs/cua-driver-bench) desktop tasks on Linux X11, using the same model (`claude-haiku-5.5`, low thinking) and the same prompts.
+
+*(Note: this benchmark was recorded on the earlier 5-tool MCP surface; v0.6.0 exposes the same underlying accessibility-tree and batched-action primitives directly as a CLI.)*
 
 ## Summary
 
-| Tool | MCP tools | Passed | Mean score | Total cost | Wall time | Tool calls | Tool errors |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **World** | 5 | **10/10** | **100.0%** | **$0.060** | **354s** | **107** | **0** |
-| `computer-use-linux` | 21 | 10/10 | 100.0% | $0.392 | 436s | 208 | 9 |
-| `cua-driver` | 66 | 8/10 | 88.5% | $0.243 | 537s | 175 | 58 |
+| Tool | Passed | Mean score | Total cost | Wall time | Calls | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| **World** | **10/10** | **100.0%** | **$0.060** | **354s** | **107** | **0** |
+| `computer-use-linux` | 10/10 | 100.0% | $0.392 | 436s | 208 | 9 |
+| `cua-driver` | 8/10 | 88.5% | $0.243 | 537s | 175 | 58 |
 
-- **6.6x cheaper** than `computer-use-linux` and **4.1x cheaper** than `cua-driver` across the full suite.
-- **1.5x faster** than `cua-driver` and **19% faster** than `computer-use-linux`, with about half as many tool calls (107 vs 208).
-- **Zero tool errors** across all 10 tasks (vs 9 and 58).
+- **6.6× cheaper** than `computer-use-linux` and **4.1× cheaper** than `cua-driver`.
+- **1.5× faster** than `cua-driver` and **19% faster** than `computer-use-linux`, with roughly half as many calls (107 vs 208).
+- **Zero errors** across all 10 tasks (vs 9 and 58).
 
 On the two web-form tasks (`WEB-01` and `WEB-02`), World matched [`agent-browser`](https://github.com/vercel-labs/agent-browser) (2/2 passed; $0.0049 vs $0.0051).
 
@@ -34,8 +36,8 @@ On the two web-form tasks (`WEB-01` and `WEB-02`), World matched [`agent-browser
 | `MB-11` | Target precision | $0.0010 · 7.1s · 3 calls | $0.0086 · 25.5s · 14 calls | $0.0023 · 18.4s · 10 calls |
 | `MB-10` | Shortcut & confirm | $0.0006 · 5.4s · 2 calls | $0.0021 · 5.3s · 2 calls | $0.0020 · 14.4s · 11 calls |
 
-## Why the gap is this large
+## Why it's faster and cheaper
 
-1. **Small tool surface.** World exposes 5 MCP tools by default instead of 21–66, so the model spends far fewer input tokens on tool definitions and makes fewer wrong calls.
-2. **Accessibility tree first.** Reading buttons, inputs, and window bounds directly from macOS Accessibility / Linux AT-SPI2 avoids burning full-resolution screenshot loops just to find a coordinate.
-3. **Batched actions.** Multi-step sequences (click, type, press Enter, wait) run in one `world run` call instead of separate model round-trips.
+1. **Read the UI directly.** Reading buttons, text fields, and window bounds from the OS accessibility tree avoids taking screenshot after screenshot just to guess where to click.
+2. **Batch multiple steps into one call.** Sequences like click, type, press Enter, and wait run in a single `world do` call instead of one model round-trip per click.
+3. **Small command surface.** Fewer commands and flags mean fewer wasted tokens and fewer malformed calls.

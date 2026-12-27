@@ -1,40 +1,40 @@
 ---
-title: Tailscale & Remote Hosts
-description: Control any Mac or Linux machine over your private Tailscale tailnet with owner-only auth.
+title: Connecting Machines
+description: Reach your Mac and Linux computers over your private Tailscale network.
 ---
 
-World embeds [Tailscale](https://tailscale.com) via `world-tsnet` (with automatic fallback to a host `tailscaled`), so you never open firewall ports, manage SSH tunnels, or route traffic through third-party relays.
+World uses [Tailscale](https://tailscale.com) so your machines can talk to each other without opening firewall ports, setting up SSH keys, or routing traffic through a cloud server.
 
 <Steps>
-  <Step title="Enable Tailscale on the target machine">
+  <Step title="Turn on Tailscale on the machine you want to reach">
     ```bash
     world server tailscale on
     world server status
     ```
 
-    World joins your tailnet as `world-<hostname>` and authorizes requests strictly by `Tailscale-User-Login` (Tailscale WhoIs). Only your own Tailscale user can access your machine.
+    World joins your Tailscale network as `world-<hostname>`. Only your own Tailscale account is allowed to connect.
   </Step>
 
-  <Step title="Discover or add the host from another machine">
+  <Step title="Add it from your main machine">
     ```bash
-    world hosts discover
-    # or add explicitly:
-    world hosts add mac https://world-mac.tailXXXX.ts.net
+    world hosts discover --add
+    # or add by name/address:
+    world hosts add mac world-mac.tailXXXX.ts.net
     ```
   </Step>
 
-  <Step title="Target the remote machine with -S">
-    Every `world` command accepts `-S <host>` (or `WORLD_SERVER=<host>`):
+  <Step title="Run commands on it with -S">
+    Add `-S <host>` to any `world` command (or set `WORLD_SERVER=<host>`):
 
     ```bash
     world -S mac status
     world -S mac sh "xcodebuild -version"
-    world -S mac fs push ./app.zip /tmp/app.zip
+    world -S mac fs push ./app.zip ~/app.zip
     world -S mac display new --name "ios-sim"
     ```
   </Step>
 </Steps>
 
-<Aside type="note" title="Owner-only & zero localhost bridge">
-  Locally, World listens only on a mode-`0600` Unix socket (`~/.world/world.sock`). Remotely, traffic stays end-to-end encrypted inside your tailnet and rejects any caller other than the machine owner.
+<Aside type="note" title="Private by default">
+  On your local computer, World only accepts connections from your own user account via a local Unix socket (`~/.world/world.sock`). Over Tailscale, traffic is end-to-end encrypted and restricted to your own Tailscale login.
 </Aside>

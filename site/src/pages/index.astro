@@ -5,31 +5,31 @@ import { ArrowRight, Check, Copy, Monitor, Moon, Star, Sun } from '@lucide/astro
 const repo = 'abhi-arya1/world';
 const base = '';
 
-const cliExample = `# Run commands or transfer files on any machine in your tailnet
+const cliExample = `# Run commands or copy files on another computer over Tailscale
 world -S mac sh "xcodebuild -scheme MyApp build"
 world -S mac fs pull ~/build/MyApp.ipa ./MyApp.ipa
 
-# Or give an agent its own isolated virtual display
+# Or give an agent its own offscreen display
 DISP=$(world display new --name "verify" --json | jq -r '.id')
 world -D "$DISP" open "http://127.0.0.1:3000"
-world -D "$DISP" do -s "click @e12" --then ax --json
-world display takeover "$DISP"   # pauses agent with HTTP 423`;
+world -D "$DISP" do "click 'Sign in'" "fill 'Email' 'test@example.com' --enter" --then ax
+world display takeover "$DISP"   # pause the agent and step in`;
 
 const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
 
 const agentOnboardPrompt = `Read https://world.abhia.dev/SKILL.md and help me set up World on this computer.
 
-World is a single-binary multi-machine computer-use CLI and daemon for macOS and Linux (shell, file transfer, native desktop control, and isolated virtual displays over Tailscale). Walk me through installing it, running world doctor, and starting the daemon.`;
+Install World, run world setup to start it and configure permissions, and verify everything with world doctor.`;
 ---
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>World — Give your agents your machines</title>
+    <title>World — Give your agent your computer</title>
     <meta
       name="description"
-      content="Minimal pure-Rust multi-machine daemon and CLI for macOS & Linux. Remote shell, file transfer, native desktop control, and isolated virtual displays over Tailscale."
+      content="Give your AI agents access to your Mac and Linux computers. Run commands, copy files, control native apps, and open offscreen virtual displays over Tailscale."
     />
     <link rel="icon" href={`${base}/favicon.ico`} sizes="any" />
     <link rel="icon" type="image/png" href={`${base}/favicon-32.png`} sizes="32x32" />
@@ -777,7 +777,7 @@ World is a single-binary multi-machine computer-use CLI and daemon for macOS and
       <div class="hero">
         <h1>Give your agent <span class="graffiti-swap"><span class="struck" aria-hidden="true">a<svg class="strike-svg" viewBox="0 0 36 28" fill="none" aria-hidden="true"><path d="M2 23 C11 16, 22 10, 34 4" stroke="currentColor" stroke-width="4" stroke-linecap="round" /></svg></span><span class="graffiti-tag">your</span></span> computer.</h1>
         <p class="lead">
-          One pure-Rust binary on your Mac and Linux machines. Run remote builds, transfer files, and drive isolated virtual displays across your private Tailscale mesh — CLI-only, zero telemetry, zero cloud.
+          One CLI for your Mac and Linux machines. Run commands, copy files, control native apps, and give agents their own offscreen displays — privately over Tailscale, with no cloud servers or telemetry.
         </p>
 
         <div class="install-row">
@@ -815,27 +815,27 @@ World is a single-binary multi-machine computer-use CLI and daemon for macOS and
         </div>
         <div class="grid">
           <div class="item">
-            <h3>Multi-machine shell &amp; files</h3>
-            <p>Run commands (<code>world -S mac sh</code>), read/write files, push/pull artifacts, and share clipboards across your own Mac and Linux machines over <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a>.</p>
+            <h3>Your machines, one CLI</h3>
+            <p>Run shell commands (<code>world -S mac sh</code>), copy files, and share clipboards across your Mac and Linux machines over <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a>.</p>
           </div>
           <div class="item">
-            <h3>Isolated virtual displays</h3>
-            <p>Spin up offscreen displays (<code>CGVirtualDisplay</code> on macOS, <code>Xvfb</code> on Linux) so agents never steal your mouse or focus. Record MP4 + <code>trace.jsonl</code> proof or lock input with <code>takeover</code>.</p>
+            <h3>Offscreen virtual displays</h3>
+            <p>Give agents their own private screen so they never steal your mouse or windows. Pause them anytime with <code>takeover</code>, or record a video and action log of what they did.</p>
           </div>
           <div class="item">
-            <h3>6.6× cheaper than screenshot bots</h3>
-            <p>Reads native macOS AX and Linux AT-SPI accessibility trees and batches multi-step clicks and keystrokes into single <code>world do</code> calls instead of looping on raw screenshots.</p>
+            <h3>6.6× cheaper than screenshot loops</h3>
+            <p>Reads buttons and text fields directly from the OS accessibility tree and runs multi-step actions in one <code>world do</code> call instead of taking a screenshot after every click.</p>
           </div>
           <div class="item">
-            <h3>One binary. Plain CLI. Zero magic.</h3>
-            <p>Every command supports <code>--json</code> for Claude Code, Codex, Pi, OpenCode, or Cursor. Local Unix socket (<code>0600</code>), owner-only Tailscale auth, no background state machines, zero telemetry.</p>
+            <h3>Private and simple</h3>
+            <p>Plain CLI with <code>--json</code> for Claude Code, Codex, Pi, OpenCode, and Cursor. Only your account can connect — locally or over Tailscale. No cloud, no telemetry.</p>
           </div>
         </div>
       </section>
 
       <section>
         <div class="sec-head">
-          <h2>Three commands to start</h2>
+          <h2>How it looks</h2>
           <a class="sec-link" href={`${base}/docs/cli-reference/`}>CLI reference <ArrowRight size={14} stroke-width={1.75} aria-hidden="true" /></a>
         </div>
         <div class="code-card">
