@@ -4,19 +4,13 @@ import {
   ArrowRight,
   Check,
   Copy,
-  Folder,
   Laptop,
   Layers,
   Monitor,
   Moon,
-  MousePointerClick,
-  Network,
-  Server,
   ShieldCheck,
   Star,
   Sun,
-  Terminal,
-  Video,
   Zap,
 } from '@lucide/astro';
 
@@ -39,8 +33,6 @@ world -S mac fs pull ~/build/MyApp.ipa ./MyApp.ipa
 
 # Share clipboards across machines over Tailscale
 world -S mac clipboard | world clipboard --set`,
-    output: `[mac] Build Succeeded (14.2s)
-pulled 48.6 MiB -> ./MyApp.ipa (sha256 verified)`,
   },
   {
     id: 'display',
@@ -52,8 +44,6 @@ world -D "$DISP" do \
   "click 'Sign in'" \
   "fill 'Email' 'test@example.com' --enter" \
   --then ax`,
-    output: `display verify (1440x900) · isolated · 0 main-screen focus changes
-2/2 steps ok · ax tree returned (18 elements, 0 screenshots)`,
   },
   {
     id: 'native',
@@ -64,8 +54,6 @@ world do --app "Simulator" \
   "click 'Continue'" \
   "wait 'Welcome'" \
   --then see --out ./after.png`,
-    output: `12 interactive elements found (AXButton, AXTextField)
-2/2 steps ok (340ms) · wrote ./after.png`,
   },
   {
     id: 'record',
@@ -77,8 +65,6 @@ world display record start "$DISP"
 world display takeover "$DISP"
 world display handback "$DISP"
 world display record stop "$DISP"`,
-    output: `takeover active · agent input paused
-saved ~/.world/recordings/verify.mp4 + trace.jsonl (42 events)`,
   },
 ];
 
@@ -553,152 +539,6 @@ const faqItems = [
         display: inline-block;
       }
 
-      /* Architecture diagram */
-      .arch-card {
-        margin-top: 38px;
-        padding: 20px;
-        border-radius: 12px;
-        border: 1px solid var(--line);
-        background: var(--surface);
-      }
-
-      .arch-flow {
-        display: grid;
-        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto minmax(0, 1.15fr);
-        align-items: center;
-        gap: 10px;
-      }
-
-      .arch-node {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 12px 13px;
-        border-radius: 9px;
-        border: 1px solid var(--line);
-        background: var(--bg);
-        min-width: 0;
-      }
-
-      .arch-node.is-hub {
-        border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
-        box-shadow: 0 0 0 3px var(--accent-soft);
-      }
-
-      .arch-node-head {
-        display: flex;
-        align-items: center;
-        gap: 7px;
-        font-size: 12.5px;
-        font-weight: 600;
-        color: var(--ink);
-      }
-
-      .arch-node-head svg {
-        color: var(--accent);
-        flex-shrink: 0;
-      }
-
-      .arch-node-sub {
-        font-size: 12px;
-        color: var(--muted);
-        line-height: 1.4;
-      }
-
-      .arch-machines {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-
-      .arch-machine {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 8px 11px;
-        border-radius: 8px;
-        border: 1px solid var(--line);
-        background: var(--bg);
-        font-size: 12.5px;
-        font-weight: 500;
-      }
-
-      .arch-machine-left {
-        display: inline-flex;
-        align-items: center;
-        gap: 7px;
-        min-width: 0;
-      }
-
-      .arch-machine-left svg {
-        color: var(--muted);
-        flex-shrink: 0;
-      }
-
-      .arch-machine-meta {
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 11px;
-        color: var(--faint);
-        white-space: nowrap;
-      }
-
-      .arch-edge {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        gap: 3px;
-        color: var(--faint);
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 10.5px;
-        white-space: nowrap;
-      }
-
-      .arch-edge-line {
-        width: 28px;
-        height: 1px;
-        background: var(--line-strong);
-        position: relative;
-      }
-
-      .arch-edge-line::after {
-        content: '';
-        position: absolute;
-        right: -1px;
-        top: -2.5px;
-        width: 5px;
-        height: 5px;
-        border-top: 1.5px solid var(--faint);
-        border-right: 1.5px solid var(--faint);
-        transform: rotate(45deg);
-      }
-
-      .arch-caps {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        margin-top: 14px;
-        padding-top: 14px;
-        border-top: 1px solid var(--line);
-      }
-
-      .cap-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 5px;
-        padding: 4px 9px;
-        border-radius: 999px;
-        border: 1px solid var(--line);
-        background: var(--bg);
-        font-size: 12px;
-        color: var(--muted);
-      }
-
-      .cap-chip svg {
-        color: var(--faint);
-        flex-shrink: 0;
-      }
-
       /* Sections */
       section {
         padding: 58px 0 0;
@@ -843,17 +683,6 @@ const faqItems = [
         border: 0;
         padding: 0;
         background: transparent;
-      }
-
-      .demo-output {
-        padding: 10px 18px 12px;
-        border-top: 1px dashed var(--line);
-        background: color-mix(in srgb, var(--bg) 55%, var(--surface));
-        font-family: 'JetBrains Mono', monospace;
-        font-size: 11.5px;
-        line-height: 1.65;
-        color: var(--muted);
-        white-space: pre-wrap;
       }
 
       :root[data-theme='dark'] :global(.astro-code),
@@ -1038,18 +867,6 @@ const faqItems = [
         section {
           padding: 44px 0 0;
         }
-        .arch-flow {
-          grid-template-columns: 1fr;
-          gap: 8px;
-        }
-        .arch-edge {
-          flex-direction: row;
-          justify-content: center;
-          padding: 2px 0;
-        }
-        .arch-edge-line {
-          width: 14px;
-        }
         .grid,
         .faq-grid,
         .prompt-grid {
@@ -1132,60 +949,6 @@ const faqItems = [
           </button>
         </div>
 
-        <div class="arch-card" aria-label="How World connects agents to your computers">
-          <div class="arch-flow">
-            <div class="arch-node">
-              <div class="arch-node-head">
-                <Terminal size={14} stroke-width={2} aria-hidden="true" />
-                <span>Your agents</span>
-              </div>
-              <div class="arch-node-sub">Claude Code, Codex, Pi, Cursor, or any shell script</div>
-            </div>
-
-            <div class="arch-edge" aria-hidden="true">
-              <span>CLI · JSON</span>
-              <div class="arch-edge-line"></div>
-            </div>
-
-            <div class="arch-node is-hub">
-              <div class="arch-node-head">
-                <Network size={14} stroke-width={2} aria-hidden="true" />
-                <span>world</span>
-              </div>
-              <div class="arch-node-sub">Local socket or private Tailscale mesh</div>
-            </div>
-
-            <div class="arch-edge" aria-hidden="true">
-              <span>owner auth</span>
-              <div class="arch-edge-line"></div>
-            </div>
-
-            <div class="arch-machines">
-              <div class="arch-machine">
-                <span class="arch-machine-left">
-                  <Laptop size={14} stroke-width={1.8} aria-hidden="true" />
-                  <span>MacBook</span>
-                </span>
-                <span class="arch-machine-meta">-S mac</span>
-              </div>
-              <div class="arch-machine">
-                <span class="arch-machine-left">
-                  <Server size={14} stroke-width={1.8} aria-hidden="true" />
-                  <span>Linux box</span>
-                </span>
-                <span class="arch-machine-meta">-S linux</span>
-              </div>
-            </div>
-          </div>
-
-          <div class="arch-caps">
-            <span class="cap-chip"><Terminal size={12} stroke-width={1.8} aria-hidden="true" />Streaming shell</span>
-            <span class="cap-chip"><Folder size={12} stroke-width={1.8} aria-hidden="true" />Raw file sync</span>
-            <span class="cap-chip"><MousePointerClick size={12} stroke-width={1.8} aria-hidden="true" />Native UI &amp; AX</span>
-            <span class="cap-chip"><Layers size={12} stroke-width={1.8} aria-hidden="true" />Offscreen displays</span>
-            <span class="cap-chip"><Video size={12} stroke-width={1.8} aria-hidden="true" />MP4 + action traces</span>
-          </div>
-        </div>
       </div>
 
       <section>
@@ -1266,7 +1029,6 @@ const faqItems = [
               <div class="demo-code">
                 <Code code={tab.code} lang="sh" themes={{ light: 'github-light', dark: 'github-dark-default' }} />
               </div>
-              <div class="demo-output">{tab.output}</div>
             </div>
           ))}
         </div>
