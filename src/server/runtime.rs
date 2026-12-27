@@ -3,6 +3,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use hyper::server::conn::http1;
@@ -275,14 +276,24 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
         );
     }
 
+    // Release It! Bulkhead: bound concurrent connections so slowloris or burst storms cannot exhaust FDs/memory.
+    const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+    const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(15);
+    let conn_limit = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+
     let unix_state = state.clone();
+    let unix_limit = conn_limit.clone();
     let unix_task = tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = unix_listener.accept().await else {
                 break;
             };
+            let Ok(permit) = unix_limit.clone().acquire_owned().await else {
+                break;
+            };
             let st = unix_state.clone();
             tokio::spawn(async move {
+                let _permit = permit;
                 let io = TokioIo::new(stream);
                 let svc = service_fn(move |req| {
                     handle_request(
@@ -292,12 +303,17 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                         TransportKind::LocalUnix,
                     )
                 });
-                let _ = http1::Builder::new().serve_connection(io, svc).await;
+                let mut builder = http1::Builder::new();
+                builder
+                    .timer(hyper_util::rt::TokioTimer::new())
+                    .header_read_timeout(HEADER_READ_TIMEOUT);
+                let _ = builder.serve_connection(io, svc).await;
             });
         }
     });
 
     let serve_sock_to_clean = serve_listener.as_ref().map(|(_, p)| p.clone());
+    let serve_limit = conn_limit.clone();
     let serve_task = serve_listener.map(|(listener, _)| {
         let serve_state = state.clone();
         tokio::spawn(async move {
@@ -305,8 +321,12 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                 let Ok((stream, _)) = listener.accept().await else {
                     break;
                 };
+                let Ok(permit) = serve_limit.clone().acquire_owned().await else {
+                    break;
+                };
                 let st = serve_state.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let io = TokioIo::new(stream);
                     let svc = service_fn(move |req| {
                         handle_request(
@@ -316,12 +336,17 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                             TransportKind::TailscaleServeUnix,
                         )
                     });
-                    let _ = http1::Builder::new().serve_connection(io, svc).await;
+                    let mut builder = http1::Builder::new();
+                    builder
+                        .timer(hyper_util::rt::TokioTimer::new())
+                        .header_read_timeout(HEADER_READ_TIMEOUT);
+                    let _ = builder.serve_connection(io, svc).await;
                 });
             }
         })
     });
 
+    let tcp_limit = conn_limit.clone();
     let tcp_task = tcp_listener.map(|listener| {
         let tcp_state = state.clone();
         tokio::spawn(async move {
@@ -329,8 +354,13 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                 let Ok((stream, peer_addr)) = listener.accept().await else {
                     break;
                 };
+                let _ = stream.set_nodelay(true);
+                let Ok(permit) = tcp_limit.clone().acquire_owned().await else {
+                    break;
+                };
                 let st = tcp_state.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let Some(me) = st.ts.read().ok().and_then(|g| g.self_id.clone()) else {
                         return;
                     };
@@ -346,7 +376,11 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
                                     TransportKind::TailscaleTcp,
                                 )
                             });
-                            let _ = http1::Builder::new().serve_connection(io, svc).await;
+                            let mut builder = http1::Builder::new();
+                            builder
+                                .timer(hyper_util::rt::TokioTimer::new())
+                                .header_read_timeout(HEADER_READ_TIMEOUT);
+                            let _ = builder.serve_connection(io, svc).await;
                         }
                         Err(e) => {
                             tracing::warn!("rejected tailnet peer {peer_addr}: {e}");

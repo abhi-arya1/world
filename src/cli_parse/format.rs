@@ -1,9 +1,8 @@
-//! Event --where filters, spec/path helpers, image saving, and run output formatting.
-use std::io::Read;
+//! Path helpers, image saving, and run output formatting.
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 
@@ -12,92 +11,6 @@ use crate::types::{
 };
 use crate::{config, ui};
 use super::args::parse_image_format;
-
-/// Parse `--where key=value` event filter clauses into `(path, expected)` pairs.
-#[allow(dead_code)]
-pub(crate) fn parse_where_filters(filters: &[String]) -> Result<Vec<(String, String)>> {
-    let mut out = Vec::with_capacity(filters.len());
-    for raw in filters {
-        let Some((k, v)) = raw.split_once('=') else {
-            bail!("invalid --where filter {raw:?}; expected key=value (e.g. display_id=disp-1)");
-        };
-        let key = k.trim();
-        ensure!(!key.is_empty(), "invalid --where filter {raw:?}: empty key");
-        out.push((key.to_string(), v.trim().to_string()));
-    }
-    Ok(out)
-}
-
-/// Evaluate structured `--where` filters against an event's JSON `data` payload.
-/// Supports dotted paths like `display_id=disp-1` or `window.app=Chrome`.
-#[allow(dead_code)]
-pub(crate) fn event_matches_where(data: &serde_json::Value, filters: &[(String, String)]) -> bool {
-    for (path, expected) in filters {
-        let mut cur = data;
-        let mut found = true;
-        for seg in path.split('.') {
-            match cur {
-                serde_json::Value::Object(map) => match map.get(seg) {
-                    Some(v) => cur = v,
-                    None => {
-                        found = false;
-                        break;
-                    }
-                },
-                serde_json::Value::Array(arr) => match seg.parse::<usize>().ok().and_then(|i| arr.get(i)) {
-                    Some(v) => cur = v,
-                    None => {
-                        found = false;
-                        break;
-                    }
-                },
-                _ => {
-                    found = false;
-                    break;
-                }
-            }
-        }
-        if !found {
-            return false;
-        }
-        let actual = match cur {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Number(n) => n.to_string(),
-            serde_json::Value::Bool(b) => b.to_string(),
-            serde_json::Value::Null => "null".to_string(),
-            other => other.to_string(),
-        };
-        if actual != *expected {
-            return false;
-        }
-    }
-    true
-}
-
-/// Read a `--spec` argument from inline JSON, `@path/to/file.json`, or `-` (stdin).
-/// Avoids colliding with the global `--json` output flag.
-#[allow(dead_code)]
-pub(crate) fn read_spec_arg(raw: &str) -> Result<String> {
-    let trimmed = raw.trim();
-    ensure!(!trimmed.is_empty(), "empty --spec argument");
-    if trimmed == "-" {
-        let mut buf = String::new();
-        std::io::stdin()
-            .read_to_string(&mut buf)
-            .context("failed to read --spec from stdin")?;
-        ensure!(!buf.trim().is_empty(), "--spec stdin was empty");
-        return Ok(buf);
-    }
-    if let Some(path_str) = trimmed.strip_prefix('@') {
-        ensure!(!path_str.is_empty(), "--spec '@' requires a file path");
-        let path = expand_tilde_local(PathBuf::from(path_str));
-        let contents = std::fs::read_to_string(&path)
-            .with_context(|| format!("failed to read --spec file {}", path.display()))?;
-        ensure!(!contents.trim().is_empty(), "--spec file {} was empty", path.display());
-        return Ok(contents);
-    }
-    Ok(trimmed.to_string())
-}
 
 pub(crate) fn expand_tilde_local(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();

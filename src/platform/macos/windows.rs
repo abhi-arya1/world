@@ -2,7 +2,7 @@
 
 use super::ax::{ax_bounds, ax_copy_attr, ax_string, bounds_dist, live_ax_focus};
 use super::ffi::{
-    AXIsProcessTrusted, AXUIElementCreateApplication, AXUIElementCreateSystemWide,
+    AXIsProcessTrusted, AXUIElementCreateApplication,
     AXUIElementPerformAction, AXUIElementRef, AXUIElementSetAttributeValue, AXValueCreate,
     AutoreleasePool, CFArrayGetCount, CFArrayGetTypeID, CFArrayGetValueAtIndex,
     CFDictionaryGetTypeID, CFDictionaryGetValue, CFGetTypeID, CFNumberGetValue, CFRetain,
@@ -348,22 +348,6 @@ pub(super) fn focus_window(id: Option<u32>, query: Option<&str>) -> Result<Optio
     Ok(active)
 }
 
-/// Move and resize the currently focused macOS window onto the given global rect (e.g. a virtual display).
-#[allow(dead_code)]
-pub(crate) fn move_focused_window_to_rect(x: i32, y: i32, w: u32, h: u32) -> bool {
-    let Some(sys) = CfOwned::new(unsafe { AXUIElementCreateSystemWide() }) else {
-        return false;
-    };
-    let Some(app) = ax_copy_attr(sys.as_ptr(), "AXFocusedApplication") else {
-        return false;
-    };
-    let win = ax_copy_attr(app.as_ptr(), "AXFocusedWindow")
-        .or_else(|| ax_copy_attr(app.as_ptr(), "AXMainWindow"));
-    let Some(win) = win else {
-        return false;
-    };
-    set_ax_window_rect(win.as_ptr(), x, y, w, h)
-}
 
 /// Move and resize a specific process's topmost window onto the given global rect.
 pub(crate) fn move_pid_window_to_rect(pid: u32, x: i32, y: i32, w: u32, h: u32) -> bool {

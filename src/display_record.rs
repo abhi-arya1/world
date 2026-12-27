@@ -256,11 +256,6 @@ impl DisplayRecorder {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn append_trace(&self, display_id: &str, kind: &str, detail: serde_json::Value) {
-        let _ = self.record_action_event(display_id, kind, detail);
-    }
-
     pub fn stop(&self, display_id: &str) -> Result<RecordingInfo> {
         let mut session = {
             let mut guard = self.state.lock().map_err(|_| anyhow!("recorder lock poisoned"))?;
@@ -328,16 +323,6 @@ impl DisplayRecorder {
             .or_else(|| guard.history.get(display_id).cloned())
     }
 
-    #[allow(dead_code)]
-    pub fn list(&self) -> Vec<RecordingInfo> {
-        let Ok(guard) = self.state.lock() else { return Vec::new() };
-        let mut items: Vec<RecordingInfo> = guard.active.values().map(ActiveSession::snapshot).collect();
-        for (disp_id, rec) in &guard.history {
-            if !guard.active.contains_key(disp_id) { items.push(rec.clone()); }
-        }
-        items.sort_by_key(|r| r.started_at_ms);
-        items
-    }
 }
 
 pub fn clamp_fps(fps: Option<u32>) -> u32 { fps.unwrap_or(DEFAULT_FPS).clamp(MIN_FPS, MAX_FPS) }

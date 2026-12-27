@@ -374,6 +374,28 @@ pub struct ExecResponse {
     pub stderr: String,
     pub timed_out: bool,
     pub elapsed_ms: u64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stdout_truncated: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stderr_truncated: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// NDJSON event emitted by `POST /exec/stream`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ExecStreamEvent {
+    Stdout { data: String },
+    Stderr { data: String },
+    Exit {
+        ok: bool,
+        exit_code: i32,
+        timed_out: bool,
+        elapsed_ms: u64,
+    },
 }
 
 /// Remote file push (`POST /fs/write`) and pull (`POST /fs/read`).

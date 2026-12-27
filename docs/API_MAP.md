@@ -21,8 +21,10 @@
 | `POST /open` | Launch app, URL, or file (with optional window wait) |
 | `POST /ax` | Query, hit-test, extract text, or press native AX controls |
 | `POST /run` | Execute batched OS-native GUI steps |
-| `POST /exec` | Run shell command (scoped to display on Linux when `X-World-Display` is set) |
-| `POST /fs/read`, `POST /fs/write` | Base64 file read/write (20 MiB cap) |
+| `POST /exec` | Run shell command with bounded 4 MiB stdout/stderr capture (scoped to display on Linux when `X-World-Display` is set) |
+| `POST /exec/stream` | Stream live shell stdout/stderr/exit events as `application/x-ndjson` |
+| `GET/PUT /fs/raw` | Stream raw binary files directly to/from disk (arbitrary size, atomic write, O(64 KiB) RAM) |
+| `POST /fs/read`, `POST /fs/write` | Legacy JSON/base64 file read/write (20 MiB cap) |
 | `GET/POST /displays` | List or create virtual displays |
 | `GET/DELETE /displays/:id` | Inspect or destroy a virtual display |
 | `GET /displays/:id/frame`, `frame.json` | Capture JPEG frame from a virtual display |

@@ -175,67 +175,6 @@ pub(crate) fn capture_display_image(
     })
 }
 
-/// Fast-path raw RGBA capture for live desktop streaming (skips JPEG encode/decode completely).
-#[allow(dead_code)]
-pub(crate) fn capture_display_rgba(
-    display: CGDirectDisplayID,
-    max_width: u32,
-) -> Result<(u32, u32, Vec<u8>)> {
-    ensure!(
-        unsafe { CGPreflightScreenCaptureAccess() },
-        "Screen Recording permission required on macOS — run 'world setup' to grant it"
-    );
-    let b = unsafe { CGDisplayBounds(display) };
-    ensure!(
-        b.size.width.is_finite()
-            && b.size.height.is_finite()
-            && b.size.width >= 1.0
-            && b.size.height >= 1.0,
-        "invalid display bounds for display {display}"
-    );
-    let (src_w, src_h) = (b.size.width.round() as u32, b.size.height.round() as u32);
-    let (out_w, out_h) = if max_width > 0 && src_w > max_width {
-        let h = ((u64::from(src_h) * u64::from(max_width)) / u64::from(src_w)).max(1) as u32;
-        (max_width, h)
-    } else {
-        (src_w, src_h)
-    };
-    let cg = capture_cgimage(display, None)?;
-    let bytes_per_row = (out_w as usize) * 4;
-    let mut rgba = vec![0u8; bytes_per_row * (out_h as usize)];
-    let space = CgColorSpace(unsafe { CGColorSpaceCreateDeviceRGB() });
-    ensure!(!space.0.is_null(), "CGColorSpaceCreateDeviceRGB returned null");
-    let raw_ctx = unsafe {
-        CGBitmapContextCreate(
-            rgba.as_mut_ptr().cast(),
-            out_w as usize,
-            out_h as usize,
-            8,
-            bytes_per_row,
-            space.0,
-            K_CG_IMAGE_ALPHA_NONE_SKIP_LAST | K_CG_BITMAP_BYTE_ORDER_32_BIG,
-        )
-    };
-    ensure!(!raw_ctx.is_null(), "CGBitmapContextCreate failed");
-    let ctx = CgContext(raw_ctx);
-    unsafe {
-        CGContextSetInterpolationQuality(ctx.0, K_CG_INTERPOLATION_LOW);
-        CGContextDrawImage(
-            ctx.0,
-            CGRect {
-                origin: CGPoint { x: 0.0, y: 0.0 },
-                size: CGSize { width: f64::from(out_w), height: f64::from(out_h) },
-            },
-            cg.0,
-        );
-    }
-    drop(ctx);
-    // Ensure alpha channel is 0xFF (NONE_SKIP_LAST leaves alpha undefined)
-    for px in rgba.as_chunks_mut::<4>().0 {
-        px[3] = 255;
-    }
-    Ok((out_w, out_h, rgba))
-}
 
 pub(super) fn capture_luma() -> Result<Option<LumaSample>> {
     let display = unsafe { CGMainDisplayID() };

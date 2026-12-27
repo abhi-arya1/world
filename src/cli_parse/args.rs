@@ -91,7 +91,6 @@ pub(crate) fn parse_region(raw: &str) -> Result<Rect> {
 /// - `1h` (hours)
 /// - `0` (zero / infinite wait depending on caller)
 /// - plain integer `30` (treated as seconds for backwards compatibility)
-#[allow(dead_code)]
 pub(crate) fn parse_duration(raw: &str) -> Result<Duration> {
     let s = raw.trim().to_ascii_lowercase();
     ensure!(!s.is_empty(), "empty duration");

@@ -246,7 +246,8 @@ func main() {
 	}
 
 	proxy := &httputil.ReverseProxy{
-		Transport: upstreamTransport,
+		Transport:     upstreamTransport,
+		FlushInterval: -1, // flush NDJSON /exec/stream and binary /fs/raw immediately
 		Director: func(req *http.Request) {
 			req.URL.Scheme = "http"
 			req.URL.Host = "world.local"

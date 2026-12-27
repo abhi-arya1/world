@@ -260,6 +260,28 @@ async fn handle_request(
         caller
     };
 
+    // Streaming binary file routes bypass MAX_BODY_BYTES buffering completely (O(64 KiB) RAM for arbitrary file sizes).
+    if path == "/fs/raw" {
+        if !state.exec_enabled {
+            return Ok(err_resp(
+                StatusCode::FORBIDDEN,
+                "file transfer is disabled on this server (--no-exec)",
+            ));
+        }
+        let res = match method {
+            Method::GET => fs_routes::stream_fs_read(&query).await,
+            Method::PUT => fs_routes::stream_fs_write(&query, req.into_body()).await,
+            _ => Ok(err_resp(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "use GET or PUT on /fs/raw",
+            )),
+        };
+        return Ok(match res {
+            Ok(r) => r,
+            Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
+        });
+    }
+
     let body = match Limited::new(req.into_body(), MAX_BODY_BYTES).collect().await {
         Ok(b) => b.to_bytes(),
         Err(e) => {

@@ -144,21 +144,31 @@ pub(crate) async fn handle_desktop(
             let cmd_str = command.join(" ");
             let req_timeout = timeout.max(Duration::from_millis(timeout_ms.clamp(1000, 300_000) + 5000));
             let c = Client::resolve(server_arg, display_arg, req_timeout, autostart).await?;
-            let resp = c
-                .exec(&ExecRequest { command: cmd_str, cwd, timeout_ms, stdin: None })
-                .await?;
+            let req = ExecRequest { command: cmd_str, cwd, timeout_ms, stdin: None };
             if json_mode {
+                let resp = c.exec(&req).await?;
                 println!("{}", serde_json::to_string_pretty(&resp)?);
+                if !resp.ok {
+                    std::process::exit(if resp.exit_code > 0 { resp.exit_code } else { 1 });
+                }
             } else {
-                if !resp.stdout.is_empty() {
-                    print!("{}", resp.stdout);
+                use std::io::Write;
+                let (ok, exit_code, _timed_out, _elapsed) = c
+                    .exec_stream(
+                        &req,
+                        |chunk| {
+                            let _ = std::io::stdout().write_all(chunk.as_bytes());
+                            let _ = std::io::stdout().flush();
+                        },
+                        |chunk| {
+                            let _ = std::io::stderr().write_all(chunk.as_bytes());
+                            let _ = std::io::stderr().flush();
+                        },
+                    )
+                    .await?;
+                if !ok {
+                    std::process::exit(if exit_code > 0 { exit_code } else { 1 });
                 }
-                if !resp.stderr.is_empty() {
-                    eprint!("{}", resp.stderr);
-                }
-            }
-            if !resp.ok {
-                std::process::exit(if resp.exit_code > 0 { resp.exit_code } else { 1 });
             }
             Ok(())
         }

@@ -1,25 +1,25 @@
-//! Unified file transfer and read/write commands (world fs).
+//! Unified streaming file transfer and read/write commands (world fs).
+//! Uses raw binary HTTP streaming (GET/PUT /fs/raw) — zero base64 overhead, arbitrary file sizes, O(64 KiB) RAM.
 
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use base64::{Engine, engine::general_purpose::STANDARD as B64};
+use bytes::Bytes;
 use clap::Subcommand;
 
 use crate::client::Client;
-use crate::types::{FileReadRequest, FileWriteRequest};
 use crate::ui;
 
 #[derive(Subcommand)]
 pub(crate) enum FsCmd {
-    /// Read a UTF-8 text file directly from the target machine to stdout
+    /// Read a file directly from the target machine to stdout
     Read {
         /// Source path on the target machine (supports ~/...)
         remote: String,
     },
-    /// Write UTF-8 text (from --content or stdin) directly to a file on the target machine
+    /// Write text (from --content or stdin) directly to a file on the target machine
     Write {
         /// Destination path on the target machine (supports ~/...)
         remote: String,
@@ -30,14 +30,14 @@ pub(crate) enum FsCmd {
         #[arg(long)]
         mode: Option<String>,
     },
-    /// Copy a local file to the target machine
+    /// Copy a local file to the target machine (streaming binary transfer, any size)
     Push {
         /// Local source file path
         local: PathBuf,
         /// Destination path on the target machine (supports ~/...)
         remote: String,
     },
-    /// Copy a file from the target machine to this machine
+    /// Copy a file from the target machine to this machine (streaming binary transfer, any size)
     Pull {
         /// Source path on the target machine (supports ~/...)
         remote: String,
@@ -57,32 +57,32 @@ pub(crate) async fn handle_fs(
     let c = Client::resolve(server_arg, display_arg, timeout, autostart).await?;
     match cmd {
         FsCmd::Read { remote } => {
-            let resp = c.fs_read(&FileReadRequest { path: remote }).await?;
-            let bytes = B64.decode(&resp.data_b64).context("invalid base64 from server")?;
             if json_mode {
-                let text = String::from_utf8_lossy(&bytes).into_owned();
+                let mut buf = Vec::new();
+                let (path, size) = c.fs_pull_stream(&remote, &mut buf).await?;
+                let text = String::from_utf8_lossy(&buf).into_owned();
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "ok": true,
-                        "path": resp.path,
-                        "bytes": resp.size,
+                        "path": path,
+                        "bytes": size,
                         "content": text,
                     }))?
                 );
             } else {
-                use std::io::Write;
-                std::io::stdout().write_all(&bytes)?;
+                let mut stdout = tokio::io::stdout();
+                let _ = c.fs_pull_stream(&remote, &mut stdout).await?;
             }
             Ok(())
         }
         FsCmd::Write { remote, content, mode } => {
-            let text = match content {
-                Some(s) => s,
+            let bytes = match content {
+                Some(s) => Bytes::from(s.into_bytes()),
                 None => {
-                    let mut buf = String::new();
-                    std::io::stdin().read_to_string(&mut buf)?;
-                    buf
+                    let mut buf = Vec::new();
+                    std::io::stdin().read_to_end(&mut buf)?;
+                    Bytes::from(buf)
                 }
             };
             let mode_u32 = mode
@@ -90,14 +90,7 @@ pub(crate) async fn handle_fs(
                 .map(|m| u32::from_str_radix(m.trim_start_matches("0o"), 8))
                 .transpose()
                 .context("invalid octal --mode")?;
-            let resp = c
-                .fs_write(&FileWriteRequest {
-                    path: remote,
-                    data_b64: B64.encode(text.as_bytes()),
-                    mkdirs: true,
-                    mode: mode_u32,
-                })
-                .await?;
+            let resp = c.fs_put_bytes(&remote, bytes, mode_u32).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
@@ -106,26 +99,20 @@ pub(crate) async fn handle_fs(
             Ok(())
         }
         FsCmd::Push { local, remote } => {
-            let bytes = std::fs::read(&local)
-                .with_context(|| format!("failed to read {}", local.display()))?;
-            let resp = c
-                .fs_write(&FileWriteRequest {
-                    path: remote,
-                    data_b64: B64.encode(&bytes),
-                    mkdirs: true,
-                    mode: None,
-                })
-                .await?;
+            let resp = c.fs_push_file(&local, &remote, None).await?;
             if json_mode {
                 println!("{}", serde_json::to_string_pretty(&resp)?);
             } else {
-                ui::ok_line(&format!("pushed {} ({} bytes) -> {}", local.display(), resp.size, resp.path));
+                ui::ok_line(&format!(
+                    "pushed {} ({} bytes) -> {}",
+                    local.display(),
+                    resp.size,
+                    resp.path
+                ));
             }
             Ok(())
         }
         FsCmd::Pull { remote, local } => {
-            let resp = c.fs_read(&FileReadRequest { path: remote.clone() }).await?;
-            let bytes = B64.decode(&resp.data_b64).context("invalid base64 from server")?;
             let dest = local.unwrap_or_else(|| {
                 PathBuf::from(
                     std::path::Path::new(&remote)
@@ -134,20 +121,34 @@ pub(crate) async fn handle_fs(
                         .unwrap_or("pulled-file"),
                 )
             });
-            std::fs::write(&dest, &bytes)
-                .with_context(|| format!("failed to write {}", dest.display()))?;
+            let mut file = tokio::fs::File::create(&dest)
+                .await
+                .with_context(|| format!("failed to create {}", dest.display()))?;
+            let (resolved, bytes) = match c.fs_pull_stream(&remote, &mut file).await {
+                Ok(r) => r,
+                Err(e) => {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&dest).await;
+                    return Err(e);
+                }
+            };
             if json_mode {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "ok": true,
-                        "remote": resp.path,
+                        "remote": resolved,
                         "local": dest.display().to_string(),
-                        "bytes": resp.size,
+                        "bytes": bytes,
                     }))?
                 );
             } else {
-                ui::ok_line(&format!("pulled {} ({} bytes) -> {}", resp.path, resp.size, dest.display()));
+                ui::ok_line(&format!(
+                    "pulled {} ({} bytes) -> {}",
+                    resolved,
+                    bytes,
+                    dest.display()
+                ));
             }
             Ok(())
         }

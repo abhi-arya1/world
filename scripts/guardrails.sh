@@ -17,6 +17,12 @@ if rg -n "env::(set_var|remove_var)" src/; then
   exit 1
 fi
 
+echo "Checking tokio stays feature-minimal (no features = [\"full\"])..."
+if rg -n 'tokio\s*=.*features\s*=.*"full"' Cargo.toml; then
+  echo "ERROR: Do not enable tokio features = [\"full\"] in Cargo.toml; list only required features."
+  exit 1
+fi
+
 echo "Checking install.sh syntax and site mirror..."
 sh -n install.sh
 if [[ -f site/public/install.sh ]]; then
