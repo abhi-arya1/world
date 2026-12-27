@@ -439,7 +439,7 @@ pub(crate) enum Command {
     /// Run fast local diagnostics (binary, daemon, world-tsnet, permissions, agent skills)
     Doctor,
 
-    /// Bootstrap local binary symlink, agent skills, and run doctor
+    /// Bootstrap local binary, daemon, macOS permissions, agent skills, and run doctor
     Setup {
         /// Install World's skill for all detected agents without prompting
         #[arg(long)]
@@ -447,6 +447,15 @@ pub(crate) enum Command {
         /// Accept defaults without prompting
         #[arg(short = 'y', long)]
         yes: bool,
+        /// Skip macOS permission prompts & System Settings check
+        #[arg(long)]
+        skip_permissions: bool,
+        /// Only check/request macOS Screen Recording & Accessibility permissions
+        #[arg(long)]
+        permissions: bool,
+        /// Also install the login daemon service (macOS LaunchAgent / Linux systemd --user)
+        #[arg(long)]
+        service: bool,
     },
 
     /// Manage World's built-in agent SKILL.md

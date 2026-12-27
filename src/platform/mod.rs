@@ -68,7 +68,7 @@ pub struct PermissionPromptReport {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{Platform, prompt_missing_permissions};
+pub use macos::{Platform, check_permissions, open_permission_settings, prompt_missing_permissions};
 
 #[cfg(target_os = "linux")]
 pub use linux::Platform;

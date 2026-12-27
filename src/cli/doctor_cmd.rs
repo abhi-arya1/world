@@ -62,7 +62,7 @@ pub async fn handle_doctor(server_arg: Option<&str>, json_mode: bool) -> Result<
     Ok(())
 }
 
-pub use super::setup_cmd::handle_setup;
+pub use super::setup_cmd::{SetupOptions, handle_setup};
 
 pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
     let home = home_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -219,38 +219,42 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
 
     #[cfg(target_os = "macos")]
     {
-        if let Some(ref st) = status_resp {
-            checks.push(CheckItem {
-                id: "macos_accessibility",
-                label: "Accessibility",
-                status: if st.accessibility { CheckStatus::Ok } else { CheckStatus::Fail },
-                detail: if st.accessibility { "granted".into() } else { "not granted".into() },
-                hint: if st.accessibility {
-                    None
-                } else {
-                    Some("System Settings -> Privacy & Security -> Accessibility -> enable world".into())
-                },
-            });
-            checks.push(CheckItem {
-                id: "macos_screen_recording",
-                label: "Screen Recording",
-                status: if st.screen_recording { CheckStatus::Ok } else { CheckStatus::Fail },
-                detail: if st.screen_recording { "granted".into() } else { "not granted".into() },
-                hint: if st.screen_recording {
-                    None
-                } else {
-                    Some("System Settings -> Privacy & Security -> Screen & System Audio Recording -> enable world".into())
-                },
-            });
+        let (sr, ax, source) = if let Some(ref st) = status_resp {
+            (st.screen_recording, st.accessibility, "daemon")
         } else {
-            checks.push(CheckItem {
-                id: "macos_permissions",
-                label: "macOS Permissions",
-                status: CheckStatus::Warn,
-                detail: "start daemon to inspect Accessibility & Screen Recording".into(),
-                hint: Some("Run 'world server start' then re-run 'world doctor'".into()),
-            });
-        }
+            let (sr, ax) = crate::platform::check_permissions();
+            (sr, ax, "cli")
+        };
+        checks.push(CheckItem {
+            id: "macos_accessibility",
+            label: "Accessibility",
+            status: if ax { CheckStatus::Ok } else { CheckStatus::Fail },
+            detail: if ax {
+                format!("granted ({source})")
+            } else {
+                format!("not granted ({source})")
+            },
+            hint: if ax {
+                None
+            } else {
+                Some("Run 'world setup' (opens System Settings -> Privacy & Security -> Accessibility)".into())
+            },
+        });
+        checks.push(CheckItem {
+            id: "macos_screen_recording",
+            label: "Screen Recording",
+            status: if sr { CheckStatus::Ok } else { CheckStatus::Fail },
+            detail: if sr {
+                format!("granted ({source})")
+            } else {
+                format!("not granted ({source})")
+            },
+            hint: if sr {
+                None
+            } else {
+                Some("Run 'world setup' (opens System Settings -> Privacy & Security -> Screen & System Audio Recording)".into())
+            },
+        });
     }
 
     #[cfg(not(target_os = "macos"))]

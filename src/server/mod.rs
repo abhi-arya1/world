@@ -278,6 +278,7 @@ async fn handle_request(
         body,
         effective_caller,
         target_display,
+        transport == TransportKind::LocalUnix,
     )
     .await;
     Ok(match res {
@@ -286,6 +287,7 @@ async fn handle_request(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn dispatch(
     state: Arc<ServerState>,
     method: Method,
@@ -294,6 +296,7 @@ async fn dispatch(
     body: Bytes,
     caller: String,
     target_display: Option<String>,
+    is_local_unix: bool,
 ) -> Result<Response<RespBody>> {
     // 1. Virtual display management & recording routes
     if let Some(resp) = displays_routes::dispatch_displays(&state, method.clone(), path, query, body.clone()).await? {
@@ -340,6 +343,7 @@ async fn dispatch(
         body,
         caller,
         target_display,
+        is_local_unix,
     )
     .await?
     {

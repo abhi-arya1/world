@@ -135,11 +135,18 @@ pub(crate) async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, time
                 #[cfg(target_os = "macos")]
                 if !no_prompt {
                     let cli = Client::local();
-                    for _ in 0..20 {
+                    for _ in 0..30 {
                         if let Ok(st) = cli.status().await {
                             if !st.screen_recording || !st.accessibility {
-                                println!("permissions: screen_recording={} accessibility={}", st.screen_recording, st.accessibility);
-                                println!("hint:        macOS permission prompts triggered for the LaunchAgent — approve in System Settings -> Privacy & Security.");
+                                let _ = cli.prompt_permissions().await;
+                                println!();
+                                ui::hint_line(&format!(
+                                    "macOS permissions needed (screen_recording={} accessibility={}).",
+                                    st.screen_recording, st.accessibility
+                                ));
+                                ui::hint_line(
+                                    "Run 'world setup' for guided permission approval (opens System Settings & verifies automatically).",
+                                );
                             }
                             break;
                         }

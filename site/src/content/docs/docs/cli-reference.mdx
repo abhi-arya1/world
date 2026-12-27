@@ -58,7 +58,7 @@ Every command supports `--json` for structured output, `-S <host>` to target a r
 | `world server start \| stop \| status \| run` | Manage the background daemon |
 | `world server tailscale on \| off \| status` | Toggle owner-only Tailscale remote access |
 | `world hosts ls \| add \| rm \| discover \| check` | Manage remote Tailscale hosts |
-| `world setup` | Install agent skills and configure local PATH symlink |
+| `world setup [--service] [--permissions]` | Start daemon, guide macOS permissions, install agent skills, run doctor |
 | `world doctor` | Check daemon, permissions, Xvfb/WM, and Tailscale health |
 | `world skill` | Print the embedded agent skill Markdown |
 | `world update` | Self-update `world` and `world-tsnet` with SHA-256 verification |

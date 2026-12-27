@@ -19,6 +19,7 @@ use crate::types::{
     WindowsResponse,
 };
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn dispatch_desktop(
     state: Arc<ServerState>,
     driver: Arc<dyn DesktopDriver>,
@@ -27,6 +28,7 @@ pub(super) async fn dispatch_desktop(
     body: Bytes,
     caller: String,
     target_display: Option<String>,
+    is_local_unix: bool,
 ) -> Result<Option<Response<RespBody>>> {
     let needs_lock = matches!(
         (method.clone(), path),
@@ -99,6 +101,37 @@ pub(super) async fn dispatch_desktop(
                     caller: Some(caller),
                 },
             )))
+        }
+        (Method::POST, "/permissions/prompt") => {
+            if !is_local_unix {
+                return Ok(Some(super::err_resp(
+                    StatusCode::FORBIDDEN,
+                    "permission prompts can only be triggered from the local machine",
+                )));
+            }
+            #[cfg(target_os = "macos")]
+            let resp = tokio::task::spawn_blocking(move || {
+                let r = crate::platform::prompt_missing_permissions();
+                serde_json::json!({
+                    "ok": true,
+                    "platform": "macos",
+                    "screen_recording": r.screen_recording_granted,
+                    "accessibility": r.accessibility_granted,
+                    "prompted_screen_recording": r.prompted_screen_recording,
+                    "prompted_accessibility": r.prompted_accessibility,
+                })
+            })
+            .await?;
+            #[cfg(not(target_os = "macos"))]
+            let resp = serde_json::json!({
+                "ok": true,
+                "platform": std::env::consts::OS,
+                "screen_recording": true,
+                "accessibility": true,
+                "prompted_screen_recording": false,
+                "prompted_accessibility": false,
+            });
+            Ok(Some(json_resp(StatusCode::OK, &resp)))
         }
         (Method::GET, "/windows") => {
             let hostname = state.hostname.clone();

@@ -179,6 +179,13 @@ impl DesktopDriver for Platform {
     }
 }
 
+/// Read current macOS TCC permission state without triggering any system prompts.
+pub fn check_permissions() -> (bool, bool) {
+    let sr = unsafe { CGPreflightScreenCaptureAccess() };
+    let ax = unsafe { AXIsProcessTrusted() != 0 };
+    (sr, ax)
+}
+
 /// Trigger native macOS TCC permission dialogs for whichever permissions are still missing.
 pub fn prompt_missing_permissions() -> PermissionPromptReport {
     let mut sr = unsafe { CGPreflightScreenCaptureAccess() };
@@ -218,5 +225,25 @@ pub fn prompt_missing_permissions() -> PermissionPromptReport {
         accessibility_granted: ax,
         prompted_screen_recording: prompted_sr,
         prompted_accessibility: prompted_ax,
+    }
+}
+
+/// Open the exact macOS System Settings -> Privacy & Security pane for missing permissions.
+pub fn open_permission_settings(screen_recording_missing: bool, accessibility_missing: bool) {
+    if accessibility_missing {
+        let _ = Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+    if screen_recording_missing {
+        let _ = Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
     }
 }

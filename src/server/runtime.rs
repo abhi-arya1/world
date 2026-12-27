@@ -31,39 +31,37 @@ fn maybe_prompt_permissions_on_startup(no_prompt: bool) {
     if no_prompt || env_truthy("WORLD_NO_PROMPT") || !env_truthy("WORLD_PROMPT_PERMISSIONS") {
         return;
     }
-    {
-        let stamp = config::default_tcc_prompt_stamp_path();
-        if stamp.is_file() {
-            return;
+    let stamp = config::default_tcc_prompt_stamp_path();
+    if stamp.is_file() {
+        return;
+    }
+    let report = crate::platform::prompt_missing_permissions();
+    if report.prompted_screen_recording || report.prompted_accessibility {
+        if let Some(p) = stamp.parent() {
+            let _ = config::ensure_private_dir(p);
         }
-        let report = crate::platform::prompt_missing_permissions();
-        if report.prompted_screen_recording || report.prompted_accessibility {
-            if let Some(p) = stamp.parent() {
-                let _ = config::ensure_private_dir(p);
-            }
-            let _ = std::fs::write(
-                &stamp,
-                format!(
-                    "screen_recording={} accessibility={}\n",
-                    report.screen_recording_granted, report.accessibility_granted
-                ),
+        let _ = std::fs::write(
+            &stamp,
+            format!(
+                "screen_recording={} accessibility={}\n",
+                report.screen_recording_granted, report.accessibility_granted
+            ),
+        );
+        let mut missing = Vec::new();
+        if !report.screen_recording_granted {
+            missing.push("Screen Recording");
+        }
+        if !report.accessibility_granted {
+            missing.push("Accessibility");
+        }
+        if !missing.is_empty() {
+            eprintln!(
+                "  permissions: requested macOS {} access (enable world in System Settings -> Privacy & Security, or run 'world setup')",
+                missing.join(" & ")
             );
-            let mut missing = Vec::new();
-            if !report.screen_recording_granted {
-                missing.push("Screen Recording");
-            }
-            if !report.accessibility_granted {
-                missing.push("Accessibility");
-            }
-            if !missing.is_empty() {
-                eprintln!(
-                    "  permissions: requested macOS {} access (enable world in System Settings -> Privacy & Security)",
-                    missing.join(" & ")
-                );
-            }
-        } else {
-            let _ = std::fs::remove_file(&stamp);
         }
+    } else {
+        let _ = std::fs::remove_file(&stamp);
     }
 }
 

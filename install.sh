@@ -225,6 +225,5 @@ if ! in_path "$BIN_DIR"; then
 else
   echo "Next steps:"
 fi
-echo "  world setup"
-echo "  world server start"
-echo "  world doctor"
+echo "  world setup          # start daemon, grant macOS permissions, install agent skills"
+echo "  world doctor         # verify health"

@@ -247,6 +247,11 @@ impl Client {
         self.request::<(), _>(Method::GET, "/status", None).await
     }
 
+    #[cfg(target_os = "macos")]
+    pub async fn prompt_permissions(&self) -> Result<serde_json::Value> {
+        self.request::<(), _>(Method::POST, "/permissions/prompt", None).await
+    }
+
     pub async fn windows(&self) -> Result<WindowsResponse> {
         self.request::<(), _>(Method::GET, "/windows", None).await
     }

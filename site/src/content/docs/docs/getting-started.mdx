@@ -14,14 +14,14 @@ description: Install World on macOS or Linux, start the daemon, and run your fir
     This installs `world` and `world-tsnet` into `~/.world/bin`. ([View `install.sh` on GitHub](https://github.com/abhi-arya1/world/blob/main/install.sh))
   </Step>
 
-  <Step title="Run setup and start the daemon">
+  <Step title="Run setup">
     ```bash
     world setup
-    world server start
-    world doctor
     ```
 
-    On macOS, grant **Accessibility** and **Screen Recording** permissions to your terminal (or `world`) so agents can read native UI controls and capture screens.
+    `world setup` starts the local daemon, guides you through **Accessibility** and **Screen Recording** permissions on macOS (opening the exact System Settings panes and verifying automatically as you toggle them on), installs World's agent skill, and runs `world doctor`.
+
+    To also install the login daemon (macOS LaunchAgent / Linux `systemd --user`), run `world setup --service`. To re-run only macOS permission onboarding, run `world setup --permissions`.
   </Step>
 
   <Step title="Create an isolated virtual display">

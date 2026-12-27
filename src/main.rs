@@ -77,8 +77,19 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         }
         Command::Skill { cmd } => skill::handle_skill(cmd, cli.json),
         Command::Doctor => cli::doctor_cmd::handle_doctor(server_arg, cli.json).await,
-        Command::Setup { connect_all, yes } => {
-            cli::doctor_cmd::handle_setup(connect_all, yes, server_arg, cli.json).await
+        Command::Setup { connect_all, yes, skip_permissions, permissions, service } => {
+            cli::doctor_cmd::handle_setup(
+                cli::doctor_cmd::SetupOptions {
+                    connect_all,
+                    yes,
+                    skip_permissions,
+                    permissions_only: permissions,
+                    install_service: service,
+                },
+                server_arg,
+                cli.json,
+            )
+            .await
         }
         Command::Server { cmd } => handle_server(cmd, server_arg, timeout, cli.json).await,
         Command::Hosts { cmd } => handle_hosts(cmd.unwrap_or(HostsCmd::List), cli.json).await,

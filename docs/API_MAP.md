@@ -13,6 +13,7 @@
 | Route | Purpose |
 | --- | --- |
 | `GET /status` | Hostname, version, platform, screen size, permissions, Tailscale state |
+| `POST /permissions/prompt` | Local-Unix-only macOS TCC permission prompt trigger (used by `world setup`) |
 | `GET /windows` | Window list, active window, pointer |
 | `POST /see` | Screenshot (JPEG/PNG) + optional inline native AX controls |
 | `GET/POST /clipboard` | Read or write clipboard |

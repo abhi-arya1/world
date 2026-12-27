@@ -80,7 +80,7 @@ impl Drop for ModGuard<'_> {
 pub(super) fn ensure_ax() -> Result<()> {
     ensure!(
         unsafe { AXIsProcessTrusted() } != 0,
-        "macOS Accessibility permission required (System Settings -> Privacy & Security -> Accessibility)"
+        "macOS Accessibility permission required — run 'world setup' to grant it"
     );
     Ok(())
 }

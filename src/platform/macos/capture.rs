@@ -41,7 +41,7 @@ fn capture_cgimage(display: CGDirectDisplayID, crop: Option<Rect>) -> Result<CgI
     };
     ensure!(
         !raw.is_null(),
-        "CoreGraphics screen capture failed (check Screen Recording permission)"
+        "CoreGraphics screen capture failed (check Screen Recording permission — run 'world setup')"
     );
     let img = CgImage(raw);
     let (pw, ph) = unsafe { (CGImageGetWidth(img.0), CGImageGetHeight(img.0)) };
@@ -70,7 +70,7 @@ pub(crate) fn capture_display_image(
 ) -> Result<CapturedImage> {
     ensure!(
         unsafe { CGPreflightScreenCaptureAccess() },
-        "Screen Recording permission required on macOS"
+        "Screen Recording permission required on macOS — run 'world setup' to grant it"
     );
     let b = unsafe { CGDisplayBounds(display) };
     ensure!(
@@ -183,7 +183,7 @@ pub(crate) fn capture_display_rgba(
 ) -> Result<(u32, u32, Vec<u8>)> {
     ensure!(
         unsafe { CGPreflightScreenCaptureAccess() },
-        "Screen Recording permission required on macOS"
+        "Screen Recording permission required on macOS — run 'world setup' to grant it"
     );
     let b = unsafe { CGDisplayBounds(display) };
     ensure!(
