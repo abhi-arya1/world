@@ -139,7 +139,11 @@ jobs:
   build-cli-macos:
     name: Build CLI darwin (arm64 + x86_64)
     needs: preflight
-    runs-on: macos-15
+    # Use macos-15-intel (x64) to cross-build both aarch64-apple-darwin and x86_64-apple-darwin.
+    # GitHub's hosted macOS arm64 pools (macos-15, macos-26) suffer severe queue starvation
+    # (actions/runner-images#15291), while macos-15-intel has full Xcode/Apple SDK + codesign/notarytool
+    # and acquires immediately.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
