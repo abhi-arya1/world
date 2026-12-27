@@ -73,11 +73,10 @@ pub(crate) fn split_step_tokens(s: &str) -> Vec<String> {
 ///
 /// Treats `@e12`, `@ax-123`, `@cdp:5`, `ax-123`, and `cdp:5` as element IDs (stripping a leading `@`).
 fn parse_semantic_target(raw: &str) -> std::result::Result<String, String> {
-    if let Some(stripped) = raw.strip_prefix('@') {
-        if !stripped.is_empty() {
+    if let Some(stripped) = raw.strip_prefix('@')
+        && !stripped.is_empty() {
             return Ok(stripped.to_string());
         }
-    }
     if raw.starts_with("ax-") || raw.starts_with("cdp:") {
         Ok(raw.to_string())
     } else {
@@ -346,11 +345,10 @@ pub(crate) fn parse_step_dsl(raw: &str) -> Result<Step> {
         }
         "wait" => {
             ensure!(!toks.is_empty(), "wait expects: wait TARGET [TIMEOUT]");
-            if toks.len() == 1 {
-                if let Ok(ms) = parse_step_ms(&toks[0]) {
+            if toks.len() == 1
+                && let Ok(ms) = parse_step_ms(&toks[0]) {
                     return Ok(Step::Sleep { ms });
                 }
-            }
             if toks[0].eq_ignore_ascii_case("settle") {
                 let max_ms = toks
                     .get(1)
@@ -419,13 +417,11 @@ pub(crate) fn parse_step_dsl(raw: &str) -> Result<Step> {
 
 pub(crate) fn split_trailing_timeout(rest: &str, default_ms: u64) -> (String, u64) {
     let trimmed = rest.trim();
-    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace) {
-        if let Ok(ms) = parse_step_ms(tail) {
-            if !head.trim().is_empty() {
+    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace)
+        && let Ok(ms) = parse_step_ms(tail)
+            && !head.trim().is_empty() {
                 return (head.trim().to_string(), ms.clamp(100, 60_000));
             }
-        }
-    }
     (trimmed.to_string(), default_ms)
 }
 

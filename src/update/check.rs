@@ -24,26 +24,22 @@ pub fn repo() -> String {
 /// - `AUTO_UPDATE=0|false|off|no`
 /// - `CI=1|true`
 pub fn auto_update_disabled() -> bool {
-    if let Ok(v) = std::env::var("WORLD_NO_AUTO_UPDATE") {
-        if is_truthy(&v) {
+    if let Ok(v) = std::env::var("WORLD_NO_AUTO_UPDATE")
+        && is_truthy(&v) {
             return true;
         }
-    }
-    if let Ok(v) = std::env::var("WORLD_AUTO_UPDATE") {
-        if is_falsy(&v) {
+    if let Ok(v) = std::env::var("WORLD_AUTO_UPDATE")
+        && is_falsy(&v) {
             return true;
         }
-    }
-    if let Ok(v) = std::env::var("AUTO_UPDATE") {
-        if is_falsy(&v) {
+    if let Ok(v) = std::env::var("AUTO_UPDATE")
+        && is_falsy(&v) {
             return true;
         }
-    }
-    if let Ok(v) = std::env::var("CI") {
-        if is_truthy(&v) {
+    if let Ok(v) = std::env::var("CI")
+        && is_truthy(&v) {
             return true;
         }
-    }
     false
 }
 

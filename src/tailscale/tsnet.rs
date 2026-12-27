@@ -15,14 +15,13 @@ use super::state::{SelfIdentity, TailscaleMode, TailscaleState};
 
 /// Locate the bundled `world-tsnet` helper binary (sibling of `world`, ~/.world/bin, or on PATH / Homebrew / ~/.local/bin).
 pub fn find_tsnet_helper_bin() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent() {
             let sibling = dir.join("world-tsnet");
             if sibling.is_file() {
                 return Some(sibling);
             }
         }
-    }
     if let Ok(home) = std::env::var("HOME") {
         for rel in [".world/bin/world-tsnet", ".local/bin/world-tsnet"] {
             let p = PathBuf::from(&home).join(rel);

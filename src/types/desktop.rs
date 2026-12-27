@@ -65,7 +65,6 @@ pub struct ControlInfo {
     pub focused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bounds: Option<Rect>,
-    /// Unique CSS selector when available (e.g. Chromium CDP controls) — directly usable in web_fill/web_click/web_wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selector: Option<String>,
 }
@@ -152,21 +151,18 @@ pub enum CoordSpace {
     /// Logical desktop coordinates `0..screen_w x 0..screen_h` (default for backward compatibility).
     #[default]
     Screen,
-    /// Pixel coordinates directly matching the last `see` screenshot (or explicit `coord_width`/`coord_height`),
-    /// automatically mapped back to logical desktop coordinates (including cropped `region` offsets).
+    /// Pixel coordinates mapped via explicit `coord_width`/`coord_height` to logical desktop coordinates.
     Image,
 }
 
 /// Controls optional inline accessibility-control return on `see` and `run`:
 /// - `false` / `"none"` (default): do not query AX controls
-/// - `true` / `"full"`: include interactive controls (+ unique CSS selectors on Chromium)
-/// - `"diff"`: include controls only if changed since the previous inline AX snapshot, else set `ax_unchanged: true`
+/// - `true` / `"full"`: include interactive native AX controls
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AxMode {
     #[default]
     None,
     Full,
-    Diff,
 }
 
 impl AxMode {
@@ -180,7 +176,6 @@ impl Serialize for AxMode {
         match self {
             AxMode::None => serializer.serialize_bool(false),
             AxMode::Full => serializer.serialize_bool(true),
-            AxMode::Diff => serializer.serialize_str("diff"),
         }
     }
 }
@@ -191,7 +186,7 @@ impl<'de> Deserialize<'de> for AxMode {
         impl<'de> serde::de::Visitor<'de> for AxModeVisitor {
             type Value = AxMode;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                write!(f, r#"boolean or "none" | "full" | "diff""#)
+                write!(f, r#"boolean or "none" | "full""#)
             }
             fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<AxMode, E> {
                 Ok(if v { AxMode::Full } else { AxMode::None })
@@ -200,8 +195,7 @@ impl<'de> Deserialize<'de> for AxMode {
                 match s.trim().to_ascii_lowercase().as_str() {
                     "" | "false" | "none" | "off" | "0" => Ok(AxMode::None),
                     "true" | "full" | "on" | "1" => Ok(AxMode::Full),
-                    "diff" | "delta" | "changes" => Ok(AxMode::Diff),
-                    other => Err(E::custom(format!(r#"invalid ax mode "{other}"; expected true, false, or "diff""#))),
+                    other => Err(E::custom(format!(r#"invalid ax mode "{other}"; expected true or false"#))),
                 }
             }
             fn visit_none<E: serde::de::Error>(self) -> Result<AxMode, E> {
@@ -265,8 +259,6 @@ pub struct SeeResponse {
     pub windows: Vec<WindowInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ax: Option<Vec<ControlInfo>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ax_unchanged: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ax_note: Option<String>,
     pub jpeg_b64: String,
@@ -337,7 +329,6 @@ pub struct AxRequest {
     /// Optional maximum number of controls to return (agents frequently pass limit).
     #[serde(default)]
     pub limit: Option<usize>,
-    /// When true on a CDP-enabled Chromium window, also return visible page text (url, title, innerText).
     #[serde(default)]
     pub text: bool,
 }

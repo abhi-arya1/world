@@ -42,18 +42,6 @@ pub fn runtime_dir() -> PathBuf {
     world_dir().join("run")
 }
 
-pub fn user_config_path() -> PathBuf {
-    world_dir().join("config.js")
-}
-
-pub fn settings_path() -> PathBuf {
-    world_dir().join("settings.json")
-}
-
-pub fn browser_extension_dir() -> PathBuf {
-    world_dir().join("browser-extension")
-}
-
 pub fn default_socket_path() -> PathBuf {
     runtime_dir().join("server.sock")
 }
@@ -68,52 +56,6 @@ pub fn default_log_path() -> PathBuf {
 
 pub fn default_tcc_prompt_stamp_path() -> PathBuf {
     state_dir().join("tcc_prompted")
-}
-
-pub fn bridge_token_path() -> PathBuf {
-    state_dir().join("bridge.token")
-}
-
-/// Local Unix domain socket for World.app <-> world server bridge IPC (~/.world/bridge.sock).
-/// Immune to TCP port-forwarding collisions on 127.0.0.1:47832 (e.g. Rex / SSH / VS Code).
-pub fn bridge_socket_path() -> PathBuf {
-    state_dir().join("bridge.sock")
-}
-
-/// Load or create a random 0600 loopback bridge token for the local Chrome extension + HUD.
-pub fn load_or_create_bridge_token() -> Result<String> {
-    let path = bridge_token_path();
-    if path.is_file() {
-        let raw = std::fs::read_to_string(&path)?;
-        let tok = raw.trim();
-        if tok.len() >= 16 {
-            return Ok(tok.to_string());
-        }
-    }
-    if let Some(p) = path.parent() {
-        ensure_private_dir(p)?;
-    }
-    let mut raw = [0u8; 24];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read;
-        let _ = f.read_exact(&mut raw);
-    } else {
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        for (i, b) in raw.iter_mut().enumerate() {
-            *b = ((t >> ((i % 16) * 4)) as u8) ^ (i as u8).wrapping_mul(37);
-        }
-    }
-    let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(&path, format!("{token}\n"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(token)
 }
 
 pub fn default_screenshots_dir() -> PathBuf {
@@ -148,8 +90,8 @@ pub fn load_hosts() -> Result<HostsFile> {
 
     // Seamless migration: pick up any legacy ~/.config/world/targets/<name> pins if not already in hosts.json
     let legacy_dir = config_dir().join("targets");
-    if legacy_dir.is_dir() {
-        if let Ok(rd) = std::fs::read_dir(&legacy_dir) {
+    if legacy_dir.is_dir()
+        && let Ok(rd) = std::fs::read_dir(&legacy_dir) {
             for entry in rd.flatten() {
                 let p = entry.path();
                 if !p.is_file() {
@@ -177,7 +119,6 @@ pub fn load_hosts() -> Result<HostsFile> {
                 }
             }
         }
-    }
     Ok(cfg)
 }
 
@@ -231,9 +172,6 @@ pub fn normalize_endpoint(raw: &str) -> Result<String> {
     // Bare hostname, MagicDNS name, or Tailscale IP -> tailnet://
     Ok(format!("tailnet://{s}"))
 }
-
-#[cfg(test)]
-pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {

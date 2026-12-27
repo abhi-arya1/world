@@ -35,15 +35,6 @@ impl Client {
         }
     }
 
-    /// Scope all CUA / shell requests made by this client to a virtual display ID.
-    pub fn with_display(mut self, display: Option<String>) -> Self {
-        self.display = display.and_then(|s| {
-            let t = s.trim().to_string();
-            if t.is_empty() { None } else { Some(t) }
-        });
-        self
-    }
-
     pub fn display_endpoint(&self) -> String {
         match &self.endpoint {
             Endpoint::Unix(p) => format!("unix://{}", p.display()),
@@ -51,8 +42,14 @@ impl Client {
         }
     }
 
-    /// Resolve -S/--server (or WORLD_SERVER, or default host in hosts.json, else local Unix socket).
-    pub async fn resolve(server_arg: Option<&str>, timeout: Duration, autostart: bool) -> Result<Self> {
+    /// Resolve -S/--server (or WORLD_SERVER, or default host in hosts.json, else local Unix socket)
+    /// and explicit -D/--display (or WORLD_DISPLAY).
+    pub async fn resolve(
+        server_arg: Option<&str>,
+        display_arg: Option<&str>,
+        timeout: Duration,
+        autostart: bool,
+    ) -> Result<Self> {
         let cfg = config::load_hosts().unwrap_or_default();
         let chosen = server_arg
             .map(str::trim)
@@ -62,48 +59,46 @@ impl Client {
             .or_else(|| std::env::var("WORLD_HOST").ok().filter(|s| !s.is_empty()))
             .or(cfg.default.clone());
 
-        let default_display = std::env::var("WORLD_DISPLAY")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let display = display_arg
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                std::env::var("WORLD_DISPLAY")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
 
         if chosen.is_none() || matches!(chosen.as_deref(), Some("local" | "localhost")) {
             let sock = config::default_socket_path();
-            let cli = Self { endpoint: Endpoint::Unix(sock.clone()), timeout, display: default_display };
+            let cli = Self {
+                endpoint: Endpoint::Unix(sock.clone()),
+                timeout,
+                display,
+            };
             let env_no_autostart = std::env::var("WORLD_NO_AUTOSTART")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false);
             if autostart && !env_no_autostart && (!sock.exists() || cli.status().await.is_err()) {
-                // Wait briefly if another server (e.g. World.app's hosted tailscale daemon) is still binding
-                let mut came_up = false;
-                for _ in 0..12 {
-                    tokio::time::sleep(Duration::from_millis(150)).await;
-                    if sock.exists() && cli.status().await.is_ok() {
-                        came_up = true;
-                        break;
-                    }
-                }
-                if !came_up {
-                    let _ = crate::server::start_background(crate::server::ServeOptions {
-                        socket: None,
-                        tailscale: false,
-                        tailscale_mode: crate::tailscale::TailscaleMode::Host,
-                        tailscale_hostname: None,
-                        tailscale_auth_key: None,
-                        port: DEFAULT_PORT,
-                        allow_members: false,
-                        no_exec: false,
-                        no_prompt: true,
-                        display: None,
-                    })
-                    .await?;
-                }
+                let _ = crate::server::start_background(crate::server::ServeOptions {
+                    socket: None,
+                    tailscale: false,
+                    tailscale_mode: crate::tailscale::TailscaleMode::Host,
+                    tailscale_hostname: None,
+                    tailscale_auth_key: None,
+                    port: DEFAULT_PORT,
+                    allow_members: false,
+                    no_exec: false,
+                    no_prompt: true,
+                    display: None,
+                })
+                .await?;
             }
             return Ok(cli);
         }
         let raw = chosen.unwrap();
 
-        // Expand saved host label from hosts.json
         let expanded = cfg
             .hosts
             .get(&raw)
@@ -111,10 +106,18 @@ impl Client {
             .unwrap_or(raw);
 
         if let Some(path) = expanded.strip_prefix("unix://") {
-            return Ok(Self { endpoint: Endpoint::Unix(PathBuf::from(path)), timeout, display: default_display });
+            return Ok(Self {
+                endpoint: Endpoint::Unix(PathBuf::from(path)),
+                timeout,
+                display,
+            });
         }
         if expanded.starts_with('/') {
-            return Ok(Self { endpoint: Endpoint::Unix(PathBuf::from(expanded)), timeout, display: default_display });
+            return Ok(Self {
+                endpoint: Endpoint::Unix(PathBuf::from(expanded)),
+                timeout,
+                display,
+            });
         }
 
         let clean = expanded
@@ -122,31 +125,30 @@ impl Client {
             .or_else(|| expanded.strip_prefix("http://"))
             .unwrap_or(&expanded);
 
-        // Split optional :port
         let (host, port) = match clean.rsplit_once(':') {
             Some((h, p)) if p.parse::<u16>().is_ok() => (h, p.parse::<u16>().unwrap()),
             _ => (clean, DEFAULT_PORT),
         };
 
-        // Direct socket address (e.g. 127.0.0.1:47831 or 100.64.0.42:47831)
         if let Ok(ip) = host.parse::<IpAddr>() {
             let addr = SocketAddr::new(ip, port);
             let mut host_header = addr.to_string();
-            if let IpAddr::V4(v4) = ip {
-                if let Ok((_, Some(peer))) = tailscale::resolve_peer(&v4.to_string()).await {
-                    if !peer.dns_name.is_empty() {
+            if let IpAddr::V4(v4) = ip
+                && let Ok((_, Some(peer))) = tailscale::resolve_peer(&v4.to_string()).await
+                    && !peer.dns_name.is_empty() {
                         host_header = format!("{}:{port}", peer.dns_name);
                     }
-                }
-            }
             return Ok(Self {
-                endpoint: Endpoint::Tcp { addr, host_header, display: format!("tailnet://{addr}") },
+                endpoint: Endpoint::Tcp {
+                    addr,
+                    host_header,
+                    display: format!("tailnet://{addr}"),
+                },
                 timeout,
-                display: default_display,
+                display,
             });
         }
 
-        // Resolve Tailscale peer name (MagicDNS short or full name, or hostname)
         let (ip, peer) = tailscale::resolve_peer(host).await?;
         let addr = SocketAddr::new(IpAddr::V4(ip), port);
         let (host_header, disp) = match peer {
@@ -161,9 +163,13 @@ impl Client {
             None => (addr.to_string(), format!("tailnet://{addr}")),
         };
         Ok(Self {
-            endpoint: Endpoint::Tcp { addr, host_header, display: disp },
+            endpoint: Endpoint::Tcp {
+                addr,
+                host_header,
+                display: disp,
+            },
             timeout,
-            display: default_display,
+            display,
         })
     }
 
@@ -184,16 +190,43 @@ impl Client {
                 let stream = tokio::time::timeout(self.timeout, UnixStream::connect(sock))
                     .await
                     .with_context(|| format!("timed out connecting to {}", sock.display()))?
-                    .with_context(|| format!("cannot connect to local world server at {} (run 'world server start')", sock.display()))?;
-                send_http1(TokioIo::new(stream), "localhost", method, path, payload, disp_hdr, self.timeout).await?
+                    .with_context(|| {
+                        format!(
+                            "cannot connect to local world server at {} (run 'world server start')",
+                            sock.display()
+                        )
+                    })?;
+                send_http1(
+                    TokioIo::new(stream),
+                    "localhost",
+                    method,
+                    path,
+                    payload,
+                    disp_hdr,
+                    self.timeout,
+                )
+                .await?
             }
             Endpoint::Tcp { addr, host_header, display } => {
                 let stream = tokio::time::timeout(self.timeout, TcpStream::connect(addr))
                     .await
                     .with_context(|| format!("timed out connecting to {display}"))?
-                    .with_context(|| format!("cannot reach world server at {display} (is 'world server start --tailscale' running there?)"))?;
+                    .with_context(|| {
+                        format!(
+                            "cannot reach world server at {display} (is 'world server start --tailscale' running there?)"
+                        )
+                    })?;
                 let _ = stream.set_nodelay(true);
-                send_http1(TokioIo::new(stream), host_header, method, path, payload, disp_hdr, self.timeout).await?
+                send_http1(
+                    TokioIo::new(stream),
+                    host_header,
+                    method,
+                    path,
+                    payload,
+                    disp_hdr,
+                    self.timeout,
+                )
+                .await?
             }
         };
 
@@ -201,7 +234,11 @@ impl Client {
             if let Ok(err) = serde_json::from_slice::<ErrorResponse>(&resp_bytes) {
                 bail!("{}", err.error);
             }
-            bail!("world server returned {}: {}", status, String::from_utf8_lossy(&resp_bytes));
+            bail!(
+                "world server returned {}: {}",
+                status,
+                String::from_utf8_lossy(&resp_bytes)
+            );
         }
         serde_json::from_slice(&resp_bytes).context("invalid JSON response from world server")
     }
@@ -250,35 +287,12 @@ impl Client {
         self.request(Method::POST, "/fs/write", Some(req)).await
     }
 
-    pub async fn events_poll(&self, req: &EventsPollRequest) -> Result<EventsPollResponse> {
-        self.request(Method::POST, "/events/poll", Some(req)).await
-    }
-
-    pub async fn events_emit(&self, req: &EventEmitRequest) -> Result<EventEmitResponse> {
-        self.request(Method::POST, "/events/emit", Some(req)).await
-    }
-
-    pub async fn mods_list(&self) -> Result<ModsListResponse> {
-        self.request::<(), _>(Method::GET, "/mods", None).await
-    }
-
-    pub async fn mods_init(&self, req: &ModInitRequest) -> Result<serde_json::Value> {
-        self.request(Method::POST, "/mods/init", Some(req)).await
-    }
-
-    pub async fn mods_toggle(&self, req: &ModToggleRequest) -> Result<serde_json::Value> {
-        self.request(Method::POST, "/mods/toggle", Some(req)).await
-    }
-
-    pub async fn mods_remove(&self, id: &str) -> Result<serde_json::Value> {
-        self.request(Method::POST, "/mods/remove", Some(&serde_json::json!({ "id": id }))).await
-    }
-
-    pub async fn browser_fetch(&self, payload: &serde_json::Value) -> Result<serde_json::Value> {
-        self.request(Method::POST, "/browser/fetch", Some(payload)).await
-    }
-
-    pub async fn raw_json(&self, method: Method, path: &str, payload: Option<&serde_json::Value>) -> Result<serde_json::Value> {
+    pub async fn raw_json(
+        &self,
+        method: Method,
+        path: &str,
+        payload: Option<&serde_json::Value>,
+    ) -> Result<serde_json::Value> {
         self.request(method, path, payload).await
     }
 }

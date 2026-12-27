@@ -13,27 +13,25 @@ use x11rb::wrapper::ConnectionExt as WrapperConnectionExt;
 impl X11State {
     fn window_title(&self, win: Window) -> String {
         for atom in [self.atoms.net_wm_name, self.atoms.wm_name] {
-            if let Ok(c) = self.conn.get_property(false, win, atom, AtomEnum::ANY, 0, 512) {
-                if let Ok(r) = c.reply() {
+            if let Ok(c) = self.conn.get_property(false, win, atom, AtomEnum::ANY, 0, 512)
+                && let Ok(r) = c.reply() {
                     let s = String::from_utf8_lossy(&r.value).trim_matches('\0').trim().to_string();
                     if !s.is_empty() {
                         return s;
                     }
                 }
-            }
         }
         String::new()
     }
 
     fn window_app(&self, win: Window) -> String {
-        if let Ok(c) = self.conn.get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256) {
-            if let Ok(r) = c.reply() {
+        if let Ok(c) = self.conn.get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)
+            && let Ok(r) = c.reply() {
                 let raw = String::from_utf8_lossy(&r.value);
-                if let Some(last) = raw.split('\0').filter(|s| !s.is_empty()).last() {
+                if let Some(last) = raw.split('\0').rfind(|s| !s.is_empty()) {
                     return last.to_string();
                 }
             }
-        }
         String::new()
     }
 
@@ -84,9 +82,9 @@ impl X11State {
         let mut ids: Vec<Window> = Vec::new();
         let mut from_query_tree = false;
         for atom in [self.atoms.net_client_list_stacking, self.atoms.net_client_list] {
-            if let Ok(c) = self.conn.get_property(false, self.root, atom, AtomEnum::WINDOW, 0, 1024) {
-                if let Ok(r) = c.reply() {
-                    if let Some(iter) = r.value32() {
+            if let Ok(c) = self.conn.get_property(false, self.root, atom, AtomEnum::WINDOW, 0, 1024)
+                && let Ok(r) = c.reply()
+                    && let Some(iter) = r.value32() {
                         ids = iter.collect();
                         if atom == self.atoms.net_client_list_stacking {
                             ids.reverse(); // topmost first
@@ -95,8 +93,6 @@ impl X11State {
                             break;
                         }
                     }
-                }
-            }
         }
         if ids.is_empty() {
             // Fallback for Xvfb / WM-less displays (or before a newly spawned WM populates EWMH):
@@ -106,13 +102,11 @@ impl X11State {
                 ids.reverse();
                 from_query_tree = true;
             }
-            if active_id.is_none() {
-                if let Some(focus) = self.conn.get_input_focus().ok().and_then(|c| c.reply().ok()) {
-                    if focus.focus != 0 && focus.focus != self.root {
+            if active_id.is_none()
+                && let Some(focus) = self.conn.get_input_focus().ok().and_then(|c| c.reply().ok())
+                    && focus.focus != 0 && focus.focus != self.root {
                         active_id = Some(focus.focus);
                     }
-                }
-            }
         }
         let mut out = Vec::new();
         let mut active = None;
@@ -151,12 +145,11 @@ impl X11State {
             }
             out.push(info);
         }
-        if active.is_none() && from_query_tree {
-            if let Some(first) = out.first_mut() {
+        if active.is_none() && from_query_tree
+            && let Some(first) = out.first_mut() {
                 first.active = true;
                 active = Some(first.clone());
             }
-        }
         Ok((active, out))
     }
 

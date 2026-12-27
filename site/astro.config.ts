@@ -9,7 +9,7 @@ const nimbusConfig = defineNimbusConfig({
   site: "https://world.abhia.dev",
   title: "World",
   description:
-    "Your real apps, your real logins, on your own Mac and Linux machines. World is the malleable OS layer built for agents.",
+    "Minimal multi-machine computer-use daemon and CLI for macOS & Linux. Isolated virtual displays, native accessibility control, shell & file transport over Tailscale.",
   locale: "en",
   homeLabel: "Docs",
   github: "https://github.com/abhi-arya1/world",
@@ -23,15 +23,11 @@ const nimbusConfig = defineNimbusConfig({
       },
       {
         label: "Core",
-        items: ["docs/displays", "docs/world-app", "docs/agents"],
+        items: ["docs/displays", "docs/tailscale", "docs/agents"],
       },
       {
-        label: "Remote & Mobile",
-        items: ["docs/tailscale", "docs/mobile"],
-      },
-      {
-        label: "Customize & Reference",
-        items: ["docs/customization", "docs/benchmarks", "docs/cli-reference", "docs/telemetry", "docs/changelog"],
+        label: "Reference",
+        items: ["docs/cli-reference", "docs/benchmarks", "docs/changelog"],
       },
     ],
   },

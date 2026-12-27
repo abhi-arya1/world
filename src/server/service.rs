@@ -12,8 +12,8 @@ pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
     if !opts.no_prompt && !env_truthy("WORLD_NO_PROMPT") && env_truthy("WORLD_PROMPT_PERMISSIONS") {
         clear_tcc_prompt_stamp();
     }
-    if sock.exists() {
-        if let Ok(st) = crate::client::Client::local().status().await {
+    if sock.exists()
+        && let Ok(st) = crate::client::Client::local().status().await {
             let ts_active = st.tailscale_ip.is_some() || st.tailscale_auth_url.is_some();
             let mode_mismatch = opts.tailscale
                 && match opts.tailscale_mode {
@@ -37,7 +37,6 @@ pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
             }
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
-    }
     let exe = std::env::current_exe().context("cannot determine current executable")?;
     let log_path = config::default_log_path();
     if let Some(p) = log_path.parent() {
@@ -99,11 +98,10 @@ pub async fn start_background(opts: ServeOptions) -> Result<PathBuf> {
 
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
-        if let Ok(st) = crate::client::Client::local().status().await {
-            if st.pid == expected_pid {
+        if let Ok(st) = crate::client::Client::local().status().await
+            && st.pid == expected_pid {
                 return Ok(sock);
             }
-        }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
     bail!("world server did not come up in 12s (check {})", log_path.display())

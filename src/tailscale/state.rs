@@ -330,12 +330,11 @@ pub fn sanitize_dns_label(raw: &str) -> Result<String> {
         if ch.is_ascii_alphanumeric() {
             out.push(ch.to_ascii_lowercase());
             prev_dash = false;
-        } else if ch == '-' || ch == '_' || ch == ' ' {
-            if !prev_dash && !out.is_empty() {
+        } else if (ch == '-' || ch == '_' || ch == ' ')
+            && !prev_dash && !out.is_empty() {
                 out.push('-');
                 prev_dash = true;
             }
-        }
     }
     let out = out.trim_matches('-').chars().take(63).collect::<String>();
     let out = out.trim_end_matches('-').to_string();

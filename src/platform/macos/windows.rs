@@ -56,9 +56,9 @@ pub(super) fn activate_pid(pid: u32) -> Result<()> {
 /// is silently ignored for background daemons: use AXFrontmost + AppleScript System Events + open -a.
 pub(super) fn activate_pid_fallback(pid: u32, app_name: &str) {
     // 1. AXFrontmost on the target AXUIElement application (fast, no subprocess)
-    if unsafe { AXIsProcessTrusted() } != 0 {
-        if let Some(app_el) = CfOwned::new(unsafe { AXUIElementCreateApplication(pid as i32) }) {
-            if let Ok(front_a) = cf_string("AXFrontmost") {
+    if unsafe { AXIsProcessTrusted() } != 0
+        && let Some(app_el) = CfOwned::new(unsafe { AXUIElementCreateApplication(pid as i32) })
+            && let Ok(front_a) = cf_string("AXFrontmost") {
                 unsafe {
                     let _ = AXUIElementSetAttributeValue(
                         app_el.as_ptr(),
@@ -67,8 +67,6 @@ pub(super) fn activate_pid_fallback(pid: u32, app_name: &str) {
                     );
                 }
             }
-        }
-    }
     if frontmost_app_pid() == Some(pid) {
         return;
     }
@@ -211,15 +209,14 @@ pub(super) fn snapshot_windows() -> Result<(Option<WindowInfo>, Vec<WindowInfo>)
 
     // 2. Always fall back gracefully to the topmost CGWindow of NSWorkspace.frontmostApplication
     // (fixes the Chrome "Reload site?" NSAlert sheet deadlock completely!)
-    if active_idx.is_none() {
-        if let Some(fpid) = front_pid {
+    if active_idx.is_none()
+        && let Some(fpid) = front_pid {
             // Skip tiny fullscreen menu-bar strips (h <= 100) if a main content window exists right below
             let main_match = wins
                 .iter()
                 .position(|w| w.pid == fpid && (w.layer.unwrap_or(0) > 0 || w.bounds.h > 150));
             active_idx = main_match.or_else(|| wins.iter().position(|w| w.pid == fpid));
         }
-    }
 
     // 3. Final fallback: topmost visible window
     if active_idx.is_none() && !wins.is_empty() {
@@ -271,10 +268,10 @@ pub(super) fn focus_window(id: Option<u32>, query: Option<&str>) -> Result<Optio
     activate_pid(t.pid)?;
 
     // Best-effort AXRaise for exact window; NEVER fails on modal sheets or native fullscreen!
-    if unsafe { AXIsProcessTrusted() } != 0 {
-        if let Some(app_el) = CfOwned::new(unsafe { AXUIElementCreateApplication(t.pid as i32) }) {
-            if let Some(arr) = ax_copy_attr(app_el.as_ptr(), "AXWindows") {
-                if unsafe { CFGetTypeID(arr.as_ptr()) == CFArrayGetTypeID() } {
+    if unsafe { AXIsProcessTrusted() } != 0
+        && let Some(app_el) = CfOwned::new(unsafe { AXUIElementCreateApplication(t.pid as i32) })
+            && let Some(arr) = ax_copy_attr(app_el.as_ptr(), "AXWindows")
+                && unsafe { CFGetTypeID(arr.as_ptr()) == CFArrayGetTypeID() } {
                     let n = unsafe { CFArrayGetCount(arr.as_ptr()) };
                     let mut best: Option<(AXUIElementRef, i32)> = None;
                     for i in 0..n {
@@ -286,8 +283,8 @@ pub(super) fn focus_window(id: Option<u32>, query: Option<&str>) -> Result<Optio
                             }
                         }
                     }
-                    if let Some((win_el, _)) = best {
-                        if let (Ok(raise_a), Ok(main_a), Ok(foc_a)) = (
+                    if let Some((win_el, _)) = best
+                        && let (Ok(raise_a), Ok(main_a), Ok(foc_a)) = (
                             cf_string("AXRaise"),
                             cf_string("AXMain"),
                             cf_string("AXFocused"),
@@ -306,11 +303,7 @@ pub(super) fn focus_window(id: Option<u32>, query: Option<&str>) -> Result<Optio
                                 );
                             }
                         }
-                    }
                 }
-            }
-        }
-    }
 
     // Poll up to 180ms for NSRunningApplication.activateWithOptions: + AXRaise to take effect
     let mut active = None;

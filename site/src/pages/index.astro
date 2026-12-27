@@ -5,30 +5,31 @@ import { ArrowRight, Check, Copy, Monitor, Moon, Star, Sun } from '@lucide/astro
 const repo = 'abhi-arya1/world';
 const base = '';
 
-const cliExample = `# Give an agent its own private screen
-world display new --name "Browser"
+const cliExample = `# Run commands or transfer files on any machine in your tailnet
+world -S mac sh "xcodebuild -scheme MyApp build"
+world -S mac fs pull ~/build/MyApp.ipa ./MyApp.ipa
 
-# Open a site or app inside it
-world -D disp-8f2a1c open "https://github.com"
-
-# Pause the agent whenever you want to step in
-world display takeover disp-8f2a1c`;
+# Or give an agent its own isolated virtual display
+DISP=$(world display new --name "verify" --json | jq -r '.id')
+world -D "$DISP" open "http://127.0.0.1:3000"
+world -D "$DISP" do -s "click @e12" --then ax --json
+world display takeover "$DISP"   # pauses agent with HTTP 423`;
 
 const installCmd = 'curl -fsSL https://world.abhia.dev/install.sh | sh';
 
 const agentOnboardPrompt = `Read https://world.abhia.dev/SKILL.md and help me set up World on this computer.
 
-World gives you your own isolated screen and native access to my apps on macOS or Linux, without taking over my mouse and keyboard. Walk me through installing it, checking permissions, and running a quick test display. Explain each step before running it, and ask before anything that sends, deletes, or publishes.`;
+World is a single-binary multi-machine computer-use CLI and daemon for macOS and Linux (shell, file transfer, native desktop control, and isolated virtual displays over Tailscale). Walk me through installing it, running world doctor, and starting the daemon.`;
 ---
 <!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>World — Give your AI its own screen</title>
+    <title>World — Give your agents your machines</title>
     <meta
       name="description"
-      content="Run Claude Code, Codex, Pi, or Cursor on your Mac or Linux without giving up your mouse. Watch live, jump in for logins or approvals, and steer everything from your iPhone."
+      content="Minimal pure-Rust multi-machine daemon and CLI for macOS & Linux. Remote shell, file transfer, native desktop control, and isolated virtual displays over Tailscale."
     />
     <link rel="icon" href={`${base}/favicon.ico`} sizes="any" />
     <link rel="icon" type="image/png" href={`${base}/favicon-32.png`} sizes="32x32" />
@@ -776,7 +777,7 @@ World gives you your own isolated screen and native access to my apps on macOS o
       <div class="hero">
         <h1>Give your agent <span class="graffiti-swap"><span class="struck" aria-hidden="true">a<svg class="strike-svg" viewBox="0 0 36 28" fill="none" aria-hidden="true"><path d="M2 23 C11 16, 22 10, 34 4" stroke="currentColor" stroke-width="4" stroke-linecap="round" /></svg></span><span class="graffiti-tag">your</span></span> computer.</h1>
         <p class="lead">
-          Run Claude Code, Codex, Pi, or Cursor on your Mac or Linux without giving up your mouse. Watch live, jump in for logins or approvals, and steer everything from your iPhone.
+          One pure-Rust binary on your Mac and Linux machines. Run remote builds, transfer files, and drive isolated virtual displays across your private Tailscale mesh — CLI-only, zero telemetry, zero cloud.
         </p>
 
         <div class="install-row">
@@ -805,31 +806,7 @@ World gives you your own isolated screen and native access to my apps on macOS o
           </button>
         </div>
 
-        <div class="shot-wrap">
-          <div class="shot-tabs" role="tablist" aria-label="World app views">
-            <button class="shot-tab" role="tab" aria-selected="true" data-shot="displays" type="button">Live Display</button>
-            <button class="shot-tab" role="tab" aria-selected="false" data-shot="takeover" type="button">Take Over</button>
-            <button class="shot-tab" role="tab" aria-selected="false" data-shot="settings" type="button">Settings</button>
-          </div>
 
-          <div class="shot-frame" data-panel="displays">
-            <img class="img-dark" src={`${base}/images/app-displays-dark.png`} alt="World app showing an isolated agent display with the agent pointer in control" />
-            <img class="img-light" src={`${base}/images/app-displays-light.png`} alt="World app in light mode showing an isolated agent display" />
-          </div>
-
-          <div class="shot-frame hidden" data-panel="takeover">
-            <img src={`${base}/images/app-takeover-dark.png`} alt="World app in human takeover mode with agent input paused" />
-          </div>
-
-          <div class="shot-frame hidden" data-panel="settings">
-            <img class="img-dark" src={`${base}/images/app-settings-dark.png`} alt="World app settings with themes, Tailscale, and server status" />
-            <img class="img-light" src={`${base}/images/app-settings-light.png`} alt="World app settings in light mode" />
-          </div>
-
-          <p class="shot-caption" id="shot-caption">
-            Each agent works on its own virtual screen with a live pointer. You keep using your computer normally.
-          </p>
-        </div>
       </div>
 
       <section>
@@ -838,20 +815,20 @@ World gives you your own isolated screen and native access to my apps on macOS o
         </div>
         <div class="grid">
           <div class="item">
-            <h3>Never steals your mouse</h3>
-            <p>Every agent gets its own hidden screen on your Mac or Linux computer. Keep coding, browsing, or gaming while it uses real apps in the background.</p>
+            <h3>Multi-machine shell &amp; files</h3>
+            <p>Run commands (<code>world -S mac sh</code>), read/write files, push/pull artifacts, and share clipboards across your own Mac and Linux machines over <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a>.</p>
           </div>
           <div class="item">
-            <h3>Jump in anytime — even from your iPhone</h3>
-            <p>Hit a login, 2FA code, or sensitive button? World pings your phone or Mac. Tap Take Over on the live stream, handle it yourself, and tap Hand Back.</p>
+            <h3>Isolated virtual displays</h3>
+            <p>Spin up offscreen displays (<code>CGVirtualDisplay</code> on macOS, <code>Xvfb</code> on Linux) so agents never steal your mouse or focus. Record MP4 + <code>trace.jsonl</code> proof or lock input with <code>takeover</code>.</p>
           </div>
           <div class="item">
             <h3>6.6× cheaper than screenshot bots</h3>
-            <p>Reads native macOS and Linux accessibility trees and batches multi-step clicks and keystrokes into single calls instead of looping on raw screenshots.</p>
+            <p>Reads native macOS AX and Linux AT-SPI accessibility trees and batches multi-step clicks and keystrokes into single <code>world do</code> calls instead of looping on raw screenshots.</p>
           </div>
           <div class="item">
-            <h3>Your computers. Any AI. Zero cloud.</h3>
-            <p>Works with Claude Code, Codex, Pi, OpenCode, and Cursor out of the box. Connect your own Mac, Linux, and iPhone privately over <a class="inline-link" href="https://tailscale.com" target="_blank" rel="noreferrer">Tailscale</a> — no cloud VMs.</p>
+            <h3>One binary. Plain CLI. Zero magic.</h3>
+            <p>Every command supports <code>--json</code> for Claude Code, Codex, Pi, OpenCode, or Cursor. Local Unix socket (<code>0600</code>), owner-only Tailscale auth, no background state machines, zero telemetry.</p>
           </div>
         </div>
       </section>
@@ -931,22 +908,6 @@ World gives you your own isolated screen and native access to my apps on macOS o
               if (label) label.textContent = orig;
             }, 1600);
           } catch {}
-        });
-      });
-
-      // Screenshot tabs
-      const captions = {
-        displays: 'Each agent works on its own virtual screen with a live pointer. You keep using your computer normally.',
-        takeover: 'Click Take Over to pause agent input immediately. Click and type right inside the preview, then Hand Back.',
-        settings: 'Native World app settings: Light/Dark/System themes, Tailscale remote access, and local daemon status.',
-      };
-      document.querySelectorAll('.shot-tab').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          const id = btn.dataset.shot;
-          document.querySelectorAll('.shot-tab').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
-          document.querySelectorAll('[data-panel]').forEach((p) => p.classList.toggle('hidden', p.dataset.panel !== id));
-          const cap = document.getElementById('shot-caption');
-          if (cap && captions[id]) cap.textContent = captions[id];
         });
       });
 

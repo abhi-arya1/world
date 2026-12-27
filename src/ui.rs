@@ -103,7 +103,6 @@ pub fn cyan(s: &str) -> String { paint("36", s) }
 pub fn green(s: &str) -> String { paint("32", s) }
 pub fn yellow(s: &str) -> String { paint("33", s) }
 pub fn red(s: &str) -> String { paint("31", s) }
-pub fn magenta(s: &str) -> String { paint("35", s) }
 pub fn bold_cyan(s: &str) -> String { paint("1;36", s) }
 pub fn bold_green(s: &str) -> String { paint("1;32", s) }
 pub fn bold_red(s: &str) -> String { paint("1;31", s) }

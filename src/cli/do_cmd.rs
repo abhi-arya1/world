@@ -26,6 +26,7 @@ pub struct DoArgs {
 pub async fn handle_do(
     args: DoArgs,
     server_arg: Option<&str>,
+    display_arg: Option<&str>,
     timeout: Duration,
     autostart: bool,
     json_mode: bool,
@@ -73,7 +74,7 @@ pub async fn handle_do(
     req.ax = ax_mode;
     req.ax_limit = args.ax_limit.or(Some(80));
 
-    let c = Client::resolve(server_arg, timeout, autostart).await?;
+    let c = Client::resolve(server_arg, display_arg, timeout, autostart).await?;
     let resp = c.run(&req).await?;
     print_run_outcome(&resp, args.out, json_mode)?;
     if !resp.ok {
@@ -90,11 +91,10 @@ pub(crate) fn parse_then_mode(raw: &str) -> Result<(bool, AxMode)> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "none" | "" => Ok((false, AxMode::None)),
         "ax" | "full" => Ok((false, AxMode::Full)),
-        "diff" | "ax-diff" => Ok((false, AxMode::Diff)),
         "see" | "screenshot" => Ok((true, AxMode::None)),
         "both" | "see+ax" => Ok((true, AxMode::Full)),
         other => bail!(
-            "invalid --then value '{other}' (expected: ax, diff, see, both, or none)"
+            "invalid --then value '{other}' (expected: ax, see, both, or none)"
         ),
     }
 }
@@ -104,11 +104,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn then_ax_and_diff_skip_jpeg_capture() {
+    fn then_ax_skips_jpeg_capture() {
         assert_eq!(parse_then_mode("ax").unwrap(), (false, AxMode::Full));
         assert_eq!(parse_then_mode("full").unwrap(), (false, AxMode::Full));
-        assert_eq!(parse_then_mode("diff").unwrap(), (false, AxMode::Diff));
-        assert_eq!(parse_then_mode("ax-diff").unwrap(), (false, AxMode::Diff));
         assert_eq!(parse_then_mode("none").unwrap(), (false, AxMode::None));
         assert_eq!(parse_then_mode("").unwrap(), (false, AxMode::None));
         assert_eq!(parse_then_mode("see").unwrap(), (true, AxMode::None));

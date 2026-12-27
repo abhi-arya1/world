@@ -1,6 +1,5 @@
-//! Shell execution, file transfer, and browser-fetch job queue routes.
+//! Shell execution and file transfer routes.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -17,106 +16,22 @@ use crate::types::{
     FileWriteResponse, MAX_TRANSFER_BYTES,
 };
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub(super) struct BrowserFetchJob {
-    pub(super) id: String,
-    pub(super) url: String,
-    pub(super) method: String,
-    #[serde(default)]
-    pub(super) headers: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) body: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) host_match: Option<String>,
-}
-
-pub(super) struct BrowserFetchHub {
-    queue: tokio::sync::Mutex<VecDeque<BrowserFetchJob>>,
-    waiters: tokio::sync::Mutex<HashMap<String, tokio::sync::oneshot::Sender<serde_json::Value>>>,
-    notify: tokio::sync::Notify,
-}
-
-impl BrowserFetchHub {
-    pub(super) fn new() -> Self {
-        Self {
-            queue: tokio::sync::Mutex::new(VecDeque::new()),
-            waiters: tokio::sync::Mutex::new(HashMap::new()),
-            notify: tokio::sync::Notify::new(),
-        }
-    }
-
-    pub(super) async fn enqueue(
-        &self,
-        job: BrowserFetchJob,
-    ) -> tokio::sync::oneshot::Receiver<serde_json::Value> {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        {
-            let mut w = self.waiters.lock().await;
-            w.insert(job.id.clone(), tx);
-        }
-        {
-            let mut q = self.queue.lock().await;
-            q.push_back(job);
-        }
-        self.notify.notify_waiters();
-        rx
-    }
-
-    pub(super) async fn next_job(&self, timeout: Duration) -> Option<BrowserFetchJob> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            {
-                let mut q = self.queue.lock().await;
-                if let Some(job) = q.pop_front() {
-                    return Some(job);
-                }
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return None;
-            }
-            let rem = deadline - now;
-            let _ = tokio::time::timeout(rem, self.notify.notified()).await;
-        }
-    }
-
-    pub(super) async fn complete(&self, id: &str, result: serde_json::Value) -> bool {
-        let tx = {
-            let mut w = self.waiters.lock().await;
-            w.remove(id)
-        };
-        if let Some(tx) = tx {
-            let _ = tx.send(result);
-            true
-        } else {
-            false
-        }
-    }
-
-    pub(super) async fn cancel(&self, id: &str) {
-        let mut w = self.waiters.lock().await;
-        w.remove(id);
-    }
-}
-
 pub(super) fn expand_tilde(path: &str) -> PathBuf {
     let trimmed = path.trim();
     if trimmed == "~" {
         if let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home);
         }
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
+    } else if let Some(rest) = trimmed.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home).join(rest);
         }
-    }
     PathBuf::from(trimmed)
 }
 
 pub(super) async fn execute_shell(
     req: ExecRequest,
     display: Option<&str>,
-    egress_proxy_port: Option<u16>,
 ) -> Result<ExecResponse> {
     use tokio::io::AsyncWriteExt;
     use tokio::process::Command;
@@ -128,7 +43,6 @@ pub(super) async fn execute_shell(
         .unwrap_or_else(|| "/bin/sh".to_string());
 
     let mut cmd = Command::new(&shell);
-    // Use -c (and login-friendly PATH augmentation) so brew/local tools work out of the box on macOS & Linux
     let existing_path = std::env::var("PATH").unwrap_or_default();
     let home = std::env::var("HOME").unwrap_or_default();
     let extra = format!(
@@ -163,15 +77,6 @@ pub(super) async fn execute_shell(
                 .env("ACCESSIBILITY_ENABLED", "1");
         }
     }
-    if let Some(proxy_port) = egress_proxy_port {
-        let proxy_url = format!("http://127.0.0.1:{proxy_port}");
-        cmd.env("HTTP_PROXY", &proxy_url)
-            .env("HTTPS_PROXY", &proxy_url)
-            .env("http_proxy", &proxy_url)
-            .env("https_proxy", &proxy_url)
-            .env("ALL_PROXY", &proxy_url)
-            .env("NO_PROXY", "");
-    }
     if req.stdin.is_some() {
         cmd.stdin(std::process::Stdio::piped());
     } else {
@@ -186,12 +91,11 @@ pub(super) async fn execute_shell(
     let mut child = cmd
         .spawn()
         .with_context(|| format!("failed to spawn shell {shell}"))?;
-    if let Some(input) = req.stdin {
-        if let Some(mut stdin) = child.stdin.take() {
+    if let Some(input) = req.stdin
+        && let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(input.as_bytes()).await;
             let _ = stdin.shutdown().await;
         }
-    }
 
     let timeout = Duration::from_millis(req.timeout_ms.clamp(250, 300_000));
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
@@ -257,14 +161,12 @@ pub(super) fn write_file_b64(req: &FileWriteRequest) -> Result<FileWriteResponse
         "payload exceeds {} MiB transfer limit",
         MAX_TRANSFER_BYTES / (1024 * 1024)
     );
-    if req.mkdirs {
-        if let Some(parent) = p.parent() {
-            if !parent.as_os_str().is_empty() {
+    if req.mkdirs
+        && let Some(parent) = p.parent()
+            && !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("failed to create dir {}", parent.display()))?;
             }
-        }
-    }
     std::fs::write(&p, &bytes).with_context(|| format!("failed to write {}", p.display()))?;
     #[cfg(unix)]
     if let Some(m) = req.mode {
@@ -295,11 +197,15 @@ pub(super) async fn dispatch_fs(
                 )));
             }
             let req: ExecRequest = serde_json::from_slice(&body).context("invalid ExecRequest")?;
-            let proxy_port = target_display.and_then(|did| {
+            if let Some(did) = target_display {
                 state.displays.touch_activity(did, Some("sh"));
-                state.displays.egress_proxy_port_for(did)
-            });
-            let resp = execute_shell(req, exec_display_override.as_deref(), proxy_port).await?;
+                state.recorder.record_action_event(
+                    did,
+                    "exec",
+                    serde_json::json!({ "command": req.command }),
+                );
+            }
+            let resp = execute_shell(req, exec_display_override.as_deref()).await?;
             Ok(Some(json_resp(StatusCode::OK, &resp)))
         }
         (Method::POST, "/fs/read") => {

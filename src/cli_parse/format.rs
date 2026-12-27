@@ -101,11 +101,10 @@ pub(crate) fn read_spec_arg(raw: &str) -> Result<String> {
 
 pub(crate) fn expand_tilde_local(p: PathBuf) -> PathBuf {
     let s = p.to_string_lossy();
-    if let Some(rest) = s.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
+    if let Some(rest) = s.strip_prefix("~/")
+        && let Some(home) = std::env::var_os("HOME") {
             return PathBuf::from(home).join(rest);
         }
-    }
     p
 }
 
@@ -123,11 +122,10 @@ pub(crate) fn save_image(b64: &str, format: ImageFormatKind, out: Option<PathBuf
             dir.join(format!("shot-{ts}.{}", format.ext()))
         }
     };
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;
         }
-    }
     std::fs::write(&path, bytes)?;
     Ok(path)
 }
@@ -208,7 +206,6 @@ pub(crate) fn default_run_req(steps: Vec<Step>, settle_ms: u64, see: bool, out: 
         coord_height: None,
         expect_window: None,
         expect_app: None,
-        yield_human_ms: None,
         continue_on_error: false,
         ax: AxMode::None,
         ax_limit: None,
@@ -221,8 +218,7 @@ pub(crate) fn parse_ax_mode_flag(raw: Option<&str>) -> Result<AxMode> {
         Some(s) => match s.trim().to_ascii_lowercase().as_str() {
             "" | "true" | "full" | "on" | "1" => Ok(AxMode::Full),
             "false" | "none" | "off" | "0" => Ok(AxMode::None),
-            "diff" | "delta" | "changes" => Ok(AxMode::Diff),
-            other => bail!("invalid --ax mode {other:?}; expected full/true, none/false, or diff"),
+            other => bail!("invalid --ax mode {other:?}; expected full/true or none/false"),
         },
     }
 }

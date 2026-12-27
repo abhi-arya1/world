@@ -132,6 +132,7 @@ impl ClipboardOwner {
 }
 
 /// Pure-Rust X11 CLIPBOARD selection reader (handles own-ownership, UTF8_STRING/text/plain/STRING, and INCR transfers).
+#[allow(clippy::too_many_arguments)]
 fn read_x11_clipboard_selection(
     conn: &RustConnection,
     win: Window,

@@ -45,11 +45,10 @@ impl X11State {
         }
         let scale_x = (logical_w as f32) / (img.width().max(1) as f32);
         let scale_y = (logical_h as f32) / (img.height().max(1) as f32);
-        if draw_cursor {
-            if let Some((px, py, _, _)) = self.pointer_pos() {
+        if draw_cursor
+            && let Some((px, py, _, _)) = self.pointer_pos() {
                 draw_cursor_overlay(&mut img, (px, py), crop, scale_x, scale_y);
             }
-        }
         let mut buf = Vec::with_capacity(64 * 1024);
         match format {
             ImageFormatKind::Jpeg => {

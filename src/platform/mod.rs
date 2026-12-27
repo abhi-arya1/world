@@ -2,12 +2,11 @@
 use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::Result;
 
-pub mod cdp;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{
-    capture_display_image, capture_display_luma, capture_display_rgba, click_global, click_in_window_background,
+    capture_display_image, capture_display_luma, click_global, click_in_window_background,
     close_real_chrome_window, drag_global, key_hold_to_pid, key_to_pid, move_cursor_global,
     open_background_on_rect, open_real_chrome_window_on_rect, scroll_global, scroll_in_window_background,
     type_text_to_pid,
@@ -263,6 +262,7 @@ pub trait DesktopDriver: Send + Sync {
     fn open(&self, target: &str) -> Result<String>;
     fn click(&self, x: i32, y: i32, button: u8, clicks: u8, modifiers: &[String]) -> Result<()>;
     fn move_cursor(&self, x: i32, y: i32, instant: bool) -> Result<()>;
+    #[allow(clippy::too_many_arguments)]
     fn drag(&self, x1: i32, y1: i32, x2: i32, y2: i32, button: u8, ms: u32, modifiers: &[String]) -> Result<()>;
     fn scroll(&self, x: i32, y: i32, dx: i32, dy: i32, modifiers: &[String]) -> Result<()>;
     fn key(&self, combo: &str, count: u8) -> Result<()>;

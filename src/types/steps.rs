@@ -143,42 +143,30 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
         _ => {}
     }
 
-    // Case 5: unified v0.2 ops — collapse overlapping click/press/web_click, fill/web_fill,
-    // paste/paste_lines, key/key_hold, and wait/web_wait onto canonical Step variants while
-    // keeping every legacy op name working seamlessly.
+    // Case 5: normalize click/fill/paste/key convenience forms onto canonical OS-native Step variants.
     match map.get("op").and_then(|v| v.as_str()) {
         Some("click") => {
             let has_xy = map.contains_key("x") || map.contains_key("y");
-            let has_sel = map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
             let has_id = map.get("id").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
             let has_custom_btn = map.contains_key("button")
                 || map.contains_key("clicks")
                 || map.contains_key("count")
                 || map.contains_key("modifiers");
-            if !has_xy && has_sel {
-                map.insert("op".into(), serde_json::Value::String("web_click".into()));
-            } else if !has_xy && has_id && !has_custom_btn {
-                // Plain {op: "click", id: "cdp:3" | "ax-..."} dispatches native AXPress / trusted CDP click
+            if !has_xy && has_id && !has_custom_btn {
                 map.insert("op".into(), serde_json::Value::String("press".into()));
             }
         }
         Some("fill") => {
-            // Forgive common LLM alias `value` alongside canonical `text`
-            if !map.contains_key("text") {
-                if let Some(v) = map.remove("value") {
+            if !map.contains_key("text")
+                && let Some(v) = map.remove("value") {
                     map.insert("text".into(), v);
                 }
-            }
-            let has_sel = map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
             let has_id = map.get("id").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
             let has_query = map.get("query").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty())
                 || map.get("label").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty());
-            if has_sel {
-                map.insert("op".into(), serde_json::Value::String("web_fill".into()));
-            } else if has_id || has_query {
+            if has_id || has_query {
                 map.insert("op".into(), serde_json::Value::String("ax_fill".into()));
             } else {
-                // Fallback when fill has no selector/id/query: paste into focused field
                 map.insert("op".into(), serde_json::Value::String("paste".into()));
             }
         }
@@ -194,16 +182,10 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
         Some("key") => {
             if map.contains_key("ms") {
                 map.insert("op".into(), serde_json::Value::String("key_hold".into()));
-                if !map.contains_key("key") {
-                    if let Some(c) = map.remove("combo") {
+                if !map.contains_key("key")
+                    && let Some(c) = map.remove("combo") {
                         map.insert("key".into(), c);
                     }
-                }
-            }
-        }
-        Some("wait") => {
-            if map.get("selector").and_then(|v| v.as_str()).is_some_and(|s| !s.trim().is_empty()) {
-                map.insert("op".into(), serde_json::Value::String("web_wait".into()));
             }
         }
         Some("open") => {
@@ -211,11 +193,10 @@ pub fn normalize_step_value(val: serde_json::Value) -> serde_json::Value {
             match map.get("wait").cloned() {
                 Some(serde_json::Value::Number(n)) => {
                     map.remove("wait");
-                    if let Some(ms) = n.as_u64() {
-                        if !map.contains_key("timeout_ms") {
+                    if let Some(ms) = n.as_u64()
+                        && !map.contains_key("timeout_ms") {
                             map.insert("timeout_ms".into(), serde_json::Value::Number(ms.into()));
                         }
-                    }
                     let is_http = map
                         .get("target")
                         .and_then(|v| v.as_str())
@@ -390,20 +371,6 @@ pub enum Step {
         #[serde(default)]
         query: Option<String>,
     },
-    /// Chromium only: require exactly one matching, actionable element.
-    WebFill {
-        selector: String,
-        #[serde(alias = "value")]
-        text: String,
-        #[serde(default)]
-        enter: bool,
-    },
-    WebClick { selector: String },
-    WebWait {
-        selector: String,
-        #[serde(default = "default_wait_ms")]
-        timeout_ms: u64,
-    },
     Press {
         #[serde(default)]
         id: Option<String>,
@@ -498,8 +465,6 @@ pub struct RunRequest {
     #[serde(default)]
     pub expect_app: Option<String>,
     #[serde(default)]
-    pub yield_human_ms: Option<u64>,
-    #[serde(default)]
     pub continue_on_error: bool,
     /// Optionally include interactive AX/CDP controls in the response (true | false | "diff").
     #[serde(default)]
@@ -523,8 +488,6 @@ impl RunRequest {
                 Step::Wait { ms: Some(d), .. } => (*d).min(15_000),
                 Step::Wait { window: None, ax: None, timeout_ms, .. } => (*timeout_ms).min(5_000),
                 Step::Wait { timeout_ms, .. } => (*timeout_ms).min(30_000),
-                Step::WebWait { timeout_ms, .. } => (*timeout_ms).clamp(50, 30_000) + 500,
-                Step::WebClick { .. } | Step::WebFill { .. } => 3_000,
                 Step::Open { wait: Some(_), timeout_ms, .. } => (*timeout_ms).min(30_000) + 2_000,
                 Step::Open { .. } => 3_000,
                 Step::Drag { ms, count, gap_ms, .. } => {
@@ -589,8 +552,6 @@ pub struct RunResponse {
     pub scale_y: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ax: Option<Vec<ControlInfo>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ax_unchanged: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ax_note: Option<String>,
 }

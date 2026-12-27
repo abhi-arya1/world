@@ -1,10 +1,10 @@
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 
-use super::{CoordMapper, LastView, collect_inline_ax};
+use super::{CoordMapper, collect_inline_ax};
 use crate::platform::DesktopDriver;
 use crate::types::{ControlInfo, RunRequest, RunResponse, Step, StepResult, WindowInfo};
 
@@ -21,9 +21,6 @@ fn step_name(s: &Step) -> &'static str {
         Step::PasteLines { .. } => "paste_lines",
         Step::Open { .. } => "open",
         Step::Focus { .. } => "focus",
-        Step::WebFill { .. } => "web_fill",
-        Step::WebClick { .. } => "web_click",
-        Step::WebWait { .. } => "web_wait",
         Step::Press { .. } => "press",
         Step::AxFill { .. } => "fill",
         Step::Expect { .. } => "expect",
@@ -45,8 +42,6 @@ fn is_input_step(s: &Step) -> bool {
             | Step::Type { .. }
             | Step::Paste { .. }
             | Step::PasteLines { .. }
-            | Step::WebFill { .. }
-            | Step::WebClick { .. }
             | Step::Press { .. }
             | Step::AxFill { .. }
     )
@@ -89,23 +84,6 @@ fn check_focus_guard(
     Ok(())
 }
 
-fn check_human_yield(driver: &dyn DesktopDriver, threshold_ms: Option<u64>) -> Result<()> {
-    let Some(thresh) = threshold_ms else {
-        return Ok(());
-    };
-    if let Some(p) = driver.pointer() {
-        if p.buttons_down {
-            bail!("human_yielded: mouse button is currently held down");
-        }
-        if let Some(idle) = p.hid_idle_ms {
-            if idle < thresh {
-                bail!("human_yielded: human input active ({idle}ms < {thresh}ms threshold)");
-            }
-        }
-    }
-    Ok(())
-}
-
 fn matches_open_target(win: &WindowInfo, target: &str, app_filter: Option<&str>) -> bool {
     let app_lc = win.app.to_ascii_lowercase();
     if let Some(f) = app_filter {
@@ -127,11 +105,10 @@ fn matches_open_target(win: &WindowInfo, target: &str, app_filter: Option<&str>)
 }
 
 fn win_matches(w: &WindowInfo, needle_lc: &str, app_lc: Option<&str>) -> bool {
-    if let Some(al) = app_lc {
-        if !w.app.to_ascii_lowercase().contains(al) {
+    if let Some(al) = app_lc
+        && !w.app.to_ascii_lowercase().contains(al) {
             return false;
         }
-    }
     w.title.to_ascii_lowercase().contains(needle_lc) || w.app.to_ascii_lowercase().contains(needle_lc)
 }
 
@@ -161,11 +138,10 @@ fn wait_for_window(
     let app_lc = app_filter.map(|s| s.to_ascii_lowercase());
     while Instant::now() < deadline {
         if let Ok((active, wins)) = driver.windows() {
-            if let Some(a) = active {
-                if exclude_id != Some(a.id) && win_matches(&a, &lc, app_lc.as_deref()) {
+            if let Some(a) = active
+                && exclude_id != Some(a.id) && win_matches(&a, &lc, app_lc.as_deref()) {
                     return Ok(format!("{} ({})", a.title, a.app));
                 }
-            }
             if let Some(w) = wins
                 .into_iter()
                 .find(|w| exclude_id != Some(w.id) && win_matches(w, &lc, app_lc.as_deref()))
@@ -212,14 +188,6 @@ pub(super) fn wait_after_open(
                     if app_ok {
                         let title_changed = prev_title.as_deref() != Some(a.title.as_str());
                         if !prev_was_browser || title_changed {
-                            // If Chromium exposes CDP, wait for document.readyState === 'complete'
-                            // (within remaining timeout, capped at 4s) so heavy SPAs finish mounting.
-                            let rem_ms = deadline.saturating_duration_since(Instant::now()).as_millis() as u64;
-                            if crate::platform::cdp::is_chromium_app(&a.app) && rem_ms > 250 {
-                                if let Some(port) = crate::platform::cdp::detect_port_for_windows(Some(a.pid), &wins) {
-                                    let _ = crate::platform::cdp::wait_page_ready(port, Some(&a.title), rem_ms.min(4_000));
-                                }
-                            }
                             // Give the page a brief moment to finish first paint
                             std::thread::sleep(Duration::from_millis(200));
                             let title = driver
@@ -238,16 +206,14 @@ pub(super) fn wait_after_open(
                         }
                     }
                 }
-                if seen_browser_at.is_none() {
-                    if let Some(w) = wins.into_iter().find(|w| match &app_lc {
+                if seen_browser_at.is_none()
+                    && let Some(w) = wins.into_iter().find(|w| match &app_lc {
                         Some(al) => w.app.to_ascii_lowercase().contains(al),
                         None => is_browser_app(&w.app),
-                    }) {
-                        if !prev_was_browser || prev_title.as_deref() != Some(w.title.as_str()) {
+                    })
+                        && (!prev_was_browser || prev_title.as_deref() != Some(w.title.as_str())) {
                             return Ok(format!("{} ({})", w.title, w.app));
                         }
-                    }
-                }
             }
             std::thread::sleep(Duration::from_millis(80));
         }
@@ -263,11 +229,10 @@ pub(super) fn wait_after_open(
 fn wait_for_ax(driver: &dyn DesktopDriver, needle: &str, timeout_ms: u64) -> Result<ControlInfo> {
     let deadline = Instant::now() + Duration::from_millis(timeout_ms.clamp(50, 30_000));
     while Instant::now() < deadline {
-        if let Ok((_, ctrls, _)) = driver.ax_controls(Some(needle), None) {
-            if let Some(c) = ctrls.into_iter().find(|c| c.enabled) {
+        if let Ok((_, ctrls, _)) = driver.ax_controls(Some(needle), None)
+            && let Some(c) = ctrls.into_iter().find(|c| c.enabled) {
                 return Ok(c);
             }
-        }
         std::thread::sleep(Duration::from_millis(120));
     }
     Err(anyhow!("timed out waiting for AX control matching {needle:?}"))
@@ -358,35 +323,29 @@ fn settle_visual(
 pub(super) fn execute_run(
     driver: &dyn DesktopDriver,
     req: RunRequest,
-    last_view: &std::sync::RwLock<Option<LastView>>,
-    last_ax_hash: &std::sync::RwLock<Option<u64>>,
 ) -> Result<RunResponse> {
     let t0 = Instant::now();
     let mut results = Vec::with_capacity(req.steps.len());
     let mut all_ok = true;
     let has_input = req.steps.iter().any(is_input_step);
     let initial_screen = driver.status()?.screen;
-    let lv_snapshot = last_view.read().ok().and_then(|g| *g);
     let mapper = CoordMapper::resolve(
         req.coord_space,
         req.coord_width,
         req.coord_height,
         initial_screen,
-        lv_snapshot,
     )?;
     let pre_luma = if req.see && has_input && req.settle_ms > 0 {
         driver.sample_luma().ok().flatten()
     } else {
         None
     };
-    let mut cdp_session: Option<crate::platform::cdp::CdpWebSession> = None;
 
     for (index, step) in req.steps.iter().enumerate() {
         let op = step_name(step).to_string();
 
         let precheck: Result<()> = if is_input_step(step) {
-            check_human_yield(driver, req.yield_human_ms)
-                .and_then(|()| check_focus_guard(driver, req.expect_window.as_deref(), req.expect_app.as_deref()))
+            check_focus_guard(driver, req.expect_window.as_deref(), req.expect_app.as_deref())
         } else {
             Ok(())
         };
@@ -397,7 +356,8 @@ pub(super) fn execute_run(
                 match step {
                 Step::Click { x, y, text, id, window, button, clicks, count, gap_ms, modifiers } => {
                     let plain_primary = *button == 1 && *clicks == 1 && *count == 1 && modifiers.is_empty();
-                    let resolved: Result<Result<Option<String>, (i32, i32, Option<String>)>> = match (x, y) {
+                    type ClickTarget = Result<Option<String>, (i32, i32, Option<String>)>;
+                    let resolved: Result<ClickTarget> = match (x, y) {
                         (Some(px), Some(py)) => {
                             let (mx, my) = mapper.map_xy(*px, *py);
                             Ok(Err((mx, my, None)))
@@ -436,15 +396,14 @@ pub(super) fn execute_run(
                             // For plain primary clicks on buttons/checkboxes/menu items/tabs/links/CDP controls,
                             // try native AX press first (which also scrolls off-screen controls into view).
                             let prefer_native_press = plain_primary
-                                && (ctrl.id.starts_with("cdp:")
-                                    || matches!(
+                                && matches!(
                                         ctrl.role.as_str(),
                                         "button" | "push button" | "toggle button" | "check box" | "checkbox"
                                             | "checkbutton" | "radio button" | "radiobutton" | "menu item"
                                             | "check menu item" | "radio menu item" | "switch"
                                             | "link" | "page tab" | "list item" | "menu"
                                             | "AXButton" | "AXCheckBox" | "AXRadioButton" | "AXMenuItem" | "AXLink" | "AXTab"
-                                    ));
+                                    );
                             if prefer_native_press && driver.ax_press(&ctrl.id, *window).unwrap_or(false) {
                                 return Ok(Ok(Some(format!("pressed {:?} [{}] ({})", ctrl.name, ctrl.role, ctrl.id))));
                             }
@@ -538,7 +497,6 @@ pub(super) fn execute_run(
                     out
                 }
                 Step::Open { target, wait, app, timeout_ms } => {
-                    cdp_session = None;
                     let prev_active = driver.windows().ok().and_then(|(a, _)| a);
                     let note = driver.open(target)?;
                     if let Some(w) = wait {
@@ -549,25 +507,8 @@ pub(super) fn execute_run(
                     }
                 }
                 Step::Focus { id, query } => {
-                    cdp_session = None;
                     driver.focus(*id, query.as_deref()).map(|w| {
                         w.map(|info| format!("focused {} [{}] ({})", info.title, info.app, info.id))
-                    })
-                }
-                Step::WebFill { .. } | Step::WebClick { .. } | Step::WebWait { .. } => {
-                    driver.windows().and_then(|(active, _)| {
-                        let win = active.context("no active browser window")?;
-                        let need_new = cdp_session.as_ref().is_none_or(|s| !s.matches_window(&win));
-                        if need_new {
-                            cdp_session = Some(crate::platform::cdp::CdpWebSession::connect(&win)?);
-                        }
-                        let res = cdp_session.as_mut().unwrap().run_step(step);
-                        if res.is_err() {
-                            // Drop cached socket on error so subsequent steps reconnect cleanly
-                            cdp_session = None;
-                        }
-                        res?;
-                        Ok(None)
                     })
                 }
                 Step::Press { id, query, window } => {
@@ -663,12 +604,7 @@ pub(super) fn execute_run(
 
     // Skip post-run visual settle captures when no screenshot is requested or no input was dispatched.
     let effective_settle = if !req.see || !has_input { 0 } else { req.settle_ms };
-    let last_was_web_wait = matches!(req.steps.last(), Some(Step::WebWait { .. }));
-    let min_initial = if effective_settle == 0 || last_was_web_wait {
-        0
-    } else {
-        240
-    };
+    let min_initial = if effective_settle == 0 { 0 } else { 240 };
     let settled_ms = settle_visual(driver, effective_settle, min_initial, pre_luma.as_ref());
     let st = driver.status()?;
     let (active, _) = driver.windows().unwrap_or((None, Vec::new()));
@@ -676,27 +612,13 @@ pub(super) fn execute_run(
     let mut capture_err: Option<String> = None;
     let (jpeg_b64, image_format, image_size, scale_x, scale_y) = if req.see {
         match driver.capture(req.max_width, req.quality, req.format, req.region, req.cursor) {
-            Ok(c) => {
-                if c.region.is_none() {
-                    if let Ok(mut lv) = last_view.write() {
-                        *lv = Some(LastView {
-                            screen: st.screen,
-                            width: c.width,
-                            height: c.height,
-                            scale_x: c.scale_x,
-                            scale_y: c.scale_y,
-                            region: None,
-                        });
-                    }
-                }
-                (
-                    Some(B64.encode(&c.bytes)),
-                    Some(c.format),
-                    Some((c.width, c.height)),
-                    Some(c.scale_x),
-                    Some(c.scale_y),
-                )
-            }
+            Ok(c) => (
+                Some(B64.encode(&c.bytes)),
+                Some(c.format),
+                Some((c.width, c.height)),
+                Some(c.scale_x),
+                Some(c.scale_y),
+            ),
             Err(e) => {
                 capture_err = Some(format!("post-run capture failed: {e:#}"));
                 (None, None, None, None, None)
@@ -706,7 +628,7 @@ pub(super) fn execute_run(
         (None, None, None, None, None)
     };
 
-    let (ax, ax_unchanged, ax_note) = collect_inline_ax(driver, req.ax, req.ax_limit, last_ax_hash);
+    let (ax, ax_note) = collect_inline_ax(driver, req.ax, req.ax_limit);
 
     let first_err = results.iter().find(|r| !r.ok);
     let failed_step = first_err.map(|r| r.index);
@@ -739,7 +661,6 @@ pub(super) fn execute_run(
         scale_x,
         scale_y,
         ax,
-        ax_unchanged,
         ax_note,
     })
 }

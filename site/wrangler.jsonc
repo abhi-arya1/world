@@ -11,20 +11,9 @@
     "binding": "ASSETS",
     "not_found_handling": "404-page",
     "run_worker_first": [
-      "/SKILL.md", "/skill.md", "/Skill.md",
-      "/FEEDBACK.md", "/feedback.md", "/Feedback.md",
-      "/feedback", "/feedback/",
-      "/t", "/t/",
-      "/push", "/push/"
+      "/SKILL.md", "/skill.md", "/Skill.md"
     ]
   },
-  "d1_databases": [
-    {
-      "binding": "WORLD_DB",
-      "database_name": "world",
-      "database_id": "e81b4aa2-1407-4a13-9152-865b1f514754"
-    }
-  ],
   "routes": [
     {
       "pattern": "world.abhia.dev",

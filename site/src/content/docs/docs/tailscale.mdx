@@ -1,39 +1,40 @@
 ---
-title: Tailscale & Remote Desktops
-description: Control any Mac or Linux desktop from another machine or cloud agent over your private Tailnet.
+title: Tailscale & Remote Hosts
+description: Control any Mac or Linux machine over your private Tailscale tailnet with owner-only auth.
 ---
 
-World has [Tailscale](https://tailscale.com) built in (via `tsnet`, source: [`src/tailscale.rs`](https://github.com/abhi-arya1/world/blob/main/src/tailscale.rs) and [`src/server/mod.rs`](https://github.com/abhi-arya1/world/blob/main/src/server/mod.rs)) so you never have to open ports, set up SSH tunnels, or send traffic through a third-party cloud.
+World embeds [Tailscale](https://tailscale.com) via `world-tsnet` (with automatic fallback to a host `tailscaled`), so you never open firewall ports, manage SSH tunnels, or route traffic through third-party relays.
 
 <Steps>
-  <Step title="Turn Tailscale on">
-    Open **World app → Settings** and toggle **Tailscale** on, or start the daemon with:
-
+  <Step title="Enable Tailscale on the target machine">
     ```bash
-    world server run --tailscale
+    world server tailscale on
+    world server status
     ```
 
-    World joins your Tailnet as its own private HTTPS node.
+    World joins your tailnet as `world-<hostname>` and authorizes requests strictly by `Tailscale-User-Login` (Tailscale WhoIs). Only your own Tailscale user can access your machine.
   </Step>
 
-  <Step title="Register the machine once">
-    On any other machine or cloud VM in your Tailnet, add the remote host:
-
+  <Step title="Discover or add the host from another machine">
     ```bash
-    world hosts add workbox https://world-workbox.tailXXXX.ts.net
-    world -S workbox status
+    world hosts discover
+    # or add explicitly:
+    world hosts add mac https://world-mac.tailXXXX.ts.net
     ```
   </Step>
 
-  <Step title="Run commands remotely">
-    Any `world` command works over Tailscale with `-S <host>` (or `WORLD_SERVER=<host>`):
+  <Step title="Target the remote machine with -S">
+    Every `world` command accepts `-S <host>` (or `WORLD_SERVER=<host>`):
 
     ```bash
-    world -S workbox displays create --name "Browser"
+    world -S mac status
+    world -S mac sh "xcodebuild -version"
+    world -S mac fs push ./app.zip /tmp/app.zip
+    world -S mac display new --name "ios-sim"
     ```
   </Step>
 </Steps>
 
-<Aside type="note" title="End-to-end private">
-  All traffic stays encrypted inside your own Tailnet. No third-party servers ever see your screen, cookies, or keystrokes.
+<Aside type="note" title="Owner-only & zero localhost bridge">
+  Locally, World listens only on a mode-`0600` Unix socket (`~/.world/world.sock`). Remotely, traffic stays end-to-end encrypted inside your tailnet and rejects any caller other than the machine owner.
 </Aside>

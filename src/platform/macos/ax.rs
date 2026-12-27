@@ -10,9 +10,8 @@ use super::ffi::{
 };
 use super::input::ensure_ax;
 use super::windows::snapshot_windows;
-use crate::platform::cdp;
 use crate::types::{ControlInfo, Rect, WindowInfo};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, bail};
 use std::collections::HashMap;
 use std::ptr;
 
@@ -143,23 +142,24 @@ fn control_id_hash(role: &str, name: &str, bounds: Option<Rect>, idx: usize) -> 
     };
     feed(role.as_bytes());
     feed(name.as_bytes());
-    if name.trim().is_empty() {
-        if let Some(b) = bounds {
+    if name.trim().is_empty()
+        && let Some(b) = bounds {
             feed(&b.x.to_le_bytes());
             feed(&b.y.to_le_bytes());
             feed(&b.w.to_le_bytes());
             feed(&b.h.to_le_bytes());
         }
-    }
     feed(&(idx as u64).to_le_bytes());
     format!("ax-{:08x}", (h & 0xFFFF_FFFF) as u32)
 }
+
+type ControlKey = (String, String, Option<(i32, i32, i32, i32)>);
 
 struct AxScanner {
     elem_type: CFTypeID,
     remaining: usize,
     controls: Vec<ControlInfo>,
-    seen_counts: HashMap<(String, String, Option<(i32, i32, i32, i32)>), usize>,
+    seen_counts: HashMap<ControlKey, usize>,
 }
 
 impl AxScanner {
@@ -206,8 +206,8 @@ impl AxScanner {
         {
             return;
         }
-        if let Some(children) = ax_copy_attr(elem, "AXChildren") {
-            if unsafe { CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() } {
+        if let Some(children) = ax_copy_attr(elem, "AXChildren")
+            && unsafe { CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() } {
                 let n = unsafe { CFArrayGetCount(children.as_ptr()) };
                 for i in 0..n {
                     if self.remaining == 0 || self.controls.len() >= MAX_AX_CONTROLS {
@@ -216,7 +216,6 @@ impl AxScanner {
                     self.visit(unsafe { CFArrayGetValueAtIndex(children.as_ptr(), i) }, depth + 1);
                 }
             }
-        }
     }
 }
 
@@ -224,7 +223,7 @@ struct AxPressFinder<'a> {
     elem_type: CFTypeID,
     target_id: &'a str,
     remaining: usize,
-    seen_counts: HashMap<(String, String, Option<(i32, i32, i32, i32)>), usize>,
+    seen_counts: HashMap<ControlKey, usize>,
     found: Option<CfOwned>,
 }
 
@@ -264,8 +263,8 @@ impl<'a> AxPressFinder<'a> {
         if sensitive || depth >= MAX_AX_DEPTH || self.remaining == 0 {
             return;
         }
-        if let Some(children) = ax_copy_attr(elem, "AXChildren") {
-            if unsafe { CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() } {
+        if let Some(children) = ax_copy_attr(elem, "AXChildren")
+            && unsafe { CFGetTypeID(children.as_ptr()) == CFArrayGetTypeID() } {
                 let n = unsafe { CFArrayGetCount(children.as_ptr()) };
                 for i in 0..n {
                     if self.found.is_some() || self.remaining == 0 {
@@ -274,7 +273,6 @@ impl<'a> AxPressFinder<'a> {
                     self.visit(unsafe { CFArrayGetValueAtIndex(children.as_ptr(), i) }, depth + 1);
                 }
             }
-        }
     }
 }
 
@@ -303,6 +301,11 @@ fn ax_window_for_id(window_id: u32, wins: &[WindowInfo]) -> Option<CfOwned> {
     CfOwned::new(win_el)
 }
 
+fn is_chromium_app(app: &str) -> bool {
+    let lc = app.to_ascii_lowercase();
+    lc.contains("chrome") || lc.contains("chromium") || lc.contains("brave") || lc.contains("edge") || lc.contains("arc")
+}
+
 pub(super) fn list_controls(
     query: Option<&str>,
     window_id: Option<u32>,
@@ -313,42 +316,23 @@ pub(super) fn list_controls(
     } else {
         active.clone()
     };
-    let try_cdp = |tw: &WindowInfo| -> Option<(Vec<ControlInfo>, String)> {
-        if !cdp::is_chromium_app(&tw.app) {
-            return None;
-        }
-        let port = cdp::detect_port_for_windows(Some(tw.pid), &wins)?;
-        let (ctrls, note) = cdp::list_controls(port, Some(tw), query).ok()?;
-        (!ctrls.is_empty()).then_some((ctrls, note))
-    };
     if unsafe { AXIsProcessTrusted() } == 0 {
-        if let Some(ref tw) = inspected_info {
-            if let Some((cdp_controls, cdp_note)) = try_cdp(tw) {
-                return Ok((inspected_info, cdp_controls, Some(cdp_note)));
-            }
-        }
         return Ok((
             inspected_info,
             Vec::new(),
             Some("Accessibility permission not granted".into()),
         ));
     }
-    if let Some(ref tw) = inspected_info {
-        if cdp::is_chromium_app(&tw.app) {
+    if let Some(ref tw) = inspected_info
+        && is_chromium_app(&tw.app) {
             ensure_ax_enhanced_ui(tw.pid);
         }
-    }
     let target_win = if let Some(wid) = window_id {
         ax_window_for_id(wid, &wins)
     } else {
         live_ax_focus().map(|(_, w)| w)
     };
     let Some(win) = target_win else {
-        if let Some(ref tw) = inspected_info {
-            if let Some((cdp_controls, cdp_note)) = try_cdp(tw) {
-                return Ok((inspected_info, cdp_controls, Some(cdp_note)));
-            }
-        }
         let msg = if let Some(wid) = window_id {
             format!("Window {wid} did not expose an Accessibility element")
         } else {
@@ -371,15 +355,6 @@ pub(super) fn list_controls(
                 || c.id.eq_ignore_ascii_case(&needle)
         });
     }
-    if let Some(ref tw) = inspected_info {
-        if let Some((cdp_controls, cdp_note)) = try_cdp(tw) {
-            if scanner.controls.is_empty() {
-                return Ok((inspected_info, cdp_controls, Some(cdp_note)));
-            }
-            scanner.controls.extend(cdp_controls);
-            return Ok((inspected_info, scanner.controls, Some(format!("macOS AX + {cdp_note}"))));
-        }
-    }
     Ok((inspected_info, scanner.controls, None))
 }
 
@@ -388,16 +363,6 @@ pub(super) fn press_control(
     window_id: Option<u32>,
     click_fallback: impl FnOnce(i32, i32) -> Result<()>,
 ) -> Result<bool> {
-    if id.starts_with("cdp:") {
-        let (active, wins) = snapshot_windows()?;
-        let target = window_id
-            .and_then(|wid| wins.iter().find(|w| w.id == wid).cloned())
-            .or(active);
-        if let Some(port) = cdp::detect_port_for_windows(target.as_ref().map(|w| w.pid), &wins) {
-            return cdp::press_control(port, target.as_ref(), id);
-        }
-        return Ok(false);
-    }
     ensure_ax()?;
     let target_win = if let Some(wid) = window_id {
         let (_, wins) = snapshot_windows()?;
@@ -440,35 +405,6 @@ pub(super) fn fill_control(
     click_paste_fallback: impl FnOnce(i32, i32) -> Result<()>,
     press_enter: impl FnOnce() -> Result<()>,
 ) -> Result<String> {
-    if id.starts_with("cdp:") {
-        let (active, wins) = snapshot_windows()?;
-        let target = window_id
-            .and_then(|wid| wins.iter().find(|w| w.id == wid).cloned())
-            .or(active);
-        if let Some(port) = cdp::detect_port_for_windows(target.as_ref().map(|w| w.pid), &wins) {
-            let (ctrls, _) = cdp::list_controls(port, target.as_ref(), None)?;
-            let ctrl = ctrls
-                .into_iter()
-                .find(|c| c.id == id)
-                .ok_or_else(|| anyhow!("CDP control {id} not found"))?;
-            if let Some(sel) = ctrl.selector {
-                if let Some(ref tw) = target {
-                    let mut sess = cdp::CdpWebSession::connect(tw)?;
-                    sess.run_step(&crate::types::Step::WebFill {
-                        selector: sel.clone(),
-                        text: text.to_string(),
-                        enter,
-                    })?;
-                    return Ok(format!("filled {id} ({sel}) via CDP"));
-                }
-            }
-            if let Some(b) = ctrl.bounds {
-                click_paste_fallback(b.x + b.w / 2, b.y + b.h / 2)?;
-                return Ok(format!("filled {id} via click+paste"));
-            }
-        }
-        bail!("CDP control {id} not found");
-    }
     ensure_ax()?;
     let target_win = if let Some(wid) = window_id {
         let (_, wins) = snapshot_windows()?;

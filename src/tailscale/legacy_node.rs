@@ -150,11 +150,10 @@ pub(super) async fn start_legacy_tailscaled(
     }
 
     let st_json = localapi_get_on(&ts_sock, "/localapi/v0/status").await?;
-    if auth_url.is_none() {
-        if let Some(u) = st_json["AuthURL"].as_str().filter(|s| !s.is_empty()) {
+    if auth_url.is_none()
+        && let Some(u) = st_json["AuthURL"].as_str().filter(|s| !s.is_empty()) {
             auth_url = Some(u.to_string());
         }
-    }
     let identity = parse_status_value(&st_json).ok().map(|(me, _)| me);
     let serve_url = if let Some(ref me) = identity {
         wire_managed_node_serve(tailscale_cli, &ts_sock, serve_sock, me, port).await
@@ -186,12 +185,11 @@ pub(super) async fn poll_legacy_login(
         let Ok(st_json) = localapi_get_on(ts_sock, "/localapi/v0/status").await else {
             continue;
         };
-        if let Some(u) = st_json["AuthURL"].as_str().filter(|s| !s.is_empty()) {
-            if last_auth.as_deref() != Some(u) {
+        if let Some(u) = st_json["AuthURL"].as_str().filter(|s| !s.is_empty())
+            && last_auth.as_deref() != Some(u) {
                 last_auth = Some(u.to_string());
                 on_auth_url(u.to_string());
             }
-        }
         if let Ok((me, _)) = parse_status_value(&st_json) {
             let url = wire_managed_node_serve(tailscale_cli, ts_sock, serve_sock, &me, port)
                 .await

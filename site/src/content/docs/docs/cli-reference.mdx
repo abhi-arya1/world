@@ -1,93 +1,64 @@
 ---
 title: CLI Reference
-description: Core World CLI commands, global flags, and back-compat aliases.
+description: Complete World v0.6.0 CLI reference and global flags.
 ---
 
-World organizes computer control into ~14 orthogonal commands. Every interaction command accepts `-D <display_id>` to target an isolated virtual display and `--json` for machine-readable output.
+Every command supports `--json` for structured output, `-S <host>` to target a remote Tailscale machine, and `-D <id>` to target an isolated virtual display.
 
-## Global flags
+## Global Flags
 
-| Flag | What it does |
+| Flag | Description |
 | --- | --- |
-| `-D, --display <id>` | Scope any command to an isolated display (or set `WORLD_DISPLAY`) |
-| `-S, --server <host>` | Target a remote Tailscale host (or set `WORLD_SERVER`) |
+| `-S, --host <name\|ip\|url>` | Target a remote Tailscale host (or set `WORLD_SERVER`) |
+| `-D, --display <id>` | Scope command to an isolated display (or set `WORLD_DISPLAY`) |
 | `--json` | Emit machine-readable JSON output |
+| `--timeout <duration>` | Request timeout (`500ms`, `30s`, `5m`) |
 
-## Observe & act
+## Shell, Files & Clipboard
 
-| Command | What it does |
-| --- | --- |
-| `world [-D <id>] see [--ax] [--windows] [-o shot.jpg]` | Capture the screen, accessibility tree, and window list |
-| `world [-D <id>] do "<step>" [--then ax\|diff\|see\|none]` | Run one or more batched steps (`-s`) with semantic targets (`@e12`, `ax-...`, `cdp:N`, CSS selectors) |
-| `world [-D <id>] open <target> [--wait <str>]` | Open a URL, app, or file (and optionally wait for load/text) |
-
-## Shell & files
-
-| Command | What it does |
+| Command | Description |
 | --- | --- |
 | `world sh "<cmd>"` | Run a shell command on the local or remote machine |
-| `world fs read <path>` | Read a file cleanly without shell-quoting issues |
+| `world fs read <path>` | Read a file |
 | `world fs write <path> <text>` | Write text to a file |
-| `world fs push <local> <remote>` | Copy a local file to a remote host |
-| `world fs pull <remote> <local>` | Copy a remote file to the local machine |
+| `world fs push <local> <remote>` | Upload a local file to a remote host |
+| `world fs pull <remote> <local>` | Download a remote file to the local machine |
+| `world clipboard [set <text>]` | Get or set the system clipboard |
 
-## Virtual displays
+## Observe & Act
 
-`world display` handles virtual display lifecycle only. Once created, pass `-D <id>` to `see`, `do`, `open`, and `web`.
-
-| Command | What it does |
+| Command | Description |
 | --- | --- |
-| `world display ls` | List active isolated displays (including `control: agent\|human` and CDP port) |
-| `world display new [--name <name>]` | Create a new isolated display with a managed window manager and Chrome CDP |
-| `world display rm <id>` | Close and remove a display |
-| `world display takeover <id>` | Pause agent input (returns HTTP 423 to agents) and hand control to the human |
-| `world display handback <id>` | Return control of the display to the agent |
+| `world status` | Daemon status, screen dimensions, Tailscale info |
+| `world windows` | List visible windows |
+| `world see [--ax] [-o shot.jpg]` | Capture screen JPEG and/or native accessibility tree |
+| `world ax [--query <str>]` | Query native macOS AX / Linux AT-SPI controls |
+| `world open <target>` | Open a URL, app, or file |
+| `world focus <app>` | Focus an application or window |
+| `world do -s "<step>" [--then ax\|see\|none]` | Run batched actions with semantic targets |
+| `world run <steps-json>` | Run structured JSON step batches |
 
-## Browser DOM & authenticated fetch
+## Virtual Displays & Recording
 
-| Command | What it does |
+| Command | Description |
 | --- | --- |
-| `world [-D <id>] web dom` | Inspect compact interactive DOM/ARIA elements in Chrome |
-| `world [-D <id>] web eval "<js>"` | Evaluate JavaScript in the active tab |
-| `world [-D <id>] web click <selector>` | Click an element by CSS selector or handle |
-| `world [-D <id>] web fill <selector> <text>` | Fill a form field by CSS selector or handle |
-| `world web fetch <url>` | Make an authenticated request through your live Chrome session |
-| `world web captures` | List captured API requests from the browser extension |
+| `world display ls` | List active virtual displays |
+| `world display new [--name <name>]` | Create a new isolated virtual display |
+| `world display rm <id>` | Destroy a virtual display |
+| `world display takeover <id>` | Lock display to human control (agents get HTTP `423`) |
+| `world display handback <id>` | Return display control to agents |
+| `world display record start <id> [--out <mp4>]` | Start recording frames + `trace.jsonl` |
+| `world display record status <id>` | Show active recording status |
+| `world display record stop <id>` | Stop recording and finalize MP4 / trace |
 
-## Events, notifications & approvals
+## Daemon, Hosts & Maintenance
 
-| Command | What it does |
+| Command | Description |
 | --- | --- |
-| `world event kinds` | Print all 28 event kinds and payload schemas |
-| `world event tail [--where key=val]` | Stream recent OS, browser, display, and widget events |
-| `world event wait -k <kind> [--where key=val] [--timeout 15s]` | Block until a matching event fires (no sleep loops) |
-| `world event watch [--where key=val]` | Stream live events as they happen |
-| `world notify --title "..." --body "..." [--dedupe-key <k>]` | Send desktop + iOS APNs push notification with a delivery report |
-| `world approve "<title>" [--detail "..."]` | Pause for explicit human approval before a sensitive action |
-
-## Mobile widgets, hosts, mods & server
-
-| Command | What it does |
-| --- | --- |
-| `world widget schema\|ls\|set\|get\|rm` | Print widget JSON Schema, manage iOS Home Screen widgets, or preview in terminal (`--preview`) |
-| `world host ls\|use\|add` | List, switch, or save remote Tailscale machines |
-| `world mod ls\|init\|enable\|disable` | Manage reversible local browser, event, and HUD mods |
-| `world server status\|start\|stop\|run` | Inspect or control the local World daemon |
-| `world pair` | Print a `world://pair` link and QR code for World iOS |
-| `world skill show\|setup\|status\|remove` | Install or check the bundled agent `SKILL.md` |
-| `world config show\|open\|theme` | Inspect or edit `~/.world/config.js` |
-| `world update` | Update World to the latest release |
-
-## Back-compat aliases
-
-Legacy plural and verb-first commands remain available as hidden aliases so existing scripts keep working:
-
-- `world displays list|create|destroy|open|see|input` → `world display ls|new|rm` and `world -D <id> open|see|do`
-- `world widgets list|set|delete|schema` → `world widget ls|set|rm|schema`
-- `world events ...` → `world event ...`
-- `world hosts ...` → `world host ...`
-- `world mods ...` → `world mod ...`
-- `world run`, `world click`, `world type`, `world key` → `world do`
-- `world ax`, `world windows` → `world see --ax`, `world see --windows`
-- `world read`, `world write`, `world push`, `world pull` → `world fs read|write|push|pull`
-- `world browser-fetch` → `world web fetch`
+| `world server start \| stop \| status \| run` | Manage the background daemon |
+| `world server tailscale on \| off \| status` | Toggle owner-only Tailscale remote access |
+| `world hosts ls \| add \| rm \| discover \| check` | Manage remote Tailscale hosts |
+| `world setup` | Install agent skills and configure local PATH symlink |
+| `world doctor` | Check daemon, permissions, Xvfb/WM, and Tailscale health |
+| `world skill` | Print the embedded agent skill Markdown |
+| `world update` | Self-update `world` and `world-tsnet` with SHA-256 verification |

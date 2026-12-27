@@ -377,6 +377,7 @@ fn post_event_to_pid_bg(pid: i32, event: CGEventRef) {
 /// to pid via CGEventPostToPid / SLEventPostToPid.
 ///
 /// This NEVER moves the hardware cursor and NEVER changes the frontmost app or active window.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn click_in_window_background(
     pid: u32,
     window_id: u32,
@@ -492,6 +493,7 @@ pub(crate) fn click_in_window_background(
 
 /// Deliver a zero-cursor, zero-focus-steal scroll wheel event directly to a window's PID
 /// on a virtual display by tagging the CGEvent with window location and fields 91/92.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn scroll_in_window_background(
     pid: u32,
     window_id: u32,

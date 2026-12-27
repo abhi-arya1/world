@@ -319,6 +319,7 @@ unsafe extern "C" {
     ) -> AXError;
 }
 
+#[allow(clippy::duplicated_attributes)]
 #[link(name = "AppKit", kind = "framework")]
 #[link(name = "Foundation", kind = "framework")]
 unsafe extern "C" {

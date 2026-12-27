@@ -540,7 +540,7 @@ mod tests {
         assert!(is_managed_by_world(&rendered));
         assert!(rendered.contains("world display new"));
         assert!(rendered.contains("world do"));
-        assert!(rendered.contains("world widget schema"));
+        assert!(rendered.contains("world fs push"));
     }
 
     #[test]

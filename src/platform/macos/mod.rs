@@ -12,7 +12,7 @@ mod pasteboard;
 mod virtual_display;
 mod windows;
 
-pub(crate) use capture::{capture_display_image, capture_display_luma, capture_display_rgba};
+pub(crate) use capture::{capture_display_image, capture_display_luma};
 pub(crate) use launch::{
     close_real_chrome_window, open_background_on_rect, open_real_chrome_window_on_rect,
 };

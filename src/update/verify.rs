@@ -89,11 +89,10 @@ pub(super) fn verify_release_checksum(
     );
     let mut manifest_text: Option<String> = None;
 
-    if sums_path.is_file() || download_file(&sums_url, &sums_path, 30).is_ok() {
-        if let Ok(raw) = std::fs::read_to_string(&sums_path) {
+    if (sums_path.is_file() || download_file(&sums_url, &sums_path, 30).is_ok())
+        && let Ok(raw) = std::fs::read_to_string(&sums_path) {
             manifest_text = Some(raw);
         }
-    }
 
     let mut expected = manifest_text
         .as_deref()
@@ -105,11 +104,10 @@ pub(super) fn verify_release_checksum(
             "https://github.com/{}/releases/download/{tag}/{asset}.sha256",
             repo()
         );
-        if download_file(&per_asset_url, &per_asset_path, 30).is_ok() {
-            if let Ok(raw) = std::fs::read_to_string(&per_asset_path) {
+        if download_file(&per_asset_url, &per_asset_path, 30).is_ok()
+            && let Ok(raw) = std::fs::read_to_string(&per_asset_path) {
                 expected = parse_sha256_manifest(&raw, asset);
             }
-        }
     }
 
     let Some(expected_hash) = expected else {

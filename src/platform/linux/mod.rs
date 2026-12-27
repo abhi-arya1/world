@@ -98,15 +98,10 @@ impl X11State {
 pub struct Platform {
     pub(super) display: String,
     state: Arc<Mutex<Option<X11State>>>,
-    cdp_port: Option<u16>,
 }
 
 impl Platform {
     pub fn connect(display: Option<&str>) -> Result<Self> {
-        Self::connect_with_cdp_port(display, None)
-    }
-
-    pub fn connect_with_cdp_port(display: Option<&str>, cdp_port: Option<u16>) -> Result<Self> {
         let disp = display
             .map(str::to_string)
             .or_else(|| std::env::var("DISPLAY").ok().filter(|s| !s.is_empty()))
@@ -116,13 +111,7 @@ impl Platform {
         Ok(Self {
             display: disp,
             state: Arc::new(Mutex::new(initial)),
-            cdp_port,
         })
-    }
-
-    pub(super) fn resolve_cdp_port(&self, target_pid: Option<u32>, wins: &[WindowInfo]) -> Option<u16> {
-        self.cdp_port
-            .or_else(|| super::cdp::detect_port_for_windows(target_pid, wins))
     }
 
     pub(super) fn with_x11<T>(&self, f: impl FnOnce(&X11State) -> Result<T>) -> Result<T> {

@@ -111,13 +111,12 @@ fn ensure_extended_and_preserve_main(prev_main: CGDirectDisplayID, virt_id: CGDi
                 let mut cfg: CGDisplayConfigRef = std::ptr::null_mut();
                 if CGBeginDisplayConfiguration(&mut cfg) == K_CG_ERROR_SUCCESS && !cfg.is_null() {
                     let mut ok = true;
-                    if main_mirrors == virt_id || main_in_mirror {
-                        if CGConfigureDisplayMirrorOfDisplay(cfg, prev_main, K_CG_NULL_DIRECT_DISPLAY)
+                    if (main_mirrors == virt_id || main_in_mirror)
+                        && CGConfigureDisplayMirrorOfDisplay(cfg, prev_main, K_CG_NULL_DIRECT_DISPLAY)
                             != K_CG_ERROR_SUCCESS
                         {
                             ok = false;
                         }
-                    }
                     if virt_in_mirror {
                         let _ = CGConfigureDisplayMirrorOfDisplay(cfg, virt_id, K_CG_NULL_DIRECT_DISPLAY);
                     }
@@ -380,50 +379,6 @@ impl Drop for VirtualDisplayHandle {
             self.queue = std::ptr::null_mut();
         }
     }
-}
-
-/// Launch an isolated macOS Google Chrome instance routed through `egress_proxy_port`
-/// on the virtual display rect so `--allow-domains` is enforced at the network egress layer.
-pub(super) fn launch_proxied_chrome_on_rect(
-    display_id: &str,
-    url: &str,
-    proxy_port: u16,
-    x: i32,
-    y: i32,
-    w: u32,
-    h: u32,
-) -> Result<(String, u32)> {
-    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
-    ensure!(
-        std::path::Path::new(chrome).exists(),
-        "Google Chrome not found at {chrome}"
-    );
-    let profile_dir = crate::config::world_dir()
-        .join("displays")
-        .join(display_id)
-        .join("chrome-profile");
-    let _ = std::fs::create_dir_all(&profile_dir);
-    let profile = profile_dir.to_string_lossy().into_owned();
-    let child = std::process::Command::new(chrome)
-        .args([
-            &format!("--user-data-dir={profile}"),
-            &format!("--proxy-server=http://127.0.0.1:{proxy_port}"),
-            "--no-first-run",
-            "--no-default-browser-check",
-            &format!("--window-position={x},{y}"),
-            &format!("--window-size={w},{h}"),
-            "--new-window",
-            url,
-        ])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    let pid = child.id();
-    Ok((
-        format!("opened {url} in isolated Chrome via egress proxy 127.0.0.1:{proxy_port}"),
-        pid,
-    ))
 }
 
 pub fn display_bounds(display_id: CGDirectDisplayID) -> Option<(i32, i32, u32, u32)> {

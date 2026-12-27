@@ -49,11 +49,12 @@ pub(crate) enum FsCmd {
 pub(crate) async fn handle_fs(
     cmd: FsCmd,
     server_arg: Option<&str>,
+    display_arg: Option<&str>,
     timeout: Duration,
     autostart: bool,
     json_mode: bool,
 ) -> Result<()> {
-    let c = Client::resolve(server_arg, timeout, autostart).await?;
+    let c = Client::resolve(server_arg, display_arg, timeout, autostart).await?;
     match cmd {
         FsCmd::Read { remote } => {
             let resp = c.fs_read(&FileReadRequest { path: remote }).await?;

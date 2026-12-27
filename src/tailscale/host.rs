@@ -122,7 +122,8 @@ async fn fetch_whois_json(addr: SocketAddr, custom_sock: Option<&Path>) -> Resul
 }
 
 fn status_cache() -> &'static Mutex<Option<(SelfIdentity, Vec<PeerSummary>, Instant)>> {
-    static C: OnceLock<Mutex<Option<(SelfIdentity, Vec<PeerSummary>, Instant)>>> = OnceLock::new();
+    type PeerCacheEntry = (SelfIdentity, Vec<PeerSummary>, Instant);
+    static C: OnceLock<Mutex<Option<PeerCacheEntry>>> = OnceLock::new();
     C.get_or_init(|| Mutex::new(None))
 }
 
@@ -188,15 +189,12 @@ pub(super) fn parse_status_value(data: &Value) -> Result<(SelfIdentity, Vec<Peer
 }
 
 pub async fn status(fresh: bool) -> Result<(SelfIdentity, Vec<PeerSummary>)> {
-    if !fresh {
-        if let Ok(guard) = status_cache().lock() {
-            if let Some((me, peers, until)) = guard.as_ref() {
-                if Instant::now() < *until {
+    if !fresh
+        && let Ok(guard) = status_cache().lock()
+            && let Some((me, peers, until)) = guard.as_ref()
+                && Instant::now() < *until {
                     return Ok((me.clone(), peers.clone()));
                 }
-            }
-        }
-    }
 
     let data = fetch_status_json().await?;
     let (me, peers) = parse_status_value(&data)?;

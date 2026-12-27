@@ -204,16 +204,17 @@ impl X11State {
             }
             Ok(())
         })();
-        if let Some(old) = prev {
-            if !old.is_empty() && old != text {
+        if let Some(old) = prev
+            && !old.is_empty() && old != text {
                 let _ = self.clipboard.set(&old);
             }
-        }
         res
     }
 }
 
-pub(super) fn build_keysym_map(conn: &RustConnection) -> Result<(HashMap<u32, (Keycode, bool)>, Keycode)> {
+pub(super) type KeysymMap = HashMap<u32, (Keycode, bool)>;
+
+pub(super) fn build_keysym_map(conn: &RustConnection) -> Result<(KeysymMap, Keycode)> {
     let min_kc = conn.setup().min_keycode;
     let max_kc = conn.setup().max_keycode;
     let count = max_kc.saturating_sub(min_kc).saturating_add(1);

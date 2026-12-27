@@ -60,14 +60,13 @@ pub(crate) fn parse_image_format(fmt: Option<&str>, out: Option<&PathBuf>) -> Re
             other => bail!("unsupported image format {other:?}; expected 'jpeg' or 'png'"),
         };
     }
-    if let Some(p) = out {
-        if p.extension()
+    if let Some(p) = out
+        && p.extension()
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("png"))
         {
             return Ok(ImageFormatKind::Png);
         }
-    }
     Ok(ImageFormatKind::Jpeg)
 }
 

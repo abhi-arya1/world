@@ -39,9 +39,5 @@ pub struct UpdateReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installed_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub desktop_updated: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub desktop_path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }

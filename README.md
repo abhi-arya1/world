@@ -1,74 +1,54 @@
-# World
+# world
 
-**Give your AI its own screen.**
+Native pure-Rust computer-use & cross-machine CLI daemon for macOS and Linux.
 
-Private virtual displays on your Mac and Linux machines, with 1-tap takeover from your desktop or iPhone. 6.6× cheaper than screenshot bots. Works with Claude Code, Pi, Codex, OpenCode, and Cursor.
+One binary serves locally over a `0600` Unix socket and optionally over Tailscale (owner-only auth via `tailscaled` LocalAPI, Tailscale Serve, or a dedicated `world-<device>` userspace node).
 
-[**Website**](https://world.abhia.dev) · [**Docs**](https://world.abhia.dev/docs/) · [**Benchmarks**](https://world.abhia.dev/docs/benchmarks/) · [**Releases**](https://github.com/abhi-arya1/world/releases)
+## What it does
 
-## Install
+- **Cross-machine shell & files** — `world -S macbook sh "xcodebuild ..."`, `world -S macbook fs push/pull/read/write`, `world -S macbook clipboard`
+- **Native desktop GUI & accessibility** — CoreGraphics/AXUIElement on macOS, X11 (`x11rb`)/AT-SPI2 on Linux: `see`, `windows`, `open`, `focus`, `ax`, `do`, `run`
+- **Isolated virtual displays** — `Xvfb` on Linux and `CGVirtualDisplay` on macOS (`world display new`), scoped via `-D <id>`, with explicit `takeover` / `handback` (HTTP 423 lock) and `world display record` (frames + `trace.jsonl` + MP4)
+- **Zero-config Tailscale discovery** — `world hosts discover --add`, `world server tailscale on`
 
-```bash
-curl -fsSL https://world.abhia.dev/install.sh | sh
-```
-
-Works on **macOS** (Apple Silicon & Intel) and **Linux** (x86_64 & arm64).
-
-## What World does
-
-- **Never steals your mouse** — Every agent gets its own hidden screen on your Mac or Linux computer. Keep coding, browsing, or gaming while it uses real apps in the background.
-- **Jump in anytime — even from your iPhone** — Hit a login, 2FA code, or sensitive button? World pings your Mac or iPhone. Tap **Take Over** on the live stream, handle it yourself, and tap **Hand Back**.
-- **6.6× cheaper & faster than screenshot bots** — Reads native macOS and Linux accessibility trees and batches multi-step clicks and keystrokes into single calls instead of looping on raw screenshots.
-- **Your computers. Any AI. Zero cloud.** — Works with [Claude Code](https://claude.com/product/claude-code), [Codex](https://github.com/openai/codex), [Pi](https://pi.dev), [OpenCode](https://opencode.ai), and [Cursor](https://cursor.com) via plain CLI (`--json`) or [MCP](https://modelcontextprotocol.io). Connects your Mac, Linux, and iPhone privately over your own [Tailscale](https://tailscale.com) network.
-
-## Quick Start
+## Quick start
 
 ```bash
-# 1. Verify setup & connect your installed agents
-world setup --connect-all
-
-# 2. Give an agent its own private screen
-world display new --name "Browser" --width 1280 --height 800
-world -D <display-id> open https://example.com
-world -D <display-id> see --ax
-
-# 3. Pause the agent whenever you want to step in
-world display takeover <display-id>
-world display handback <display-id>
-```
-
-## Benchmarks
-
-On 10 public [CUA Driver Bench](https://github.com/trycua/cua/tree/main/libs/cua-driver-bench) desktop tasks (Linux X11, same model and prompts), World passed **10/10** at **$0.060** total cost — **6.6× cheaper** than [`computer-use-linux`](https://github.com/agent-sh/computer-use-linux) ($0.392, 10/10) and **4.1× cheaper** than [`cua-driver`](https://github.com/trycua/cua) ($0.243, 8/10), with zero tool errors.
-
-See the [full benchmark breakdown](https://world.abhia.dev/docs/benchmarks/).
-
-## World docs
-
-Full docs live at **[world.abhia.dev/docs](https://world.abhia.dev/docs/)** (source in `site/src/content/docs/docs/`):
-
-- [Getting Started](https://world.abhia.dev/docs/getting-started/)
-- [Isolated Displays](https://world.abhia.dev/docs/displays/)
-- [World app](https://world.abhia.dev/docs/world-app/)
-- [Connect Your AI](https://world.abhia.dev/docs/agents/)
-- [Tailscale & Remote Desktops](https://world.abhia.dev/docs/tailscale/)
-- [Customize `~/.world`](https://world.abhia.dev/docs/customization/)
-- [Benchmarks](https://world.abhia.dev/docs/benchmarks/)
-- [CLI Reference](https://world.abhia.dev/docs/cli-reference/)
-
-## Building from Source
-
-Requires Rust 1.85+ (edition 2024).
-
-```bash
+# Build & install locally
 cargo build --release
-install -m 755 target/release/world ~/.local/bin/world
+mkdir -p ~/.world/bin && cp target/release/world ~/.world/bin/world
+
+# Start daemon (local Unix socket, or with --tailscale for cross-machine use)
+world server start --tailscale
+world status
+
+# Discover other machines on your tailnet
+world hosts discover --add
+world -S macbook sh "uname -a"
+
+# Spin up an isolated virtual display and record an agent run
+world display new --name qa
+world display record start <disp-id>
+world -D <disp-id> open https://example.com
+world -D <disp-id> see --ax
+world -D <disp-id> do "click 'More information'" --then see
+world display record stop <disp-id>
+world display rm <disp-id>
 ```
 
-## Contributing
+## CLI surface
 
-See [**CONTRIBUTING.md**](CONTRIBUTING.md) for local build & E2E instructions, [**AGENTS.md**](AGENTS.md) if you're pointing a coding agent at this repo, or send quick feedback straight to [**world.abhia.dev/FEEDBACK.md**](https://world.abhia.dev/FEEDBACK.md).
+Global flags: `-S/--server <host>`, `-D/--display <id>`, `--json`, `--timeout <secs>`, `--no-autostart`.
+
+| Group | Commands |
+| --- | --- |
+| **Daemon** | `world server start \| stop \| run \| status \| logs \| install \| uninstall \| tailscale` |
+| **Hosts** | `world hosts ls \| add \| rm \| default \| check \| discover [--add]` |
+| **Shell & Files** | `world sh <cmd>`, `world fs read \| write \| push \| pull`, `world clipboard [text]` |
+| **Desktop / GUI** | `world status`, `world see`, `world windows`, `world open`, `world focus`, `world ax`, `world do`, `world run` |
+| **Virtual displays** | `world display ls \| new \| rm \| open \| frame \| input \| takeover \| handback \| record` |
+| **Maintenance** | `world doctor`, `world setup`, `world skill`, `world update` |
 
 ## License
 
-[MIT](LICENSE)
+MIT

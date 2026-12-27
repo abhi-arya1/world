@@ -1,47 +1,32 @@
-//! World — pure-Rust, model-native computer-use CLI & daemon.
+//! World — native pure-Rust computer-use & cross-machine CLI daemon for macOS and Linux.
 //!
-//! Designed like rex: one binary serves locally or over Tailscale (owner-only auth via
-//! tailscaled LocalAPI / Tailscale Serve / userspace world-<device> node), and models drive
-//! any macOS or Linux desktop with clean subcommands and single-round-trip batches.
-mod activities;
-mod apps;
+//! One binary serves locally over a 0600 Unix socket and optionally over Tailscale
+//! (owner-only auth via tailscaled LocalAPI / Tailscale Serve / userspace world-<device> node),
+//! giving humans and agents shell, files, clipboard, native GUI/AX, and isolated virtual displays.
+
 mod cli;
 mod cli_parse;
-mod cli_v05;
 mod client;
 mod config;
-mod display_policy;
 mod display_record;
 mod displays;
-mod events;
-mod mcp;
-mod mods;
 mod platform;
-mod push_delivery;
-mod sdk;
 mod server;
 mod server_cmd;
 mod skill;
 mod tailscale;
-mod telemetry;
 mod types;
 mod ui;
 mod update;
-mod web_ui;
-mod widgets;
 
 use anyhow::Result;
 use clap::Parser;
 use std::time::Duration;
 
-use client::Client;
 use cli::commands::{Cli, Command};
+use cli::display_cmd::handle_displays;
 use cli::hosts_cmd::handle_hosts;
-pub(crate) use cli::subcommands::{
-    AppsCmd, ConfigCmd, DisplaysCmd, EventsCmd, HostsCmd, ModCmd, ServerCmd, WebhookCmd,
-    WidgetsCmd,
-};
-use cli_v05::*;
+use cli::subcommands::{HostsCmd, ServerCmd};
 use server_cmd::handle_server;
 
 fn main() {
@@ -51,12 +36,6 @@ fn main() {
         .init();
 
     let cli = Cli::parse();
-    if let Some(ref disp) = cli.display {
-        if !disp.trim().is_empty() {
-            // Propagate to Client::resolve so every CUA / shell / MCP command honors -D/--display uniformly.
-            unsafe { std::env::set_var("WORLD_DISPLAY", disp.trim()) };
-        }
-    }
     ui::set_color(if cli.json { ui::ColorChoice::Never } else { cli.color });
     let timeout = Duration::from_secs(cli.timeout.clamp(1, 120));
     let autostart = !cli.no_autostart;
@@ -75,12 +54,9 @@ fn main() {
 }
 
 async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
-    // Ultra-fast (< 0.2 ms) cached version notice for interactive CLI commands.
-    // Skipped for MCP, foreground server, JSON mode, non-TTY, or WORLD_AUTO_UPDATE=0.
     let skip_update_notice = matches!(
         cli.cmd.as_ref(),
-        Command::Mcp { .. }
-            | Command::Update { .. }
+        Command::Update { .. }
             | Command::Skill { .. }
             | Command::Server { cmd: ServerCmd::Run { .. } }
     );
@@ -88,26 +64,40 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
         update::maybe_notify_update(cli.json);
     }
 
+    let server_arg = cli.server.as_deref();
+    let display_arg = cli.display.as_deref();
+
     match *cli.cmd {
-        Command::Update { check, version, force, no_app, app_only, check_background } => {
+        Command::Update { check, version, force, check_background } => {
             if check_background {
                 update::run_background_check();
                 return Ok(());
             }
-            update::run_update(check, version, force, !no_app, app_only, cli.json)
+            update::run_update(check, version, force, cli.json)
         }
         Command::Skill { cmd } => skill::handle_skill(cmd, cli.json),
-        Command::Doctor => cli::doctor_cmd::handle_doctor(cli.server.as_deref(), cli.json).await,
+        Command::Doctor => cli::doctor_cmd::handle_doctor(server_arg, cli.json).await,
         Command::Setup { connect_all, yes } => {
-            cli::doctor_cmd::handle_setup(connect_all, yes, cli.server.as_deref(), cli.json).await
+            cli::doctor_cmd::handle_setup(connect_all, yes, server_arg, cli.json).await
         }
-        Command::Mcp { with_fs } => mcp::run_stdio(cli.server, timeout, autostart, with_fs).await,
-        Command::Server { cmd } => handle_server(cmd, cli.server.as_deref(), timeout, cli.json).await,
+        Command::Server { cmd } => handle_server(cmd, server_arg, timeout, cli.json).await,
         Command::Hosts { cmd } => handle_hosts(cmd.unwrap_or(HostsCmd::List), cli.json).await,
+        Command::Displays { cmd } => {
+            handle_displays(cmd, server_arg, timeout, autostart, cli.json).await
+        }
         Command::Do { steps, then, coord_space, dry_run, max_width, ax_limit, out } => {
             cli::do_cmd::handle_do(
-                cli::do_cmd::DoArgs { steps, then, coord_space, dry_run, max_width, ax_limit, out },
-                cli.server.as_deref(),
+                cli::do_cmd::DoArgs {
+                    steps,
+                    then,
+                    coord_space,
+                    dry_run,
+                    max_width,
+                    ax_limit,
+                    out,
+                },
+                server_arg,
+                display_arg,
                 timeout,
                 autostart,
                 cli.json,
@@ -115,91 +105,14 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             .await
         }
         Command::Fs { cmd } => {
-            cli::fs_cmd::handle_fs(*cmd, cli.server.as_deref(), timeout, autostart, cli.json).await
-        }
-        Command::Web { cmd } => {
-            cli::web_cmd::handle_web(*cmd, cli.server.as_deref(), timeout, autostart, cli.json).await
-        }
-        Command::Events { cmd } => {
-            handle_events(
-                cmd.unwrap_or(EventsCmd::Watch {
-                    kinds: vec![],
-                    where_filters: vec![],
-                    since: None,
-                    max: None,
-                    once: false,
-                }),
-                cli.server.as_deref(),
-                timeout,
-                autostart,
-                cli.json,
-            )
-            .await
-        }
-        Command::Mod { cmd } => {
-            handle_mod(cmd.unwrap_or(ModCmd::List), cli.server.as_deref(), timeout, autostart, cli.json).await
-        }
-        Command::App { url_only } => {
-            handle_app(url_only, cli.server.as_deref(), timeout, autostart, cli.json).await
-        }
-        Command::Apps { cmd } => {
-            handle_apps(cmd.unwrap_or(AppsCmd::List), cli.json)
-        }
-        Command::Webhook { cmd } => {
-            handle_webhook(cmd.unwrap_or(WebhookCmd::List), cli.json)
-        }
-        Command::Approve { action, app, detail, timeout_secs, no_wait } => {
-            handle_approve(action, app, detail, timeout_secs, no_wait, cli.server.as_deref(), timeout, autostart, cli.json).await
-        }
-        Command::Captures { limit, id, host } => {
-            handle_captures(limit, id, host, cli.json)
-        }
-        Command::BrowserFetch { url, method, body, headers, host_match, timeout_ms } => {
-            handle_browser_fetch(url, method, body, headers, host_match, timeout_ms, cli.server.as_deref(), timeout, autostart, cli.json).await
-        }
-        Command::Config { cmd } => handle_config(cmd, cli.json),
-        Command::Activity { cmd } => {
-            let c = Client::resolve(cli.server.as_deref(), timeout, autostart).await?;
-            cli::activity_cmd::handle_activity(&c, cmd, cli.json).await
-        }
-        Command::Displays { cmd } => handle_displays(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
-        Command::Widgets { cmd } => handle_widgets(cmd, cli.server.as_deref(), timeout, autostart, cli.json).await,
-        Command::Notify { title, body, widget, target, silent, dedupe_key, webhook } => {
-            if title == "devices" && body.is_none() {
-                cli::notify_cmd::handle_notify_devices(
-                    cli.server.as_deref(),
-                    timeout,
-                    autostart,
-                    cli.json,
-                )
+            cli::fs_cmd::handle_fs(*cmd, server_arg, display_arg, timeout, autostart, cli.json)
                 .await
-            } else {
-                let body = body.unwrap_or_default();
-                cli::notify_cmd::handle_notify(
-                    cli::notify_cmd::NotifyArgs {
-                        title,
-                        body,
-                        widget,
-                        target,
-                        silent,
-                        dedupe_key,
-                        webhook,
-                    },
-                    cli.server.as_deref(),
-                    timeout,
-                    autostart,
-                    cli.json,
-                )
-                .await
-            }
-        }
-        Command::Pair { url, name, no_qr } => {
-            handle_pair(url, name, no_qr, cli.server.as_deref(), timeout, autostart, cli.json).await
         }
         other => {
             cli::desktop_cmd::handle_desktop(
                 other,
-                cli.server.as_deref(),
+                server_arg,
+                display_arg,
                 timeout,
                 autostart,
                 cli.json,
@@ -213,29 +126,8 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
 mod tests {
     use std::path::PathBuf;
 
-    use super::*;
     use crate::cli_parse::*;
     use crate::types::*;
-
-    #[test]
-    fn widget_set_json_input_and_json_output_are_independent() {
-        let payload = r#"{"title":"Agent Status"}"#;
-        for (options, output, input) in [
-            (vec!["widgets", "set", "agent-status"], false, None),
-            (vec!["--json", "widgets", "set", "agent-status"], true, None),
-            (vec!["widgets", "set", "agent-status", "--json", payload], false, Some(payload)),
-            (vec!["--json", "widgets", "set", "agent-status", "--json", payload], true, Some(payload)),
-            (vec!["widgets", "set", "agent-status", "--json-output", "--json", payload], true, Some(payload)),
-        ] {
-            let cli = Cli::try_parse_from(std::iter::once("world").chain(options)).unwrap();
-            assert_eq!(cli.json, output);
-            let Command::Widgets { cmd: WidgetsCmd::Set { widget_json, json_output, .. } } = *cli.cmd else {
-                panic!("expected widgets set");
-            };
-            assert_eq!(widget_json.as_deref(), input);
-            assert_eq!(json_output, output);
-        }
-    }
 
     #[test]
     fn parse_region_ok_and_err() {
@@ -248,7 +140,6 @@ mod tests {
     fn step_json_roundtrip_all_ops() {
         let raw = r#"{
             "expect_window": "Editor",
-            "yield_human_ms": 200,
             "settle_ms": 400,
             "see": true,
             "steps": [
@@ -265,12 +156,10 @@ mod tests {
         let req: RunRequest = serde_json::from_str(raw).unwrap();
         assert_eq!(req.steps.len(), 8);
         assert_eq!(req.expect_window.as_deref(), Some("Editor"));
-        assert_eq!(req.yield_human_ms, Some(200));
     }
 
     #[test]
     fn forgiving_externally_tagged_steps_parse() {
-        // Agents sometimes guess {click: {x, y}} instead of {op: "click", x, y} — accept both!
         let raw = r#"[
             {"click": {"x": 450, "y": 240, "button": "right"}},
             {"paste": {"text": "hello world", "enter": true}},
@@ -278,7 +167,7 @@ mod tests {
             {"key": {"combo": "cmd+l"}},
             {"sleep": {"ms": 100}}
         ]"#;
-        let steps: Vec<Step> = types::parse_steps_json(raw).unwrap();
+        let steps: Vec<Step> = crate::types::parse_steps_json(raw).unwrap();
         assert_eq!(steps.len(), 5);
         match &steps[0] {
             Step::Click { x: Some(450), y: Some(240), button: 3, .. } => {}
@@ -288,22 +177,6 @@ mod tests {
             Step::Focus { query: Some(t), .. } if t == "Browser" => {}
             other => panic!("unexpected {other:?}"),
         }
-    }
-
-    #[test]
-    fn browser_steps() {
-        assert!(matches!(parse_step_dsl("press cdp:12").unwrap(),
-            Step::Press { id: Some(id), query: None, .. } if id == "cdp:12"));
-        let steps: Vec<Step> = serde_json::from_str(r##"[
-            {"op":"web_fill","selector":"#field","text":"hi"},
-            {"op":"web_click","selector":"#go"},
-            {"op":"web_wait","selector":".result"},
-            {"op":"web_wait","selector":".other","timeout_ms":700}
-        ]"##).unwrap();
-        assert!(matches!(&steps[0], Step::WebFill { enter: false, .. }));
-        assert!(matches!(&steps[1], Step::WebClick { .. }));
-        assert!(matches!(&steps[2], Step::WebWait { timeout_ms: 12_000, .. }));
-        assert!(matches!(&steps[3], Step::WebWait { timeout_ms: 700, .. }));
     }
 
     #[test]
@@ -332,12 +205,12 @@ mod tests {
     }
 
     #[test]
-    fn v06_click_by_text_scroll_optional_and_png_format() {
+    fn click_by_text_scroll_optional_and_png_format() {
         let raw = r#"[
             {"op": "click", "text": "Submit"},
             {"op": "scroll", "dy": 5}
         ]"#;
-        let steps = types::parse_steps_json(raw).unwrap();
+        let steps = crate::types::parse_steps_json(raw).unwrap();
         assert_eq!(steps.len(), 2);
         match &steps[0] {
             Step::Click { x: None, y: None, text: Some(t), .. } if t == "Submit" => {}

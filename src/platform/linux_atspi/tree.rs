@@ -43,14 +43,13 @@ pub(super) fn control_id_hash(role: &str, name: &str, bounds: Option<Rect>, idx:
     };
     feed(role.as_bytes());
     feed(name.as_bytes());
-    if name.trim().is_empty() {
-        if let Some(b) = bounds {
+    if name.trim().is_empty()
+        && let Some(b) = bounds {
             feed(&b.x.to_le_bytes());
             feed(&b.y.to_le_bytes());
             feed(&b.w.to_le_bytes());
             feed(&b.h.to_le_bytes());
         }
-    }
     feed(&(idx as u64).to_le_bytes());
     format!("ax-{:08x}", (h & 0xffff_ffff) as u32)
 }
@@ -156,7 +155,7 @@ pub(super) fn find_target_root(conn: &DbusConnection, target: &WindowInfo) -> Op
             app_candidates.push((score, dest, pstr));
         }
     }
-    app_candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    app_candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
 
     // Inside the best matching app(s), pick the top-level window/frame matching title or bounds
     for (_, app_dest, app_path) in app_candidates {
@@ -210,7 +209,8 @@ pub(super) fn walk_window(
     queue.push_back((root_dest.to_string(), root_path.to_string(), 0));
 
     let mut visited = 0usize;
-    let mut seen_counts: HashMap<(String, String, Option<(i32, i32, i32, i32)>), usize> =
+    type ControlKey = (String, String, Option<(i32, i32, i32, i32)>);
+    let mut seen_counts: HashMap<ControlKey, usize> =
         HashMap::new();
     let mut interactive_out: Vec<WalkedControl> = Vec::new();
     let mut text_out: Vec<WalkedControl> = Vec::new();

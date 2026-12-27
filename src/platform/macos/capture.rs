@@ -134,7 +134,7 @@ pub(crate) fn capture_display_image(
     drop(ctx);
 
     let mut rgb = Vec::with_capacity((out_w as usize) * (out_h as usize) * 3);
-    for px in rgbx.chunks_exact(4) {
+    for px in rgbx.as_chunks::<4>().0 {
         rgb.push(px[0]);
         rgb.push(px[1]);
         rgb.push(px[2]);
@@ -142,13 +142,12 @@ pub(crate) fn capture_display_image(
     let mut img = RgbImage::from_raw(out_w, out_h, rgb).context("failed to build RGB image")?;
     let scale_x = (src_w as f32) / (out_w.max(1) as f32);
     let scale_y = (src_h as f32) / (out_h.max(1) as f32);
-    if draw_cursor {
-        if let Some(p) = read_pointer_info() {
+    if draw_cursor
+        && let Some(p) = read_pointer_info() {
             let local_x = p.x - (b.origin.x.round() as i32);
             let local_y = p.y - (b.origin.y.round() as i32);
             draw_cursor_overlay(&mut img, (local_x, local_y), actual_crop, scale_x, scale_y);
         }
-    }
     let mut buf = Vec::with_capacity(64 * 1024);
     match format {
         ImageFormatKind::Jpeg => {
@@ -177,6 +176,7 @@ pub(crate) fn capture_display_image(
 }
 
 /// Fast-path raw RGBA capture for live desktop streaming (skips JPEG encode/decode completely).
+#[allow(dead_code)]
 pub(crate) fn capture_display_rgba(
     display: CGDirectDisplayID,
     max_width: u32,
@@ -231,7 +231,7 @@ pub(crate) fn capture_display_rgba(
     }
     drop(ctx);
     // Ensure alpha channel is 0xFF (NONE_SKIP_LAST leaves alpha undefined)
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     Ok((out_w, out_h, rgba))

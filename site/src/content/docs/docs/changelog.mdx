@@ -3,6 +3,19 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
+## v0.6.0
+
+Back to a sharp, single-binary primitive: pure-Rust daemon & CLI for multi-machine shell, file transfer, native desktop control, and isolated virtual displays over Tailscale.
+
+### What's new
+- **Single-binary CLI & daemon:** Cut World down to one focused `world` binary (+ optional `world-tsnet` helper) with a clean, flat command surface and `--json` output everywhere.
+- **Explicit state only:** Removed implicit server-side caches, background TTL display reapers, auto-handoff heuristics, silent daemon auto-starts, and localhost TCP bridge listeners. Displays live until you remove them, and `takeover` / `handback` deterministically gates agent input with HTTP `423 Locked`.
+- **Virtual displays & session recording:** Keep isolated `CGVirtualDisplay` (macOS) and `Xvfb` + `xfwm4` (Linux) displays, plus `world display record start|stop|status` for MP4 + `trace.jsonl` agent traces.
+- **Cross-machine over Tailscale:** Run shell commands (`world -S <host> sh`), transfer files (`world -S <host> fs push|pull`), and control remote displays over your private tailnet with owner-only Tailscale auth.
+- **Zero telemetry, zero warnings:** Removed telemetry, desktop/iOS/browser companions (archived separately), MCP server, and CDP injection. Passes `cargo clippy --all-targets -- -D warnings`.
+
+---
+
 ## v0.5.1
 
 Multi-host desktop app, real display policy enforcement, unified webhooks, richer iPhone widgets, and a cleaner Quickstart Home.

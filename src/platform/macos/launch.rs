@@ -164,8 +164,8 @@ pub(crate) fn open_background_on_rect(
 
         if !nudged_new_window && attempt == 5 && !is_url_or_path {
             nudged_new_window = true;
-            if let Ok(pg) = Command::new("/usr/bin/pgrep").args(["-ix", target]).output() {
-                if let Some(pid) = String::from_utf8_lossy(&pg.stdout)
+            if let Ok(pg) = Command::new("/usr/bin/pgrep").args(["-ix", target]).output()
+                && let Some(pid) = String::from_utf8_lossy(&pg.stdout)
                     .lines()
                     .next()
                     .and_then(|s| s.trim().parse::<u32>().ok())
@@ -173,7 +173,6 @@ pub(crate) fn open_background_on_rect(
                     found_pid = Some(pid);
                     let _ = key_to_pid(pid, "cmd+n", 1);
                 }
-            }
         }
     }
 
@@ -183,12 +182,11 @@ pub(crate) fn open_background_on_rect(
 }
 
 fn restore_frontmost(prev_front: Option<u32>) {
-    if let Some(pid) = prev_front {
-        if frontmost_app_pid() != Some(pid) {
+    if let Some(pid) = prev_front
+        && frontmost_app_pid() != Some(pid) {
             let _ = activate_pid(pid);
             if frontmost_app_pid() != Some(pid) {
                 activate_pid_fallback(pid, "");
             }
         }
-    }
 }

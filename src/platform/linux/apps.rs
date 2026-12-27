@@ -1,7 +1,7 @@
-//! Linux URL and application launching (CDP-aware browser reuse + desktop launchers).
+//! Linux URL and application launching (browser reuse + desktop launchers).
 
 use super::Platform;
-use crate::platform::{cdp, DesktopDriver};
+use crate::platform::DesktopDriver;
 use anyhow::{Context, Result, bail, ensure};
 use std::process::Command;
 use std::thread;
@@ -150,20 +150,6 @@ impl Platform {
         };
 
         if is_http {
-            // Optional zero-config Chrome CDP fast path: if a Chromium browser on this display/machine
-            // exposes --remote-debugging-port, open tabs via /json/new so SingletonLock never blocks.
-            if let Some(port) = self.cdp_port {
-                if let Ok(msg) = cdp::open_url(port, &expanded) {
-                    return Ok(msg);
-                }
-            }
-            if let Ok((active, wins)) = self.windows() {
-                if let Some(port) = self.resolve_cdp_port(active.as_ref().map(|w| w.pid), &wins) {
-                    if let Ok(msg) = cdp::open_url(port, &expanded) {
-                        return Ok(msg);
-                    }
-                }
-            }
             if let Some(c) = self.build_existing_browser_open_cmd(&expanded) {
                 spawn_and_check_fast_fail(c, &format!("existing browser for {t:?}"))?;
                 return Ok(format!("opened {t}"));
@@ -171,13 +157,13 @@ impl Platform {
             let mut xdg = Command::new("xdg-open");
             xdg.arg(&expanded);
             match spawn_and_check_fast_fail(xdg, &format!("xdg-open {t:?}")) {
-                Ok(()) => return Ok(format!("opened {t}")),
+                Ok(()) => Ok(format!("opened {t}")),
                 Err(xdg_err) => {
                     if let Some((bin_name, c)) = self.build_fallback_browser_open_cmd(&expanded) {
                         spawn_and_check_fast_fail(c, &format!("{bin_name} {t:?}"))?;
                         return Ok(format!("opened {t} via {bin_name}"));
                     }
-                    return Err(xdg_err.context("no default HTTPS handler or installed browser found"));
+                    Err(xdg_err.context("no default HTTPS handler or installed browser found"))
                 }
             }
         } else if is_url || is_path {

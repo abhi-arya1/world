@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Result, ensure};
 
-use crate::cli_v05::truncate;
+use crate::cli::truncate;
 use crate::client::Client;
 use crate::{config, tailscale, ui};
 use super::subcommands::HostsCmd;
@@ -22,7 +22,7 @@ pub(crate) async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
                 ui::hint_line(&format!("or add one directly:        {}", ui::cyan("world hosts add mbp <tailscale-name>")));
                 return Ok(());
             }
-            println!("  {} {:<16} {:<36} {}", " ", ui::dim("LABEL"), ui::dim("ENDPOINT"), ui::dim("OS"));
+            println!("    {:<16} {:<36} {}", ui::dim("LABEL"), ui::dim("ENDPOINT"), ui::dim("OS"));
             for (name, h) in &cfg.hosts {
                 let is_def = cfg.default.as_deref() == Some(name.as_str());
                 let mark = if is_def { ui::bold_cyan("★") } else { ui::dim("·") };
@@ -99,7 +99,7 @@ pub(crate) async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
             let cfg = config::load_hosts()?;
             let mut rows = Vec::new();
             for (name, h) in &cfg.hosts {
-                let res = match Client::resolve(Some(&h.endpoint), Duration::from_secs(3), false).await {
+                let res = match Client::resolve(Some(&h.endpoint), None, Duration::from_secs(3), false).await {
                     Ok(c) => match c.status().await {
                         Ok(st) => Ok(st),
                         Err(e) => Err(format!("{e:#}")),
@@ -150,7 +150,7 @@ pub(crate) async fn handle_hosts(cmd: HostsCmd, json_mode: bool) -> Result<()> {
             for p in owned {
                 futs.push(tokio::spawn(async move {
                     let world_st = if p.online {
-                        match Client::resolve(Some(&p.ip.to_string()), Duration::from_millis(1500), false).await {
+                        match Client::resolve(Some(&p.ip.to_string()), None, Duration::from_millis(1500), false).await {
                             Ok(c) => c.status().await.ok(),
                             Err(_) => None,
                         }

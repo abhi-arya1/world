@@ -89,7 +89,7 @@ pub(crate) async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, time
             Ok(())
         }
         ServerCmd::Status => {
-            let c = Client::resolve(server_arg, timeout, false).await?;
+            let c = Client::resolve(server_arg, None, timeout, false).await?;
             let st = c.status().await?;
             print_status(&c, &st, json_mode)
         }
@@ -162,7 +162,7 @@ pub(crate) async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, time
             let sub = cmd.unwrap_or(ServerTailscaleCmd::Status);
             match sub {
                 ServerTailscaleCmd::Status => {
-                    let c = Client::resolve(server_arg, timeout, false).await?;
+                    let c = Client::resolve(server_arg, None, timeout, false).await?;
                     let st = c.status().await?;
                     if json_mode {
                         println!(
@@ -229,12 +229,11 @@ pub(crate) async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, time
                             let mut approved = None;
                             for _ in 0..90 {
                                 tokio::time::sleep(Duration::from_secs(1)).await;
-                                if let Ok(next) = cli.status().await {
-                                    if next.tailscale_dns.is_some() {
+                                if let Ok(next) = cli.status().await
+                                    && next.tailscale_dns.is_some() {
                                         approved = Some(next);
                                         break;
                                     }
-                                }
                             }
                             if let Some(done) = approved {
                                 println!("{}", ui::green("connected"));
