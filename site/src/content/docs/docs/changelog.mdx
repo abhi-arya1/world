@@ -11,6 +11,7 @@ Back to a sharp, single-binary primitive: pure-Rust daemon & CLI for multi-machi
 - **Single-binary CLI & daemon:** Cut World down to one focused `world` binary (+ optional `world-tsnet` helper) with a clean, flat command surface and `--json` output everywhere.
 - **Explicit state only:** Removed implicit server-side caches, background TTL display reapers, auto-handoff heuristics, silent daemon auto-starts, and localhost TCP bridge listeners. Displays live until you remove them, and `takeover` / `handback` deterministically gates agent input with HTTP `423 Locked`.
 - **Virtual displays & session recording:** Keep isolated `CGVirtualDisplay` (macOS) and `Xvfb` + `xfwm4` (Linux) displays, plus `world display record start|stop|status` for MP4 + `trace.jsonl` agent traces.
+- **Guided macOS permission setup:** `world setup` starts the daemon, triggers macOS Accessibility and Screen Recording prompts directly from the daemon process (via a local Unix-socket-only `/permissions/prompt` route), opens the exact System Settings pane if needed, polls until granted, and restarts the daemon automatically.
 - **Cross-machine over Tailscale:** Run shell commands (`world -S <host> sh`), transfer files (`world -S <host> fs push|pull`), and control remote displays over your private tailnet with owner-only Tailscale auth.
 - **Zero telemetry, zero warnings:** Removed telemetry, desktop/iOS/browser companions (archived separately), MCP server, and CDP injection. Passes `cargo clippy --all-targets -- -D warnings`.
 

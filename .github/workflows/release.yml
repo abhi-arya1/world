@@ -139,7 +139,7 @@ jobs:
   build-cli-macos:
     name: Build CLI darwin (arm64 + x86_64)
     needs: preflight
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
