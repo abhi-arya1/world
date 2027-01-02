@@ -300,7 +300,7 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
             hint: if ax {
                 None
             } else {
-                Some("Run 'world setup --permissions' to enable World in Privacy & Security -> Accessibility".into())
+                Some("Run 'world permissions' to enable World in Privacy & Security -> Accessibility".into())
             },
         });
         checks.push(CheckItem {
@@ -315,7 +315,7 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
             hint: if sr {
                 None
             } else {
-                Some("Run 'world setup --permissions' to enable World in Privacy & Security -> Screen Recording".into())
+                Some("Run 'world permissions' to enable World in Privacy & Security -> Screen Recording".into())
             },
         });
         checks.push(CheckItem {
@@ -330,7 +330,7 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
             hint: if fda {
                 None
             } else {
-                Some("Run 'world setup --permissions' to add /Applications/World.app in Privacy & Security -> Full Disk Access".into())
+                Some("Run 'world permissions' to add /Applications/World.app in Privacy & Security -> Full Disk Access".into())
             },
         });
     }

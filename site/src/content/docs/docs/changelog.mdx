@@ -3,6 +3,14 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
+## v0.6.5
+
+Instant macOS permission verification and Tailscale-preserving daemon restarts:
+
+- **Zero forced waits in `world permissions`:** Removed the 90s/30s polling loops that sat waiting on macOS's stale per-process `AXIsProcessTrusted()` / `CGPreflightScreenCaptureAccess()` cache. Every step (Accessibility, Screen Recording, Full Disk Access) now lets you press **Enter** to verify immediately (or `s` to skip) via a ~300ms `launchctl kickstart -k` daemon refresh.
+- **Preserves Tailscale across `world permissions` / `world setup` / `world server restart`:** When the macOS LaunchAgent is configured with `--tailscale`, running `world permissions` or `world server restart` now preserves the LaunchAgent's Tailscale flags instead of ever falling back to local-only mode.
+- **Automatic cleanup of stale legacy TCC entries:** `world permissions` quietly resets retired pre-v0.6.4 bundle IDs (`dev.abhia.world.desktop`, `dev.abhi.world.app`, `dev.world.desktop`) without touching `dev.abhia.world`, so System Settings shows a single clean **World** entry.
+
 ## v0.6.4
 
 Rock-solid macOS permissions with a signed headless `World.app` bundle, LaunchAgent-by-default daemon ownership, Full Disk Access detection, and `world server restart`.

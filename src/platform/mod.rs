@@ -84,7 +84,7 @@ pub struct PermissionPromptReport {
 pub use macos::{
     Platform, WORLD_BUNDLE_ID, check_permissions, current_tcc_identity, find_legacy_world_apps,
     find_world_app_bundle, open_privacy_pane, preferred_daemon_executable,
-    prompt_missing_permissions, reveal_in_finder,
+    prompt_missing_permissions, reset_legacy_tcc_entries, reveal_in_finder,
 };
 
 #[cfg(target_os = "linux")]

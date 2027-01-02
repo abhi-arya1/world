@@ -22,7 +22,10 @@ use serde::Serialize;
 use tokio::sync::Semaphore;
 
 pub use runtime::run_foreground;
-pub use service::{install_service, restart_background, start_background, stop_background, uninstall_service};
+pub use service::{
+    install_service, restart_background, start_background, start_or_resume_local, stop_background,
+    uninstall_service,
+};
 
 use crate::config;
 use crate::platform::{DesktopDriver, Platform};

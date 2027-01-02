@@ -655,7 +655,7 @@ pub(crate) fn print_status(client: &Client, st: &StatusResponse, json_mode: bool
         } else if !st.screen_recording || !st.accessibility || fda_missing {
             println!();
             ui::next_step(
-                &format!("Run {} to grant missing macOS permissions", ui::cyan("world setup --permissions")),
+                &format!("Run {} to grant missing macOS permissions", ui::cyan("world permissions")),
                 "",
             );
         }

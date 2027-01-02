@@ -301,3 +301,21 @@ pub fn reveal_in_finder(path: &Path) {
         .stderr(std::process::Stdio::null())
         .status();
 }
+
+/// Remove stale TCC entries for retired pre-v0.6.4 bundle IDs so System Settings
+/// only shows the single current `World` (`dev.abhia.world`) entry. Never touches
+/// `dev.abhia.world` itself.
+pub fn reset_legacy_tcc_entries() {
+    for legacy_id in [
+        "dev.abhia.world.desktop",
+        "dev.abhi.world.app",
+        "dev.world.desktop",
+    ] {
+        let _ = Command::new("/usr/bin/tccutil")
+            .args(["reset", "All", legacy_id])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}

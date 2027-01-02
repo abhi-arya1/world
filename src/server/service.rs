@@ -372,10 +372,58 @@ pub fn stop_background() -> Result<bool> {
     Ok(stopped)
 }
 
+fn default_local_opts() -> ServeOptions {
+    ServeOptions {
+        socket: None,
+        tailscale: false,
+        tailscale_mode: TailscaleMode::Auto,
+        tailscale_hostname: None,
+        tailscale_auth_key: None,
+        port: crate::types::DEFAULT_PORT,
+        allow_members: false,
+        no_exec: false,
+        no_prompt: true,
+        display: None,
+    }
+}
+
+/// Start the local daemon preserving any existing LaunchAgent configuration
+/// (e.g. Tailscale enabled/mode/hostname) instead of silently downgrading to local-only.
+pub async fn start_or_resume_local() -> Result<PathBuf> {
+    #[cfg(target_os = "macos")]
+    if let Some((tailscale, tailscale_mode, tailscale_hostname, no_exec, port, allow_members)) =
+        read_macos_launchagent_opts()
+    {
+        return start_background(ServeOptions {
+            tailscale,
+            tailscale_mode,
+            tailscale_hostname,
+            port,
+            allow_members,
+            no_exec,
+            ..default_local_opts()
+        })
+        .await;
+    }
+    start_background(default_local_opts()).await
+}
+
 /// Restart the local background server while preserving its current configuration
 /// (Tailscale enabled/mode/hostname, --no-exec, and macOS LaunchAgent ownership).
+///
+/// On macOS, when the LaunchAgent plist is already installed and points at the
+/// current `World.app` binary, uses `launchctl kickstart -k` directly (~300ms)
+/// and waits for the new PID to answer on the local socket.
 pub async fn restart_background() -> Result<PathBuf> {
     let prev = crate::client::Client::local().status().await.ok();
+
+    #[cfg(target_os = "macos")]
+    {
+        let prev_pid = prev.as_ref().map(|s| s.pid);
+        if let Some(sock) = try_fast_launchagent_kickstart(prev_pid).await {
+            return Ok(sock);
+        }
+    }
 
     #[cfg(target_os = "macos")]
     let plist_opts = read_macos_launchagent_opts();
@@ -400,36 +448,70 @@ pub async fn restart_background() -> Result<PathBuf> {
                 .auth_mode
                 .as_deref()
                 .is_some_and(|a| a.contains("member"));
-            (ts_on, mode, hn, !st.exec_enabled, crate::types::DEFAULT_PORT, allow_m)
-        } else {
             #[cfg(target_os = "macos")]
-            if let Some(p) = plist_opts {
+            if !ts_on && let Some(p) = plist_opts && p.0 {
                 p
             } else {
-                (false, TailscaleMode::Auto, None, false, crate::types::DEFAULT_PORT, false)
+                (ts_on, mode, hn, !st.exec_enabled, crate::types::DEFAULT_PORT, allow_m)
             }
             #[cfg(not(target_os = "macos"))]
-            {
-                (false, TailscaleMode::Auto, None, false, crate::types::DEFAULT_PORT, false)
-            }
+            { (ts_on, mode, hn, !st.exec_enabled, crate::types::DEFAULT_PORT, allow_m) }
+        } else {
+            #[cfg(target_os = "macos")]
+            { plist_opts.unwrap_or((false, TailscaleMode::Auto, None, false, crate::types::DEFAULT_PORT, false)) }
+            #[cfg(not(target_os = "macos"))]
+            { (false, TailscaleMode::Auto, None, false, crate::types::DEFAULT_PORT, false) }
         };
 
     let _ = stop_background();
-    tokio::time::sleep(Duration::from_millis(180)).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
 
     start_background(ServeOptions {
-        socket: None,
         tailscale,
         tailscale_mode,
         tailscale_hostname,
-        tailscale_auth_key: None,
         port,
         allow_members,
         no_exec,
-        no_prompt: true,
-        display: None,
+        ..default_local_opts()
     })
     .await
+}
+
+#[cfg(target_os = "macos")]
+async fn try_fast_launchagent_kickstart(prev_pid: Option<u32>) -> Option<PathBuf> {
+    let uid = launchd_uid().ok()?;
+    let plist_path = launchagent_plist_path().ok()?;
+    let raw = std::fs::read_to_string(&plist_path).ok()?;
+    let expected_exe = crate::platform::preferred_daemon_executable();
+    let expected_tag = format!("<string>{}</string>", expected_exe.display());
+    if !raw.contains(&expected_tag) {
+        return None;
+    }
+
+    let service = format!("gui/{uid}/{LAUNCHD_LABEL}");
+    let ks = std::process::Command::new("launchctl")
+        .args(["kickstart", "-k", &service])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .ok()?;
+    if !ks.success() {
+        return None;
+    }
+
+    let sock = config::default_socket_path();
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        if let Ok(st) = crate::client::Client::local().status().await
+            && (prev_pid.is_none() || Some(st.pid) != prev_pid)
+        {
+            return Some(sock);
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    None
 }
 
 #[cfg(target_os = "macos")]

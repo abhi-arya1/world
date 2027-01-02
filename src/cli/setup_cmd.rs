@@ -250,19 +250,7 @@ async fn ensure_local_daemon(opts: &SetupOptions, json_mode: bool) -> serde_json
         }
     }
 
-    match server::start_background(server::ServeOptions {
-        socket: None,
-        tailscale: false,
-        tailscale_mode: TailscaleMode::Auto,
-        tailscale_hostname: None,
-        tailscale_auth_key: None,
-        port: DEFAULT_PORT,
-        allow_members: false,
-        no_exec: false,
-        no_prompt: true,
-        display: None,
-    })
-    .await
+    match server::start_or_resume_local().await
     {
         Ok(_) => {
             if !json_mode {
@@ -281,6 +269,10 @@ async fn ensure_local_daemon(opts: &SetupOptions, json_mode: bool) -> serde_json
 
 #[cfg(target_os = "macos")]
 async fn guide_macos_permissions(opts: &SetupOptions, json_mode: bool) -> serde_json::Value {
+    // Quietly remove stale pre-v0.6.4 ghost TCC entries (dev.abhia.world.desktop, etc.)
+    // so System Settings only shows the single current World.app entry. Never touches dev.abhia.world.
+    crate::platform::reset_legacy_tcc_entries();
+
     let cli = Client::local();
     let (mut sr, mut ax, mut fda, tcc, via_daemon) = read_macos_permission_state(&cli).await;
 
@@ -380,30 +372,27 @@ async fn guide_macos_permissions(opts: &SetupOptions, json_mode: bool) -> serde_
     }
     println!();
 
-    // Step A: Accessibility (takes effect live without restart)
+    // macOS caches AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), and FDA grants
+    // inside already-running processes. Instead of polling an old daemon for 90s/30s, each step
+    // opens the exact System Settings pane and immediately restarts the LaunchAgent (~300ms)
+    // as soon as the user presses Enter, so verification is instant with zero forced waits.
+
+    // Step A: Accessibility
     if !ax && ask_yes_no(opts.yes, "Open Privacy & Security -> Accessibility now? [Y/n] ") {
         crate::platform::open_privacy_pane("Privacy_Accessibility");
         println!(
-            "  {} Toggle {} ON in Accessibility (waiting up to 90s; Ctrl+C to skip)...",
+            "  {} Toggle {} ON in Accessibility.",
             ui::dim("→"),
             ui::bold(&target_label)
         );
-        let deadline = std::time::Instant::now() + Duration::from_secs(90);
-        while std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(700)).await;
-            let (cur_sr, cur_ax, cur_fda, _, _) = read_macos_permission_state(&cli).await;
-            sr = sr || cur_sr;
-            fda = fda || cur_fda;
-            if cur_ax {
-                ax = true;
-                ui::ok_line("Accessibility granted");
-                break;
-            }
-        }
+        let (cur_sr, cur_ax, cur_fda) =
+            verify_permission_interactive(&cli, "Accessibility", |_, ax_ok, _| ax_ok).await;
+        sr = sr || cur_sr;
+        ax = ax || cur_ax;
+        fda = fda || cur_fda;
     }
 
-    // Step B: Screen Recording (macOS caches CGPreflightScreenCaptureAccess per process,
-    // so after the user toggles World ON, restarting the LaunchAgent picks it up immediately)
+    // Step B: Screen Recording
     if !sr && ask_yes_no(opts.yes, "Open Privacy & Security -> Screen Recording now? [Y/n] ") {
         crate::platform::open_privacy_pane("Privacy_ScreenCapture");
         println!(
@@ -411,37 +400,11 @@ async fn guide_macos_permissions(opts: &SetupOptions, json_mode: bool) -> serde_
             ui::dim("→"),
             ui::bold(&target_label)
         );
-        println!(
-            "  {} Press Enter once you've toggled it ON (World will restart the daemon and verify)...",
-            ui::dim("→")
-        );
-        let _ = read_line_async().await;
-        let _ = server::restart_background().await;
-        let (post_sr, post_ax, post_fda, _, _) = read_macos_permission_state(&cli).await;
-        sr = post_sr;
-        ax = ax || post_ax;
-        fda = fda || post_fda;
-        if sr {
-            ui::ok_line("Screen Recording granted");
-        } else {
-            println!(
-                "  {} Screen Recording still not detected — waiting up to 30s...",
-                ui::yellow("!")
-            );
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while std::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                let _ = server::restart_background().await;
-                let (cur_sr, cur_ax, cur_fda, _, _) = read_macos_permission_state(&cli).await;
-                ax = ax || cur_ax;
-                fda = fda || cur_fda;
-                if cur_sr {
-                    sr = true;
-                    ui::ok_line("Screen Recording granted");
-                    break;
-                }
-            }
-        }
+        let (cur_sr, cur_ax, cur_fda) =
+            verify_permission_interactive(&cli, "Screen Recording", |sr_ok, _, _| sr_ok).await;
+        sr = sr || cur_sr;
+        ax = ax || cur_ax;
+        fda = fda || cur_fda;
     }
 
     // Step C: Full Disk Access (Apple has no auto-prompt API for FDA, so open the pane + reveal World.app in Finder)
@@ -450,7 +413,7 @@ async fn guide_macos_permissions(opts: &SetupOptions, json_mode: bool) -> serde_
         if let Some(ref app) = app_bundle {
             crate::platform::reveal_in_finder(app);
             println!(
-                "  {} Drag {} from Finder into the Full Disk Access list (or click '+' -> Applications -> World).",
+                "  {} Drag {} from Finder into Full Disk Access (or click '+' -> Applications -> World).",
                 ui::dim("→"),
                 ui::bold(&app.display().to_string())
             );
@@ -458,40 +421,16 @@ async fn guide_macos_permissions(opts: &SetupOptions, json_mode: bool) -> serde_
             let exe = crate::platform::preferred_daemon_executable();
             crate::platform::reveal_in_finder(&exe);
             println!(
-                "  {} Drag {} from Finder into the Full Disk Access list.",
+                "  {} Drag {} from Finder into Full Disk Access.",
                 ui::dim("→"),
                 ui::bold(&exe.display().to_string())
             );
         }
-        println!(
-            "  {} Press Enter once you've added and toggled {} ON (or Ctrl+C to skip)...",
-            ui::dim("→"),
-            ui::bold(&target_label)
-        );
-        let _ = read_line_async().await;
-        let _ = server::restart_background().await;
-        let (post_sr, post_ax, post_fda, _, _) = read_macos_permission_state(&cli).await;
-        sr = sr || post_sr;
-        ax = ax || post_ax;
-        fda = post_fda;
-        if fda {
-            ui::ok_line("Full Disk Access granted");
-        } else {
-            println!(
-                "  {} Full Disk Access still not detected — waiting up to 30s...",
-                ui::yellow("!")
-            );
-            let deadline = std::time::Instant::now() + Duration::from_secs(30);
-            while std::time::Instant::now() < deadline {
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                let (_, _, cur_fda, _, _) = read_macos_permission_state(&cli).await;
-                if cur_fda {
-                    fda = true;
-                    ui::ok_line("Full Disk Access granted");
-                    break;
-                }
-            }
-        }
+        let (cur_sr, cur_ax, cur_fda) =
+            verify_permission_interactive(&cli, "Full Disk Access", |_, _, fda_ok| fda_ok).await;
+        sr = sr || cur_sr;
+        ax = ax || cur_ax;
+        fda = fda || cur_fda;
     }
 
     let all_ok = sr && ax && fda;
@@ -547,6 +486,52 @@ async fn read_macos_permission_state(
             crate::platform::current_tcc_identity(),
             false,
         )
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn verify_permission_interactive<F>(
+    cli: &Client,
+    label: &str,
+    is_granted: F,
+) -> (bool, bool, bool)
+where
+    F: Fn(bool, bool, bool) -> bool,
+{
+    loop {
+        print!(
+            "  {} Press Enter once toggled ON to verify (or 's' to skip): ",
+            ui::dim("→")
+        );
+        let _ = io::stdout().flush();
+        let line = match read_line_async().await {
+            Ok(s) => s,
+            Err(_) => return (false, false, false),
+        };
+        let trimmed = line.trim().to_ascii_lowercase();
+        if trimmed == "s" || trimmed == "skip" || trimmed == "n" || trimmed == "no" {
+            println!("  {} skipped {label}", ui::dim("–"));
+            let (sr, ax, fda, _, _) = read_macos_permission_state(cli).await;
+            return (sr, ax, fda);
+        }
+
+        // Restart the LaunchAgent (~300ms via kickstart -k) so macOS evaluates TCC fresh
+        // rather than returning a cached false from the pre-toggle process.
+        if let Err(e) = server::restart_background().await {
+            println!(
+                "  {} daemon restart warning: {e:#}",
+                ui::yellow("!")
+            );
+        }
+        let (sr, ax, fda, _, _) = read_macos_permission_state(cli).await;
+        if is_granted(sr, ax, fda) {
+            ui::ok_line(&format!("{label} granted"));
+            return (sr, ax, fda);
+        }
+        println!(
+            "  {} {label} is still OFF for World.app — toggle it ON in System Settings, then press Enter again (or 's' to skip).",
+            ui::yellow("!")
+        );
     }
 }
 

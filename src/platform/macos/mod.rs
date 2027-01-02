@@ -20,7 +20,7 @@ pub(crate) use launch::{
 pub use permissions::{
     WORLD_BUNDLE_ID, check_permissions, current_tcc_identity, find_legacy_world_apps,
     find_world_app_bundle, open_privacy_pane, preferred_daemon_executable,
-    prompt_missing_permissions, reveal_in_finder,
+    prompt_missing_permissions, reset_legacy_tcc_entries, reveal_in_finder,
 };
 pub(crate) use virtual_display::{
     click_global, click_in_window_background, drag_global, key_hold_to_pid, key_to_pid,
