@@ -7,7 +7,7 @@ mod displays_routes;
 mod fs_routes;
 mod run_engine;
 mod runtime;
-mod service;
+pub(crate) mod service;
 pub(crate) mod tar_stream;
 
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ use serde::Serialize;
 use tokio::sync::Semaphore;
 
 pub use runtime::run_foreground;
-pub use service::{install_service, start_background, stop_background, uninstall_service};
+pub use service::{install_service, restart_background, start_background, stop_background, uninstall_service};
 
 use crate::config;
 use crate::platform::{DesktopDriver, Platform};

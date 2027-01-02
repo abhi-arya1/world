@@ -139,12 +139,16 @@ impl DesktopDriver for Platform {
                 screen,
                 screen_recording: true,
                 accessibility: linux_atspi::check_available(bus_prop),
+                full_disk_access: None,
+                tcc_identity: None,
             }),
             Err(_) => Ok(PlatformStatus {
                 platform: "linux",
                 screen: (0, 0),
                 screen_recording: false,
                 accessibility: false,
+                full_disk_access: None,
+                tcc_identity: None,
             }),
         }
     }

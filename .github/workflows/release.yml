@@ -170,7 +170,16 @@ jobs:
         run: |
           cargo build --release --locked --target ${{ matrix.target }}
           (cd tsnet-helper && CGO_ENABLED=0 GOOS=darwin GOARCH=${{ matrix.goarch }} go build -trimpath -ldflags="-s -w" -o ../target/${{ matrix.target }}/release/world-tsnet .)
-      - name: Sign & notarize macOS binaries (when Developer ID secrets are configured)
+      - name: Package headless World.app bundle
+        shell: bash
+        run: |
+          chmod +x scripts/package-macos-app.sh
+          ./scripts/package-macos-app.sh \
+            "target/${{ matrix.target }}/release/world" \
+            "target/${{ matrix.target }}/release/World.app" \
+            "target/${{ matrix.target }}/release/world-tsnet" \
+            "${{ needs.preflight.outputs.version }}"
+      - name: Sign & notarize World.app (when Developer ID secrets are configured)
         shell: bash
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -193,8 +202,10 @@ jobs:
           else
             export WORLD_NOTARIZE=0
           fi
+          chmod +x scripts/sign-macos.sh
           if [ -z "$MACOS_CERT_P12_BASE64" ]; then
-            echo "Skipping macOS Developer ID signing (MACOS_CERT_P12_BASE64 not configured)."
+            echo "No Developer ID secret configured; ad-hoc signing World.app with stable identifier."
+            ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/World.app" "dev.abhia.world"
             exit 0
           fi
           KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
@@ -206,9 +217,7 @@ jobs:
           security import "$RUNNER_TEMP/cert.p12" -P "$MACOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
           security list-keychain -d user -s "$KEYCHAIN"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$KEYCHAIN_PW" "$KEYCHAIN"
-          chmod +x scripts/sign-macos.sh
-          ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/world" "dev.abhia.world.cli"
-          ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/world-tsnet" "dev.abhia.world.tsnet"
+          ./scripts/sign-macos.sh "target/${{ matrix.target }}/release/World.app" "dev.abhia.world"
       - name: Package tarball
         shell: bash
         run: |
@@ -218,11 +227,11 @@ jobs:
           NAME="world-${TAG}-darwin-${ARCH_SLUG}"
           LATEST_NAME="world-darwin-${ARCH_SLUG}"
           mkdir -p "dist/${NAME}"
-          cp "target/${TARGET}/release/world" "dist/${NAME}/world"
-          cp "target/${TARGET}/release/world-tsnet" "dist/${NAME}/world-tsnet"
+          cp -R "target/${TARGET}/release/World.app" "dist/${NAME}/World.app"
+          ln -s "World.app/Contents/MacOS/world" "dist/${NAME}/world"
+          ln -s "World.app/Contents/MacOS/world-tsnet" "dist/${NAME}/world-tsnet"
           cp LICENSE README.md "dist/${NAME}/"
-          chmod 755 "dist/${NAME}/world" "dist/${NAME}/world-tsnet"
-          tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
+          COPYFILE_DISABLE=1 tar -C dist -czf "${NAME}.tar.gz" "${NAME}"
           cp "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz"
           shasum -a 256 "${NAME}.tar.gz" "${LATEST_NAME}.tar.gz" > "${NAME}.tar.gz.sha256"
       - uses: actions/upload-artifact@v4

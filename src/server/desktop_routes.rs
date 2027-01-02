@@ -87,6 +87,8 @@ pub(super) async fn dispatch_desktop(
                     screen: st.screen,
                     screen_recording: st.screen_recording,
                     accessibility: st.accessibility,
+                    full_disk_access: st.full_disk_access,
+                    tcc_identity: st.tcc_identity,
                     exec_enabled: state.exec_enabled,
                     pid: std::process::id(),
                     active,
@@ -112,11 +114,14 @@ pub(super) async fn dispatch_desktop(
             #[cfg(target_os = "macos")]
             let resp = tokio::task::spawn_blocking(move || {
                 let r = crate::platform::prompt_missing_permissions();
+                let tcc = crate::platform::current_tcc_identity();
                 serde_json::json!({
                     "ok": true,
                     "platform": "macos",
                     "screen_recording": r.screen_recording_granted,
                     "accessibility": r.accessibility_granted,
+                    "full_disk_access": r.full_disk_access_granted,
+                    "tcc_identity": tcc,
                     "prompted_screen_recording": r.prompted_screen_recording,
                     "prompted_accessibility": r.prompted_accessibility,
                 })

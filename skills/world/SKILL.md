@@ -46,6 +46,6 @@ description: Control local or Tailscale-connected macOS & Linux machines via the
 - `world display record status <id>` / `world display record stop <id>`
 
 ### Daemon & maintenance
-- `world server start [--tailscale] | stop | status | logs | install | uninstall`
+- `world server start [--tailscale] | stop | restart | status | logs | install | uninstall`
 - `world server tailscale on | off | status | rename <name> | logout`
-- `world doctor` / `world setup --connect-all` / `world update [--check]` / `world completion zsh|bash|fish`
+- `world doctor` / `world permissions` / `world setup --connect-all` / `world update [--check]` / `world completion zsh|bash|fish`

@@ -84,7 +84,19 @@ pub(crate) async fn handle_server(cmd: ServerCmd, server_arg: Option<&str>, time
             } else if stopped {
                 ui::ok_line("stopped local world server");
             } else {
-                println!("{}", ui::dim("no detached local world server was running"));
+                println!("{}", ui::dim("no local world server was running"));
+            }
+            Ok(())
+        }
+        ServerCmd::Restart => {
+            let _sock = server::restart_background().await?;
+            let cli = Client::local();
+            let st = cli.status().await?;
+            if json_mode {
+                println!("{}", serde_json::to_string_pretty(&st)?);
+            } else {
+                ui::ok_line("restarted local world server");
+                print_status(&cli, &st, false)?;
             }
             Ok(())
         }

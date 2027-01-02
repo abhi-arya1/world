@@ -1,11 +1,14 @@
 //! Zero-friction local bootstrap (`world setup`).
 //!
 //! 1. Ensures `~/.local/bin/world` points at `~/.world/bin/world` when applicable.
-//! 2. Ensures the local daemon is running (or optionally installed as a login service).
-//! 3. On macOS, guides the user cleanly through Screen Recording & Accessibility TCC permissions
-//!    (triggers native prompts on the daemon process itself, opens the exact System Settings pane,
-//!    and polls until both grants turn green — restarting the daemon if Screen Recording needed a
-//!    fresh process to pick up TCC).
+//! 2. Ensures the local daemon is running — on macOS, installs/updates the user LaunchAgent
+//!    pointing at `World.app/Contents/MacOS/world` so TCC always attributes permissions to
+//!    `World.app` (`dev.abhia.world`), never to whichever terminal emulator started it.
+//! 3. On macOS, guides the user cleanly one-by-one through Accessibility, Screen Recording,
+//!    and Full Disk Access (triggers native prompts on the daemon process, opens the exact
+//!    System Settings pane, reveals `World.app` in Finder for Full Disk Access so zero
+//!    hidden-folder hunting is ever needed, polls live, and restarts the LaunchAgent when
+//!    Screen Recording or Full Disk Access needs a fresh process to pick up TCC).
 //! 4. Installs World's built-in skill for detected agents via `crate::skill`.
 //! 5. Prints a `world doctor` health summary.
 
@@ -69,13 +72,13 @@ pub async fn handle_setup(
         }
     }
 
-    // 2. Ensure local daemon is running (or install login service if requested).
+    // 2. Ensure local daemon is running (and on macOS owned by LaunchAgent -> World.app).
     if is_local {
         let daemon_action = ensure_local_daemon(&opts, json_mode).await;
         actions.push(daemon_action);
     }
 
-    // 3. macOS TCC permissions (Screen Recording + Accessibility).
+    // 3. macOS TCC permissions (Accessibility, Screen Recording, Full Disk Access).
     #[cfg(target_os = "macos")]
     if is_local && !opts.skip_permissions {
         let perm_action = guide_macos_permissions(&opts, json_mode).await;
@@ -209,11 +212,42 @@ async fn ensure_local_daemon(opts: &SetupOptions, json_mode: bool) -> serde_json
     }
 
     if let Ok(st) = cli.status().await {
-        return serde_json::json!({
-            "step": "daemon",
-            "status": "unchanged",
-            "detail": format!("running v{} (pid {})", st.version, st.pid),
-        });
+        // On macOS, if the running daemon was launched from a terminal (wrong TCC identity)
+        // or is an outdated version or not yet managed by LaunchAgent, migrate it cleanly now.
+        #[cfg(target_os = "macos")]
+        let needs_migration = {
+            let wrong_identity = crate::platform::find_world_app_bundle().is_some()
+                && !st.tcc_identity.as_ref().is_some_and(|id| id.is_world_bundle);
+            let old_ver = st.version != env!("CARGO_PKG_VERSION");
+            let missing_agent = !crate::server::service::is_launchagent_installed();
+            wrong_identity || old_ver || missing_agent
+        };
+        #[cfg(not(target_os = "macos"))]
+        let needs_migration = st.version != env!("CARGO_PKG_VERSION");
+
+        if !needs_migration {
+            return serde_json::json!({
+                "step": "daemon",
+                "status": "unchanged",
+                "detail": format!("running v{} (pid {})", st.version, st.pid),
+            });
+        }
+
+        match server::restart_background().await {
+            Ok(_) => {
+                let msg = "migrated local daemon to World LaunchAgent";
+                if !json_mode {
+                    ui::ok_line(msg);
+                }
+                return serde_json::json!({ "step": "daemon", "status": "ok", "detail": msg });
+            }
+            Err(e) => {
+                if !json_mode {
+                    println!("  {} daemon migration failed: {e:#}", ui::yellow("warn:"));
+                }
+                return serde_json::json!({ "step": "daemon", "status": "warn", "detail": format!("{e:#}") });
+            }
+        }
     }
 
     match server::start_background(server::ServeOptions {
@@ -248,24 +282,25 @@ async fn ensure_local_daemon(opts: &SetupOptions, json_mode: bool) -> serde_json
 #[cfg(target_os = "macos")]
 async fn guide_macos_permissions(opts: &SetupOptions, json_mode: bool) -> serde_json::Value {
     let cli = Client::local();
-    let (mut sr, mut ax, via_daemon) = read_macos_permission_state(&cli).await;
+    let (mut sr, mut ax, mut fda, tcc, via_daemon) = read_macos_permission_state(&cli).await;
 
-    if sr && ax {
+    if sr && ax && fda {
         if !json_mode {
-            ui::ok_line("macOS permissions already granted (Accessibility & Screen Recording)");
+            ui::ok_line("macOS permissions already granted (Accessibility, Screen Recording & Full Disk Access)");
         }
         return serde_json::json!({
             "step": "macos_permissions",
             "status": "ok",
             "screen_recording": true,
             "accessibility": true,
+            "full_disk_access": true,
             "source": if via_daemon { "daemon" } else { "cli" },
         });
     }
 
-    // Trigger native TCC prompts from the daemon process (when running) so macOS registers
-    // the exact responsible identity (LaunchAgent / dev.abhia.world.cli or parent terminal).
-    if via_daemon {
+    // Trigger native TCC prompts from the daemon process so macOS pre-populates World.app
+    // in Privacy & Security -> Accessibility and Screen Recording automatically.
+    if (!sr || !ax) && via_daemon {
         if let Ok(v) = cli.prompt_permissions().await {
             if let Some(b) = v.get("screen_recording").and_then(|x| x.as_bool()) {
                 sr = b;
@@ -273,24 +308,36 @@ async fn guide_macos_permissions(opts: &SetupOptions, json_mode: bool) -> serde_
             if let Some(b) = v.get("accessibility").and_then(|x| x.as_bool()) {
                 ax = b;
             }
+            if let Some(b) = v.get("full_disk_access").and_then(|x| x.as_bool()) {
+                fda = b;
+            }
         }
-    } else {
+    } else if !sr || !ax {
         let rep = crate::platform::prompt_missing_permissions();
         sr = rep.screen_recording_granted;
         ax = rep.accessibility_granted;
+        fda = rep.full_disk_access_granted;
     }
 
-    if sr && ax {
+    if sr && ax && fda {
         if !json_mode {
-            ui::ok_line("macOS permissions granted (Accessibility & Screen Recording)");
+            ui::ok_line("macOS permissions granted (Accessibility, Screen Recording & Full Disk Access)");
         }
         return serde_json::json!({
             "step": "macos_permissions",
             "status": "ok",
             "screen_recording": true,
             "accessibility": true,
+            "full_disk_access": true,
         });
     }
+
+    let app_bundle = crate::platform::find_world_app_bundle();
+    let target_label = app_bundle
+        .as_ref()
+        .map(|p| format!("World ({})", p.display()))
+        .or_else(|| tcc.as_ref().map(|id| format!("{} ({})", id.display_name, id.path)))
+        .unwrap_or_else(|| "world".to_string());
 
     if json_mode || !io::stdin().is_terminal() {
         return serde_json::json!({
@@ -298,130 +345,219 @@ async fn guide_macos_permissions(opts: &SetupOptions, json_mode: bool) -> serde_
             "status": "pending",
             "screen_recording": sr,
             "accessibility": ax,
-            "hint": "Enable world in System Settings -> Privacy & Security (Accessibility & Screen Recording), then re-run 'world setup'.",
+            "full_disk_access": fda,
+            "target": target_label,
+            "hint": format!("Enable {target_label} in System Settings -> Privacy & Security (Accessibility, Screen Recording, Full Disk Access), then re-run 'world setup --permissions'."),
         });
     }
 
     ui::heading("macOS Permissions");
     println!(
-        "  {} Accessibility     {}",
-        if ax { ui::green("✓") } else { ui::yellow("!") },
-        if ax { "granted" } else { "missing — needed for clicks, typing, and UI tree (AX)" }
+        "  {} Accessibility      {}",
+        if ax { ui::green("✓") } else { ui::yellow("○") },
+        if ax { "granted" } else { "missing — needed for clicks, typing, and UI tree" }
     );
     println!(
-        "  {} Screen Recording  {}",
-        if sr { ui::green("✓") } else { ui::yellow("!") },
+        "  {} Screen Recording   {}",
+        if sr { ui::green("✓") } else { ui::yellow("○") },
         if sr { "granted" } else { "missing — needed for screenshots and virtual displays" }
     );
+    println!(
+        "  {} Full Disk Access   {}",
+        if fda { ui::green("✓") } else { ui::yellow("○") },
+        if fda { "granted" } else { "missing — needed for Messages, Mail, Safari & protected files" }
+    );
+    println!("  {} App to enable: {}", ui::dim("→"), ui::bold(&target_label));
+    if let Some(ref id) = tcc
+        && !id.is_world_bundle
+    {
+        println!(
+            "  {} Note: macOS currently attributes this process to {} ({}).",
+            ui::yellow("!"),
+            id.display_name,
+            id.path
+        );
+    }
     println!();
 
-    let should_open = if opts.yes {
-        true
-    } else {
-        print!("Open System Settings to grant missing permissions now? [Y/n] ");
-        let _ = io::stdout().flush();
-        let mut line = String::new();
-        let _ = io::stdin().read_line(&mut line);
-        let ans = line.trim().to_ascii_lowercase();
-        ans.is_empty() || ans == "y" || ans == "yes"
-    };
-
-    if should_open {
-        crate::platform::open_permission_settings(!sr, !ax);
+    // Step A: Accessibility (takes effect live without restart)
+    if !ax && ask_yes_no(opts.yes, "Open Privacy & Security -> Accessibility now? [Y/n] ") {
+        crate::platform::open_privacy_pane("Privacy_Accessibility");
         println!(
-            "  {} Toggle {} on in System Settings (if running from Terminal/Ghostty/iTerm, toggle that app or `world`).",
+            "  {} Toggle {} ON in Accessibility (waiting up to 90s; Ctrl+C to skip)...",
             ui::dim("→"),
-            ui::bold("world")
+            ui::bold(&target_label)
         );
-        println!(
-            "  {} Waiting for macOS to report both permissions granted (press Ctrl+C to skip)...",
-            ui::dim("→")
-        );
-
-        let initial_sr = sr;
-        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        let deadline = std::time::Instant::now() + Duration::from_secs(90);
         while std::time::Instant::now() < deadline {
-            tokio::time::sleep(Duration::from_millis(800)).await;
-            let (cur_sr, cur_ax, _) = read_macos_permission_state(&cli).await;
-            if cur_ax && !ax {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            let (cur_sr, cur_ax, cur_fda, _, _) = read_macos_permission_state(&cli).await;
+            sr = sr || cur_sr;
+            fda = fda || cur_fda;
+            if cur_ax {
                 ax = true;
                 ui::ok_line("Accessibility granted");
-            }
-            if cur_sr && !sr {
-                sr = true;
-                ui::ok_line("Screen Recording granted");
-            }
-            if sr && ax {
                 break;
             }
-            // Note: on some macOS versions, Screen Recording changes take effect only for
-            // newly-spawned processes (CGPreflightScreenCaptureAccess caches per process).
-            // Once Accessibility is granted, check the CLI process too or offer a clean restart.
-            if !initial_sr && ax && !sr {
-                let (cli_sr, _) = crate::platform::check_permissions();
-                if cli_sr {
+        }
+    }
+
+    // Step B: Screen Recording (macOS caches CGPreflightScreenCaptureAccess per process,
+    // so after the user toggles World ON, restarting the LaunchAgent picks it up immediately)
+    if !sr && ask_yes_no(opts.yes, "Open Privacy & Security -> Screen Recording now? [Y/n] ") {
+        crate::platform::open_privacy_pane("Privacy_ScreenCapture");
+        println!(
+            "  {} Toggle {} ON in Screen & System Audio Recording.",
+            ui::dim("→"),
+            ui::bold(&target_label)
+        );
+        println!(
+            "  {} Press Enter once you've toggled it ON (World will restart the daemon and verify)...",
+            ui::dim("→")
+        );
+        let _ = read_line_async().await;
+        let _ = server::restart_background().await;
+        let (post_sr, post_ax, post_fda, _, _) = read_macos_permission_state(&cli).await;
+        sr = post_sr;
+        ax = ax || post_ax;
+        fda = fda || post_fda;
+        if sr {
+            ui::ok_line("Screen Recording granted");
+        } else {
+            println!(
+                "  {} Screen Recording still not detected — waiting up to 30s...",
+                ui::yellow("!")
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let _ = server::restart_background().await;
+                let (cur_sr, cur_ax, cur_fda, _, _) = read_macos_permission_state(&cli).await;
+                ax = ax || cur_ax;
+                fda = fda || cur_fda;
+                if cur_sr {
                     sr = true;
-                    ui::ok_line("Screen Recording granted (restarting daemon so it picks up the new grant)");
-                    restart_local_daemon_preserving_mode(&cli).await;
+                    ui::ok_line("Screen Recording granted");
                     break;
                 }
             }
         }
     }
 
-    if sr && ax {
+    // Step C: Full Disk Access (Apple has no auto-prompt API for FDA, so open the pane + reveal World.app in Finder)
+    if !fda && ask_yes_no(opts.yes, "Open Privacy & Security -> Full Disk Access now? [Y/n] ") {
+        crate::platform::open_privacy_pane("Privacy_AllFiles");
+        if let Some(ref app) = app_bundle {
+            crate::platform::reveal_in_finder(app);
+            println!(
+                "  {} Drag {} from Finder into the Full Disk Access list (or click '+' -> Applications -> World).",
+                ui::dim("→"),
+                ui::bold(&app.display().to_string())
+            );
+        } else {
+            let exe = crate::platform::preferred_daemon_executable();
+            crate::platform::reveal_in_finder(&exe);
+            println!(
+                "  {} Drag {} from Finder into the Full Disk Access list.",
+                ui::dim("→"),
+                ui::bold(&exe.display().to_string())
+            );
+        }
+        println!(
+            "  {} Press Enter once you've added and toggled {} ON (or Ctrl+C to skip)...",
+            ui::dim("→"),
+            ui::bold(&target_label)
+        );
+        let _ = read_line_async().await;
+        let _ = server::restart_background().await;
+        let (post_sr, post_ax, post_fda, _, _) = read_macos_permission_state(&cli).await;
+        sr = sr || post_sr;
+        ax = ax || post_ax;
+        fda = post_fda;
+        if fda {
+            ui::ok_line("Full Disk Access granted");
+        } else {
+            println!(
+                "  {} Full Disk Access still not detected — waiting up to 30s...",
+                ui::yellow("!")
+            );
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while std::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let (_, _, cur_fda, _, _) = read_macos_permission_state(&cli).await;
+                if cur_fda {
+                    fda = true;
+                    ui::ok_line("Full Disk Access granted");
+                    break;
+                }
+            }
+        }
+    }
+
+    let all_ok = sr && ax && fda;
+    if all_ok {
         ui::ok_line("All macOS permissions verified");
-        serde_json::json!({
-            "step": "macos_permissions",
-            "status": "ok",
-            "screen_recording": true,
-            "accessibility": true,
-        })
-    } else {
+    } else if !sr || !fda {
         println!();
         ui::hint_line(
-            "Note: macOS sometimes requires restarting the daemon after toggling Screen Recording:",
+            "If you just toggled Screen Recording or Full Disk Access, run 'world server restart && world doctor' to verify.",
         );
-        ui::hint_line("  world server stop && world server start && world doctor");
-        serde_json::json!({
-            "step": "macos_permissions",
-            "status": "pending",
-            "screen_recording": sr,
-            "accessibility": ax,
-        })
     }
-}
 
-#[cfg(target_os = "macos")]
-async fn read_macos_permission_state(cli: &Client) -> (bool, bool, bool) {
-    if let Ok(st) = cli.status().await {
-        (st.screen_recording, st.accessibility, true)
-    } else {
-        let (sr, ax) = crate::platform::check_permissions();
-        (sr, ax, false)
-    }
-}
-
-#[cfg(target_os = "macos")]
-async fn restart_local_daemon_preserving_mode(cli: &Client) {
-    let prev = cli.status().await.ok();
-    let use_ts = prev.as_ref().is_some_and(|s| s.tailscale_ip.is_some() || s.tailscale_mode.is_some());
-    let no_exec = prev.as_ref().is_some_and(|s| !s.exec_enabled);
-    let _ = server::stop_background();
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let _ = server::start_background(server::ServeOptions {
-        socket: None,
-        tailscale: use_ts,
-        tailscale_mode: TailscaleMode::Auto,
-        tailscale_hostname: None,
-        tailscale_auth_key: None,
-        port: DEFAULT_PORT,
-        allow_members: false,
-        no_exec,
-        no_prompt: true,
-        display: None,
+    serde_json::json!({
+        "step": "macos_permissions",
+        "status": if all_ok { "ok" } else { "pending" },
+        "screen_recording": sr,
+        "accessibility": ax,
+        "full_disk_access": fda,
     })
-    .await;
+}
+
+#[cfg(target_os = "macos")]
+fn ask_yes_no(auto_yes: bool, prompt: &str) -> bool {
+    if auto_yes {
+        return true;
+    }
+    print!("{prompt}");
+    let _ = io::stdout().flush();
+    let mut line = String::new();
+    let _ = io::stdin().read_line(&mut line);
+    let ans = line.trim().to_ascii_lowercase();
+    ans.is_empty() || ans == "y" || ans == "yes"
+}
+
+#[cfg(target_os = "macos")]
+async fn read_macos_permission_state(
+    cli: &Client,
+) -> (bool, bool, bool, Option<crate::platform::TccIdentity>, bool) {
+    if let Ok(st) = cli.status().await {
+        (
+            st.screen_recording,
+            st.accessibility,
+            st.full_disk_access.unwrap_or(false),
+            st.tcc_identity,
+            true,
+        )
+    } else {
+        let p = crate::platform::check_permissions();
+        (
+            p.screen_recording,
+            p.accessibility,
+            p.full_disk_access,
+            crate::platform::current_tcc_identity(),
+            false,
+        )
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn read_line_async() -> Result<String> {
+    tokio::task::spawn_blocking(|| {
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        Ok(line)
+    })
+    .await?
 }
 
 /// Quietly install World's skill for detected agents when running `world setup --json`.

@@ -96,6 +96,20 @@ async fn run_cli(cli: Cli, timeout: Duration, autostart: bool) -> Result<()> {
             update::run_update(check, version, force, cli.json)
         }
         Command::Skill { cmd } => skill::handle_skill(cmd, cli.json),
+        Command::Permissions { yes } => {
+            cli::doctor_cmd::handle_setup(
+                cli::doctor_cmd::SetupOptions {
+                    connect_all: false,
+                    yes,
+                    skip_permissions: false,
+                    permissions_only: true,
+                    install_service: false,
+                },
+                server_arg,
+                cli.json,
+            )
+            .await
+        }
         Command::Doctor => cli::doctor_cmd::handle_doctor(server_arg, cli.json).await,
         Command::Setup { connect_all, yes, skip_permissions, permissions, service } => {
             cli::doctor_cmd::handle_setup(

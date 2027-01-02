@@ -135,8 +135,10 @@ pub(crate) enum ServerCmd {
         #[arg(long)]
         display: Option<String>,
     },
-    /// Stop the detached background server
+    /// Stop the background server
     Stop,
+    /// Restart the background server (preserves Tailscale & flags)
+    Restart,
     /// Show server status (works with -S/-H <host> too)
     Status,
     /// Print recent detached server logs

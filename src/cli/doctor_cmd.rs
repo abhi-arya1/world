@@ -120,7 +120,7 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
                     status: if version_mismatch { CheckStatus::Warn } else { CheckStatus::Ok },
                     detail,
                     hint: if version_mismatch {
-                        Some("Restart daemon with 'world server stop && world server start' to match CLI version".into())
+                        Some("Restart daemon with 'world server restart' to match CLI version".into())
                     } else {
                         None
                     },
@@ -142,7 +142,7 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
                     label: "Daemon",
                     status: CheckStatus::Fail,
                     detail: "probe timed out (>650ms)".into(),
-                    hint: Some("Check 'world server logs' or restart with 'world server stop && world server start'".into()),
+                    hint: Some("Check 'world server logs' or restart with 'world server restart'".into()),
                 });
             }
         },
@@ -219,12 +219,75 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
 
     #[cfg(target_os = "macos")]
     {
-        let (sr, ax, source) = if let Some(ref st) = status_resp {
-            (st.screen_recording, st.accessibility, "daemon")
+        let app_bundle = crate::platform::find_world_app_bundle();
+        let legacy_apps = crate::platform::find_legacy_world_apps();
+        if let Some(ref app) = app_bundle {
+            checks.push(CheckItem {
+                id: "macos_app_bundle",
+                label: "App Bundle",
+                status: CheckStatus::Ok,
+                detail: format!("{} ({})", display_path(app, &home), crate::platform::WORLD_BUNDLE_ID),
+                hint: None,
+            });
         } else {
-            let (sr, ax) = crate::platform::check_permissions();
-            (sr, ax, "cli")
+            checks.push(CheckItem {
+                id: "macos_app_bundle",
+                label: "App Bundle",
+                status: CheckStatus::Warn,
+                detail: "bare CLI binary (World.app not installed)".into(),
+                hint: Some("Reinstall via install.sh or 'world update --force' so macOS TCC pins to /Applications/World.app".into()),
+            });
+        }
+
+        if !legacy_apps.is_empty() {
+            let paths: Vec<String> = legacy_apps.iter().map(|p| display_path(p, &home)).collect();
+            checks.push(CheckItem {
+                id: "macos_legacy_app",
+                label: "Legacy World.app",
+                status: CheckStatus::Warn,
+                detail: format!("stale desktop app at {} conflicts with System Settings", paths.join(", ")),
+                hint: Some("Remove the stale bundle (rm -rf /Applications/World.app) and reinstall current World.app".into()),
+            });
+        }
+
+        let (sr, ax, fda, tcc, source) = if let Some(ref st) = status_resp {
+            (
+                st.screen_recording,
+                st.accessibility,
+                st.full_disk_access.unwrap_or(false),
+                st.tcc_identity.clone(),
+                "daemon",
+            )
+        } else {
+            let p = crate::platform::check_permissions();
+            (
+                p.screen_recording,
+                p.accessibility,
+                p.full_disk_access,
+                crate::platform::current_tcc_identity(),
+                "cli",
+            )
         };
+
+        if let Some(ref id) = tcc {
+            let identity_ok = id.is_world_bundle;
+            checks.push(CheckItem {
+                id: "macos_tcc_identity",
+                label: "TCC Identity",
+                status: if identity_ok { CheckStatus::Ok } else { CheckStatus::Warn },
+                detail: if identity_ok {
+                    format!("{} ({}) [pid {}]", id.display_name, display_path(Path::new(&id.path), &home), id.responsible_pid)
+                } else {
+                    format!("charged to {} ({}) instead of World.app", id.display_name, display_path(Path::new(&id.path), &home))
+                },
+                hint: if identity_ok {
+                    None
+                } else {
+                    Some("Run 'world setup' or 'world server restart' so launchd owns World.app directly".into())
+                },
+            });
+        }
+
         checks.push(CheckItem {
             id: "macos_accessibility",
             label: "Accessibility",
@@ -237,7 +300,7 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
             hint: if ax {
                 None
             } else {
-                Some("Run 'world setup' (opens System Settings -> Privacy & Security -> Accessibility)".into())
+                Some("Run 'world setup --permissions' to enable World in Privacy & Security -> Accessibility".into())
             },
         });
         checks.push(CheckItem {
@@ -252,7 +315,22 @@ pub async fn collect_doctor_report(server_arg: Option<&str>) -> DoctorReport {
             hint: if sr {
                 None
             } else {
-                Some("Run 'world setup' (opens System Settings -> Privacy & Security -> Screen & System Audio Recording)".into())
+                Some("Run 'world setup --permissions' to enable World in Privacy & Security -> Screen Recording".into())
+            },
+        });
+        checks.push(CheckItem {
+            id: "macos_full_disk_access",
+            label: "Full Disk Access",
+            status: if fda { CheckStatus::Ok } else { CheckStatus::Warn },
+            detail: if fda {
+                format!("granted ({source})")
+            } else {
+                format!("not granted ({source}) — needed for Messages/Mail/Safari/protected files")
+            },
+            hint: if fda {
+                None
+            } else {
+                Some("Run 'world setup --permissions' to add /Applications/World.app in Privacy & Security -> Full Disk Access".into())
             },
         });
     }

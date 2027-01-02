@@ -367,12 +367,20 @@ pub(crate) enum Command {
         /// Skip macOS permission prompts & System Settings check
         #[arg(long)]
         skip_permissions: bool,
-        /// Only check/request macOS Screen Recording & Accessibility permissions
+        /// Only check/request macOS permissions (Accessibility, Screen Recording, Full Disk Access)
         #[arg(long)]
         permissions: bool,
         /// Also install the login daemon service (macOS LaunchAgent / Linux systemd --user)
         #[arg(long)]
         service: bool,
+    },
+
+    /// Check and guide macOS permissions (shortcut for `world setup --permissions`)
+    #[command(alias = "perms")]
+    Permissions {
+        /// Accept defaults without prompting
+        #[arg(short = 'y', long)]
+        yes: bool,
     },
 
     /// Run fast local diagnostics (binary, server, permissions, agent skills)

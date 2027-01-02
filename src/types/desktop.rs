@@ -78,6 +78,10 @@ pub struct StatusResponse {
     pub screen: (u16, u16),
     pub screen_recording: bool,
     pub accessibility: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_disk_access: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcc_identity: Option<crate::platform::TccIdentity>,
     #[serde(default = "default_true")]
     pub exec_enabled: bool,
     pub pid: u32,

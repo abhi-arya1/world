@@ -3,6 +3,19 @@ title: Changelog
 description: What's new in World, in plain English.
 ---
 
+## v0.6.4
+
+Rock-solid macOS permissions with a signed headless `World.app` bundle, LaunchAgent-by-default daemon ownership, Full Disk Access detection, and `world server restart`.
+
+### What's new
+- **Headless `World.app` bundle on macOS:** macOS releases now ship a signed, notarized `World.app` (`LSUIElement=true`, `CFBundleIdentifier=dev.abhia.world`) installed into `/Applications/World.app` with `~/.world/bin/world` symlinked inside. It shows up right in **Applications → World** (no hidden `~/.world` folder hunting), and Developer ID signing keeps all TCC permissions pinned permanently across `world update` upgrades.
+- **No more terminal TCC roulette:** On macOS, `world server start` and `world setup` run the daemon through a user `LaunchAgent` with `AssociatedBundleIdentifiers` so macOS TCC always attributes Accessibility, Screen Recording, and Full Disk Access to `World.app` — never to whichever terminal emulator (Ghostty, Rex, iTerm, Terminal, SSH) launched it.
+- **Full Disk Access & TCC identity checks:** `world status` and `world doctor` now inspect Screen Recording, Accessibility, Full Disk Access, legacy `World.app` conflicts, and the exact macOS TCC responsible process (`responsibility_get_pid_responsible_for_pid`).
+- **One-command permission flow (`world permissions` / `world setup --permissions`):** Guides you one pane at a time through Accessibility, Screen Recording, and Full Disk Access, reveals `/Applications/World.app` in Finder for instant drag-and-drop into Full Disk Access, and restarts the LaunchAgent automatically to verify.
+- **`world server restart` & zombie cleanup:** Restart the background daemon while preserving Tailscale mode and flags, and cleanly terminate any orphaned `world server run` processes.
+
+---
+
 ## v0.6.3
 
 Live browser viewer for virtual displays over Tailscale, plus faster release builds.

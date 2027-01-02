@@ -582,7 +582,19 @@ pub(crate) fn print_status(client: &Client, st: &StatusResponse, json_mode: bool
         ui::kv("Tailscale", &ui::dim("Off  (local only)"));
     }
 
-    let perms_str = if st.screen_recording && st.accessibility {
+    let perms_str = if st.platform == "macos" {
+        let fda = st.full_disk_access.unwrap_or(false);
+        if st.screen_recording && st.accessibility && fda {
+            format!("{} All granted  {}", ui::green("✓"), ui::dim("(Screen, Accessibility, Full Disk)"))
+        } else {
+            format!(
+                "{}   {}   {}",
+                ui::flag("Screen", st.screen_recording),
+                ui::flag("Accessibility", st.accessibility),
+                ui::flag("Full Disk", fda),
+            )
+        }
+    } else if st.screen_recording && st.accessibility {
         format!("{} All granted", ui::green("✓"))
     } else {
         format!(
@@ -592,6 +604,24 @@ pub(crate) fn print_status(client: &Client, st: &StatusResponse, json_mode: bool
         )
     };
     ui::kv("Access", &perms_str);
+
+    if st.platform == "macos"
+        && let Some(ref tcc) = st.tcc_identity
+    {
+        if tcc.is_world_bundle {
+            ui::kv("Identity", &format!("{}  {}", tcc.display_name, ui::dim(&tcc.path)));
+        } else {
+            ui::kv(
+                "Identity",
+                &format!(
+                    "{} {}  {}",
+                    ui::yellow("!"),
+                    ui::yellow(&format!("inherited from {}", tcc.display_name)),
+                    ui::dim(&tcc.path)
+                ),
+            );
+        }
+    }
 
     if let Some(w) = &st.active
         && !w.app.is_empty() {
@@ -613,12 +643,22 @@ pub(crate) fn print_status(client: &Client, st: &StatusResponse, json_mode: bool
             &format!("Open {} to approve this device on your tailnet", ui::bold_cyan(auth_url)),
             "",
         );
-    } else if st.platform == "macos" && (!st.screen_recording || !st.accessibility) {
-        println!();
-        ui::next_step(
-            "Grant Screen Recording & Accessibility in System Settings -> Privacy & Security",
-            "",
-        );
+    } else if st.platform == "macos" {
+        let fda_missing = st.full_disk_access == Some(false);
+        let bad_tcc = st.tcc_identity.as_ref().is_some_and(|id| !id.is_world_bundle);
+        if bad_tcc {
+            println!();
+            ui::next_step(
+                &format!("Run {} to move the daemon into World.app (fixes terminal TCC inheritance)", ui::cyan("world setup")),
+                "",
+            );
+        } else if !st.screen_recording || !st.accessibility || fda_missing {
+            println!();
+            ui::next_step(
+                &format!("Run {} to grant missing macOS permissions", ui::cyan("world setup --permissions")),
+                "",
+            );
+        }
     }
     Ok(())
 }

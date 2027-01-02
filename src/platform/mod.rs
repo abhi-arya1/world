@@ -50,12 +50,24 @@ impl LumaSample {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TccIdentity {
+    pub responsible_pid: u32,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    pub display_name: String,
+    pub is_world_bundle: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct PlatformStatus {
     pub platform: &'static str,
     pub screen: (u16, u16),
     pub screen_recording: bool,
     pub accessibility: bool,
+    pub full_disk_access: Option<bool>,
+    pub tcc_identity: Option<TccIdentity>,
 }
 
 #[cfg(target_os = "macos")]
@@ -63,12 +75,17 @@ pub struct PlatformStatus {
 pub struct PermissionPromptReport {
     pub screen_recording_granted: bool,
     pub accessibility_granted: bool,
+    pub full_disk_access_granted: bool,
     pub prompted_screen_recording: bool,
     pub prompted_accessibility: bool,
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{Platform, check_permissions, open_permission_settings, prompt_missing_permissions};
+pub use macos::{
+    Platform, WORLD_BUNDLE_ID, check_permissions, current_tcc_identity, find_legacy_world_apps,
+    find_world_app_bundle, open_privacy_pane, preferred_daemon_executable,
+    prompt_missing_permissions, reveal_in_finder,
+};
 
 #[cfg(target_os = "linux")]
 pub use linux::Platform;

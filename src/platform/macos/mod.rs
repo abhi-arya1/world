@@ -9,6 +9,7 @@ mod ffi;
 mod input;
 mod launch;
 mod pasteboard;
+mod permissions;
 mod virtual_display;
 mod windows;
 
@@ -16,21 +17,19 @@ pub(crate) use capture::{capture_display_image, capture_display_luma};
 pub(crate) use launch::{
     close_real_chrome_window, open_background_on_rect, open_real_chrome_window_on_rect,
 };
+pub use permissions::{
+    WORLD_BUNDLE_ID, check_permissions, current_tcc_identity, find_legacy_world_apps,
+    find_world_app_bundle, open_privacy_pane, preferred_daemon_executable,
+    prompt_missing_permissions, reveal_in_finder,
+};
 pub(crate) use virtual_display::{
     click_global, click_in_window_background, drag_global, key_hold_to_pid, key_to_pid,
     move_cursor_global, scroll_global, scroll_in_window_background, type_text_to_pid,
 };
 
-use super::{CapturedImage, DesktopDriver, LumaSample, PermissionPromptReport, PlatformStatus};
+use super::{CapturedImage, DesktopDriver, LumaSample, PlatformStatus};
 use crate::types::{ControlInfo, ImageFormatKind, PointerInfo, Rect, WindowInfo};
 use anyhow::{Result, ensure};
-use ffi::{
-    AXIsProcessTrusted, AXIsProcessTrustedWithOptions, AutoreleasePool, CFDictionaryCreate,
-    CFStringRef, CFTypeRef, CGPreflightScreenCaptureAccess, CGRequestScreenCaptureAccess, CfOwned,
-    kAXTrustedCheckOptionPrompt, kCFAllocatorDefault, kCFBooleanTrue,
-    kCFTypeDictionaryKeyCallBacks, kCFTypeDictionaryValueCallBacks,
-};
-use std::ffi::c_void;
 use std::process::Command;
 
 pub struct Platform;
@@ -43,11 +42,14 @@ impl Platform {
 
 impl DesktopDriver for Platform {
     fn status(&self) -> Result<PlatformStatus> {
+        let perms = permissions::check_permissions();
         Ok(PlatformStatus {
             platform: "macos",
             screen: capture::display_dimensions()?,
-            screen_recording: unsafe { CGPreflightScreenCaptureAccess() },
-            accessibility: unsafe { AXIsProcessTrusted() } != 0,
+            screen_recording: perms.screen_recording,
+            accessibility: perms.accessibility,
+            full_disk_access: Some(perms.full_disk_access),
+            tcc_identity: permissions::current_tcc_identity(),
         })
     }
 
@@ -179,71 +181,4 @@ impl DesktopDriver for Platform {
     }
 }
 
-/// Read current macOS TCC permission state without triggering any system prompts.
-pub fn check_permissions() -> (bool, bool) {
-    let sr = unsafe { CGPreflightScreenCaptureAccess() };
-    let ax = unsafe { AXIsProcessTrusted() != 0 };
-    (sr, ax)
-}
 
-/// Trigger native macOS TCC permission dialogs for whichever permissions are still missing.
-pub fn prompt_missing_permissions() -> PermissionPromptReport {
-    let mut sr = unsafe { CGPreflightScreenCaptureAccess() };
-    let mut ax = unsafe { AXIsProcessTrusted() != 0 };
-    let mut prompted_sr = false;
-    let mut prompted_ax = false;
-
-    if !sr {
-        prompted_sr = true;
-        sr = unsafe { CGRequestScreenCaptureAccess() };
-    }
-
-    if !ax {
-        prompted_ax = true;
-        let _pool = AutoreleasePool::new();
-        unsafe {
-            let key = kAXTrustedCheckOptionPrompt;
-            let val = kCFBooleanTrue;
-            let opts = CFDictionaryCreate(
-                kCFAllocatorDefault,
-                &key as *const CFStringRef as *const CFTypeRef,
-                &val as *const CFTypeRef,
-                1,
-                (&kCFTypeDictionaryKeyCallBacks as *const u8).cast::<c_void>(),
-                (&kCFTypeDictionaryValueCallBacks as *const u8).cast::<c_void>(),
-            );
-            if let Some(dict) = CfOwned::new(opts) {
-                ax = AXIsProcessTrustedWithOptions(dict.as_ptr()) != 0;
-            } else {
-                ax = AXIsProcessTrusted() != 0;
-            }
-        }
-    }
-
-    PermissionPromptReport {
-        screen_recording_granted: sr,
-        accessibility_granted: ax,
-        prompted_screen_recording: prompted_sr,
-        prompted_accessibility: prompted_ax,
-    }
-}
-
-/// Open the exact macOS System Settings -> Privacy & Security pane for missing permissions.
-pub fn open_permission_settings(screen_recording_missing: bool, accessibility_missing: bool) {
-    if accessibility_missing {
-        let _ = Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-    if screen_recording_missing {
-        let _ = Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-}

@@ -41,26 +41,43 @@ xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null || true
 xattr -dr com.apple.provenance "$TARGET" 2>/dev/null || true
 
 IDENTITY="$(resolve_identity)"
-ARGS=(--force --sign "$IDENTITY")
-
-if [ -d "$TARGET" ] && [[ "$TARGET" == *.app ]]; then
-  ARGS+=(--deep)
-fi
-
-if [ -n "$IDENTIFIER" ]; then
-  ARGS+=(--identifier "$IDENTIFIER")
-fi
+COMMON_ARGS=(--force --sign "$IDENTITY")
 
 # Developer ID gets Hardened Runtime + timestamps + entitlements.
 # Local self-signed / ad-hoc MUST NOT embed entitlements (AMFI kills self-signed binaries with entitlements).
 if [[ "$IDENTITY" == Developer\ ID\ Application:* ]]; then
-  ARGS+=(--options runtime --timestamp)
+  COMMON_ARGS+=(--options runtime --timestamp)
   if [ -f "$ENTITLEMENTS" ]; then
-    ARGS+=(--entitlements "$ENTITLEMENTS")
+    COMMON_ARGS+=(--entitlements "$ENTITLEMENTS")
   fi
 fi
 
-codesign "${ARGS[@]}" "$TARGET"
+if [ -d "$TARGET" ] && [[ "$TARGET" == *.app ]]; then
+  # Sign auxiliary helpers inside Contents/MacOS inside-out before sealing the bundle
+  # (Apple recommends inside-out signing over --deep for Hardened Runtime & notarization).
+  MAIN_EXEC="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$TARGET/Contents/Info.plist" 2>/dev/null || echo world)"
+  if [ -d "$TARGET/Contents/MacOS" ]; then
+    for bin in "$TARGET/Contents/MacOS"/*; do
+      [ -f "$bin" ] || continue
+      base="$(basename "$bin")"
+      if [ "$base" = "$MAIN_EXEC" ]; then
+        continue
+      fi
+      codesign "${COMMON_ARGS[@]}" --identifier "${IDENTIFIER:-dev.abhia.world}.${base}" "$bin"
+    done
+  fi
+  ARGS=("${COMMON_ARGS[@]}")
+  if [ -n "$IDENTIFIER" ]; then
+    ARGS+=(--identifier "$IDENTIFIER")
+  fi
+  codesign "${ARGS[@]}" "$TARGET"
+else
+  ARGS=("${COMMON_ARGS[@]}")
+  if [ -n "$IDENTIFIER" ]; then
+    ARGS+=(--identifier "$IDENTIFIER")
+  fi
+  codesign "${ARGS[@]}" "$TARGET"
+fi
 codesign --verify --verbose=1 "$TARGET" 2>&1 | head -n 3 || true
 
 if [ "$IDENTITY" = "-" ]; then

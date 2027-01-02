@@ -270,10 +270,17 @@ pub async fn run_foreground(opts: ServeOptions) -> Result<()> {
     maybe_prompt_permissions_on_startup(opts.no_prompt);
 
     if let Ok(st) = state.driver.status() {
-        eprintln!(
-            "  desktop:   {} {}x{} (screen_recording={}, accessibility={})",
-            st.platform, st.screen.0, st.screen.1, st.screen_recording, st.accessibility
-        );
+        if let Some(fda) = st.full_disk_access {
+            eprintln!(
+                "  desktop:   {} {}x{} (screen_recording={}, accessibility={}, full_disk_access={})",
+                st.platform, st.screen.0, st.screen.1, st.screen_recording, st.accessibility, fda
+            );
+        } else {
+            eprintln!(
+                "  desktop:   {} {}x{} (screen_recording={}, accessibility={})",
+                st.platform, st.screen.0, st.screen.1, st.screen_recording, st.accessibility
+            );
+        }
     }
 
     // Release It! Bulkhead: bound concurrent connections so slowloris or burst storms cannot exhaust FDs/memory.
