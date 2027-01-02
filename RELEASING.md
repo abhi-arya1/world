@@ -20,13 +20,13 @@ World ships a single pure-Rust CLI/daemon binary (`world`) bundled with the opti
    ```
 4. GitHub Actions (`.github/workflows/release.yml`) will:
    - Run `./scripts/guardrails.sh` and verify `Cargo.toml` matches the tag.
-   - Build Linux static musl (`x86_64`, `arm64`) and macOS (`arm64`, `x86_64`) tarballs with `world` + `world-tsnet`.
-   - Sign & notarize macOS binaries when Developer ID secrets are configured.
+   - Build Linux static musl (`x86_64`, `arm64`) tarballs (`world` + `world-tsnet`) and macOS (`arm64`, `x86_64`) tarballs packaging a headless `World.app` bundle (`dev.abhia.world`) with `world` + `world-tsnet` inside.
+   - Sign & notarize `World.app` when Developer ID secrets are configured.
    - Publish `SHA256SUMS.txt`, build provenance attestations, and the GitHub Release.
    - Verify `https://world.abhia.dev/install.sh`, `/SKILL.md`, and release checksums.
 5. Update any remote machines on your tailnet:
    ```bash
-   world -S <host> sh 'world update && world server start'
+   world -S <host> sh 'world update && world server restart'
    ```
 
 ## Optional macOS Signing Secrets

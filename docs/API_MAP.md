@@ -1,4 +1,4 @@
-# World API & Module Map (v0.6.3)
+# World API & Module Map (v0.6.5)
 
 ## Layers
 
@@ -12,8 +12,8 @@
 
 | Route | Purpose |
 | --- | --- |
-| `GET /status` | Hostname, version, platform, screen size, permissions, Tailscale state |
-| `POST /permissions/prompt` | Local-Unix-only macOS TCC permission prompt trigger (used by `world setup`) |
+| `GET /status` | Hostname, version, platform, screen size, permissions (`screen_recording`, `accessibility`, `full_disk_access`), `tcc_identity`, Tailscale state |
+| `POST /permissions/prompt` | Local-Unix-only macOS TCC permission prompt trigger (used by `world setup` / `world permissions`) |
 | `GET /windows` | Window list, active window, pointer |
 | `POST /see` | Screenshot (JPEG/PNG) + optional inline native AX controls |
 | `GET/POST /clipboard` | Read or write clipboard |

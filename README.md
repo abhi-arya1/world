@@ -11,7 +11,7 @@ curl -fsSL https://world.abhia.dev/install.sh | sh
 world setup
 ```
 
-`world setup` starts the background service, walks you through macOS Accessibility and Screen Recording permissions, installs the agent skill, and checks that everything works.
+`world setup` installs the background service (as a LaunchAgent backed by `/Applications/World.app` on macOS), guides you through Accessibility, Screen Recording, and Full Disk Access permissions, installs the agent skill, and checks that everything works.
 
 ## Quick start
 
@@ -33,11 +33,11 @@ Global flags: `-S <host>` (target another machine), `-D <id>` (target a virtual 
 
 | Group | Commands |
 | --- | --- |
-| **Setup & health** | `world setup`, `world doctor`, `world update`, `world skill`, `world completion <shell>` |
+| **Setup & health** | `world setup`, `world permissions`, `world doctor`, `world update`, `world skill`, `world completion <shell>` |
 | **Shell, files & clipboard** | `world sh "<cmd>"`, `world fs read \| write \| push [-r] \| pull [-r]`, `world cp [-r]`, `world clipboard [text]` |
 | **Screen & UI** | `world status`, `world windows`, `world see`, `world ax`, `world open`, `world focus`, `world do`, `world run` |
 | **Virtual displays** | `world display ls \| new \| rm \| open \| frame \| takeover \| handback \| record` |
-| **Background service** | `world server start \| stop \| status \| logs \| install \| uninstall \| tailscale` |
+| **Background service** | `world server start \| stop \| restart \| status \| logs \| install \| uninstall \| tailscale` |
 | **Other machines** | `world hosts ls \| add \| rm \| default \| check \| discover [--add]` |
 
 ## Connect another computer

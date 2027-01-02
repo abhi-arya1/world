@@ -59,11 +59,12 @@ Every command supports `--json` for structured output, `-S <host>` to target ano
 
 | Command | Description |
 | --- | --- |
-| `world server start \| stop \| status \| logs \| run` | Manage the background service |
+| `world server start \| stop \| restart \| status \| logs \| run` | Manage the background service |
 | `world server install \| uninstall` | Start World automatically at login |
 | `world server tailscale on \| off \| status` | Turn Tailscale access on or off |
 | `world hosts list \| add \| remove \| default \| check \| discover [--add]` | Manage connected machines |
 | `world setup [--service] [--permissions]` | Start World, guide macOS permissions, install skills, run doctor |
+| `world permissions` (alias: `perms`) | Guide and verify macOS Accessibility, Screen Recording, and Full Disk Access |
 | `world doctor` | Check service, permissions, display tools, and Tailscale health |
 | `world skill` | Print the built-in agent skill |
 | `world update` | Update `world` to the latest GitHub release |

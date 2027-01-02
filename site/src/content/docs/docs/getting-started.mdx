@@ -11,7 +11,7 @@ description: Install World on macOS or Linux and run your first command in under
     curl -fsSL https://world.abhia.dev/install.sh | sh
     ```
 
-    This installs `world` into `~/.world/bin`. ([View `install.sh`](https://github.com/abhi-arya1/world/blob/main/install.sh))
+    On macOS, this installs a signed headless `/Applications/World.app` bundle (with `~/.world/bin/world` symlinked inside) so macOS permissions belong directly to `World.app` and persist across updates. On Linux, it installs static binaries into `~/.world/bin`. ([View `install.sh`](https://github.com/abhi-arya1/world/blob/main/install.sh))
   </Step>
 
   <Step title="Run setup">
@@ -19,10 +19,10 @@ description: Install World on macOS or Linux and run your first command in under
     world setup
     ```
 
-    `world setup` starts the background service, opens macOS **Accessibility** and **Screen Recording** settings if needed (and checks them off automatically as you turn them on), installs World's agent skill, and verifies everything with `world doctor`.
+    `world setup` starts the background service (installing the macOS LaunchAgent automatically so TCC permissions stay attached to `World.app`), guides you through macOS **Accessibility**, **Screen Recording**, and **Full Disk Access** (toggle `World.app` on, press Enter to verify immediately, or `s` to skip), installs World's agent skill, and verifies everything with `world doctor`.
 
-    - Want World to start automatically when you log in? Run `world setup --service`.
-    - Need to re-check macOS permissions later? Run `world setup --permissions`.
+    - On Linux, run `world setup --service` to start World automatically when you log in via systemd.
+    - Need to re-check or grant macOS permissions later? Run `world permissions`.
   </Step>
 
   <Step title="Try a virtual display">
